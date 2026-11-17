@@ -10,6 +10,7 @@ file(GLOB_RECURSE IDHAN_DOWNLOADER_INCLUDE_SOURCES CONFIGURE_DEPENDS
 		${CMAKE_CURRENT_SOURCE_DIR}/include/**.cpp)
 
 target_sources(IDHANDownloader PRIVATE ${IDHAN_DOWNLOADER_INCLUDE_SOURCES})
+target_link_libraries(IDHANDownloader PUBLIC libFGL)
 
 target_link_libraries(
 		IDHANDownloader

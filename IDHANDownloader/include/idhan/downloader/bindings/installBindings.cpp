@@ -246,6 +246,8 @@ void installBindingsFor( const std::shared_ptr< IDHANJSRuntime >& ctx )
 				ctx->createFunction( method.m_name, invokeMethod< T, member >, static_cast< int >( parameters.size() ) )
 			};
 
+			spdlog::info( "Created function for method {}", method.m_name );
+
 			if ( proto.setProperty( method.m_name, function ) < 0 )
 				throw std::runtime_error( "Failed to install method binding" );
 		}
