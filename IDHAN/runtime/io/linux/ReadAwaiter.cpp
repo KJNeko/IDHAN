@@ -1,13 +1,14 @@
 #ifdef __linux__
 
-#include "filesystem/io/linux/ReadAwaiter.hpp"
+#include "idhan/io/linux/ReadAwaiter.hpp"
 
 #include <folly/Executor.h>
 
 #include <liburing.h>
 
-#include "filesystem/io/linux/IOUringLinux.hpp"
-#include "logging/log.hpp"
+#include "idhan/io/linux/IOUringLinux.hpp"
+#include <spdlog/spdlog.h>
+#include "logging/format_ns.hpp"
 
 namespace idhan
 {
@@ -38,12 +39,12 @@ void ReadAwaiter::complete( const int result )
 			m_sqe.off,
 			m_sqe.len ) };
 
-		log::error( message );
+		spdlog::error( message );
 		m_exception = std::make_exception_ptr( std::runtime_error( message ) );
 	}
 
-	if ( !m_cont ) log::critical( "ReadAwaiter had no coroutine to resume" );
-	if ( m_cont.done() ) log::critical( "ReadAwaiter coroutine was already finished" );
+	if ( !m_cont ) spdlog::critical( "ReadAwaiter had no coroutine to resume" );
+	if ( m_cont.done() ) spdlog::critical( "ReadAwaiter coroutine was already finished" );
 
 	m_executor->add( [ cont = m_cont ] { cont.resume(); } );
 }

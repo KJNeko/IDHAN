@@ -1,6 +1,6 @@
 #ifdef __linux__
 
-#include "filesystem/io/linux/IOUringLinux.hpp"
+#include "idhan/io/linux/IOUringLinux.hpp"
 
 #include <folly/coro/CurrentExecutor.h>
 #include <sys/mman.h>
@@ -17,11 +17,11 @@
 #include <string_view>
 #include <utility>
 
-#include "filesystem/io/linux/OpAwaiter.hpp"
-#include "filesystem/io/linux/ReadAwaiter.hpp"
-#include "filesystem/io/linux/WriteAwaiter.hpp"
+#include "idhan/io/linux/OpAwaiter.hpp"
+#include "idhan/io/linux/ReadAwaiter.hpp"
+#include "idhan/io/linux/WriteAwaiter.hpp"
 #include "logging/format_ns.hpp"
-#include "logging/log.hpp"
+#include <spdlog/spdlog.h>
 
 namespace idhan
 {
@@ -146,17 +146,40 @@ int IOUringLinux::setupUring()
 	const int ret { io_uring_setup( queue_depth, &m_params ) };
 
 	if ( ret < 0 )
-		log::error( "io_uring_setup failed: {} ({}); using synchronous I/O", ret, std::strerror( -ret ) );
+		spdlog::error( "io_uring_setup failed: {} ({}); using synchronous I/O", ret, std::strerror( -ret ) );
 	else
-		log::debug( "io_uring_setup ok: fd={}, features=0x{:x}", ret, static_cast< unsigned >( m_params.features ) );
+		spdlog::debug( "io_uring_setup ok: fd={}, features=0x{:x}", ret, static_cast< unsigned >( m_params.features ) );
 
 	return ret;
 }
+
+IOUringLinux::SubmissionRingPointers::SubmissionRingPointers( SubmissionRingPointers&& other ) noexcept :
+  mmap( std::exchange( other.mmap, nullptr ) ),
+  length( std::exchange( other.length, 0 ) ),
+  head( other.head ),
+  tail( other.tail ),
+  mask( other.mask ),
+  entries( other.entries ),
+  flags( other.flags ),
+  dropped( other.dropped ),
+  array( other.array )
+{}
 
 IOUringLinux::SubmissionRingPointers::~SubmissionRingPointers()
 {
 	if ( length > 0 ) munmap( mmap, length );
 }
+
+IOUringLinux::CommandRingPointers::CommandRingPointers( CommandRingPointers&& other ) noexcept :
+  mmap( std::exchange( other.mmap, nullptr ) ),
+  length( std::exchange( other.length, 0 ) ),
+  head( other.head ),
+  tail( other.tail ),
+  mask( other.mask ),
+  overflow( other.overflow ),
+  cqes( other.cqes ),
+  flags( other.flags )
+{}
 
 IOUringLinux::CommandRingPointers::~CommandRingPointers()
 {
@@ -166,12 +189,14 @@ IOUringLinux::CommandRingPointers::~CommandRingPointers()
 IOUringLinux::SubmissionRingPointers IOUringLinux::setupSubmissionRing()
 {
 	SubmissionRingPointers ptrs {};
+	if ( uring_fd < 0 ) return ptrs;
 
 	if ( m_params.features & IORING_FEAT_SINGLE_MMAP )
 	{
 		const auto sq_len { m_params.sq_off.array + m_params.sq_entries * sizeof( unsigned ) };
 		const auto cq_len { m_params.cq_off.cqes + m_params.cq_entries * sizeof( io_uring_cqe ) };
 		const auto length { std::max( sq_len, cq_len ) };
+		ptrs.length = length;
 		ptrs.mmap = mmap(
 			nullptr,
 			length,
@@ -206,6 +231,7 @@ IOUringLinux::SubmissionRingPointers IOUringLinux::setupSubmissionRing()
 IOUringLinux::CommandRingPointers IOUringLinux::setupCommandRing()
 {
 	CommandRingPointers ptrs {};
+	if ( uring_fd < 0 ) return ptrs;
 
 	if ( m_params.features & IORING_FEAT_SINGLE_MMAP )
 	{
@@ -232,6 +258,8 @@ IOUringLinux::CommandRingPointers IOUringLinux::setupCommandRing()
 
 void* IOUringLinux::setupSubmissionEntries() const
 {
+	if ( uring_fd < 0 ) return nullptr;
+
 	return mmap(
 		nullptr,
 		m_params.sq_entries * sizeof( io_uring_sqe ),
@@ -243,26 +271,27 @@ void* IOUringLinux::setupSubmissionEntries() const
 
 void ioThread( const std::stop_token& token, IOUringLinux* uring, std::shared_ptr< std::atomic< bool > > running )
 {
+	// The constructor publishes the ring pointers and setup result before waking us.
+	if ( running->load() == false ) running->wait( false );
+
 	if ( !uring->m_iouring_setup )
 	{
-		log::warn( "Exiting IOUringLinux watcher thread: io_uring setup failed" );
+		spdlog::warn( "Exiting IOUringLinux watcher thread: io_uring setup failed" );
 		return;
 	}
 
-	log::info( "IOUringLinux watcher thread started" );
-
-	if ( running->load() == false ) running->wait( false );
+	spdlog::info( "IOUringLinux watcher thread started" );
 
 	while ( !token.stop_requested() )
 	{
-		FGL_ASSERT( uring->uring_fd > 0, "Invalid io_uring fd" );
+		FGL_ASSERT( uring->uring_fd >= 0, "Invalid io_uring fd" );
 		const auto ret {
 			io_uring_enter( static_cast< unsigned int >( uring->uring_fd ), 0, 1, IORING_ENTER_GETEVENTS, nullptr )
 		};
 
 		if ( ret < 0 )
 		{
-			log::error( "io_uring_enter failed, code: {}", ret );
+			spdlog::error( "io_uring_enter failed, code: {}", ret );
 			std::this_thread::sleep_for( std::chrono::seconds( 5 ) );
 			continue;
 		}
@@ -277,7 +306,7 @@ void ioThread( const std::stop_token& token, IOUringLinux* uring, std::shared_pt
 			if ( cqe.user_data == 0 )
 			{
 				if ( token.stop_requested() ) return;
-				log::error( "io_uring completion with null user_data" );
+				spdlog::error( "io_uring completion with null user_data" );
 				head++;
 				continue;
 			}
@@ -298,7 +327,7 @@ void ioThread( const std::stop_token& token, IOUringLinux* uring, std::shared_pt
 					user_data->op_awaiter->complete( cqe.res );
 					break;
 				default:
-					log::error( "IOUringLinux: unknown user_data type" );
+					spdlog::error( "IOUringLinux: unknown user_data type" );
 					break;
 			}
 
@@ -352,12 +381,12 @@ IOUringLinux::IOUringLinux() :
   io_thread( &ioThread, this, io_run )
 {
 	m_submission_ring.entries = m_submission_entries;
-	m_iouring_setup = uring_fd > 0;
+	m_iouring_setup = uring_fd >= 0;
 
 	if ( !m_iouring_setup )
 	{
-		log::error( "io_uring setup failed; falling back to synchronous I/O" );
-		log::warn( "If running in Docker, ensure the container has seccomp=unconfined" );
+		spdlog::error( "io_uring setup failed; falling back to synchronous I/O" );
+		spdlog::warn( "If running in Docker, ensure the container has seccomp=unconfined" );
 	}
 
 	s_instance = this;
@@ -367,11 +396,14 @@ IOUringLinux::IOUringLinux() :
 
 IOUringLinux::~IOUringLinux()
 {
-	sendNop();
 	io_thread.request_stop();
+	if ( m_iouring_setup ) sendNop();
+
 	io_thread.join();
-	log::info( "Joined IOUringLinux watcher thread" );
-	if ( uring_fd > 0 ) close( uring_fd );
+	spdlog::info( "Joined IOUringLinux watcher thread" );
+	if ( m_submission_entries ) munmap( m_submission_entries, m_params.sq_entries * sizeof( io_uring_sqe ) );
+
+	if ( uring_fd >= 0 ) close( uring_fd );
 }
 
 WriteAwaiter IOUringLinux::sendWrite( const io_uring_sqe& sqe, folly::Executor* executor )
@@ -399,7 +431,7 @@ bool IOUringLinux::opUnsupported( const int result )
 
 static int traceOp( const int result, const std::string_view op, const std::string_view target )
 {
-	if ( result < 0 ) log::trace( "{} {} failed: {}", op, target, strerror( -result ) );
+	if ( result < 0 ) spdlog::trace( "{} {} failed: {}", op, target, strerror( -result ) );
 	return result;
 }
 
@@ -568,7 +600,7 @@ runtime::Task< void > IOUringLinux::write(
 
 runtime::Task< int > IOUringLinux::removeFile( const std::filesystem::path path )
 {
-	log::trace( "unlink {}", path.native() );
+	spdlog::trace( "unlink {}", path.native() );
 
 	if ( m_iouring_setup )
 	{
@@ -577,7 +609,7 @@ runtime::Task< int > IOUringLinux::removeFile( const std::filesystem::path path 
 		const auto result { co_await prepareUnlink( *this, path, executor ) };
 		if ( !opUnsupported( result ) ) co_return traceOp( result, "unlinkat", path.native() );
 
-		log::trace( "unlinkat unsupported, falling back to unlink for {}", path.native() );
+		spdlog::trace( "unlinkat unsupported, falling back to unlink for {}", path.native() );
 	}
 
 	co_return traceOp( unlink( path.c_str() ) == 0 ? 0 : -errno, "unlink", path.native() );
@@ -588,7 +620,7 @@ runtime::Task< int > IOUringLinux::openFile(
 	const int flags,
 	const unsigned int mode )
 {
-	log::trace( "open {}", path.native() );
+	spdlog::trace( "open {}", path.native() );
 
 	if ( m_iouring_setup )
 	{
@@ -597,7 +629,7 @@ runtime::Task< int > IOUringLinux::openFile(
 		const auto result { co_await prepareOpen( *this, path, flags, mode, executor ) };
 		if ( !opUnsupported( result ) ) co_return traceOp( result, "openat", path.native() );
 
-		log::trace( "openat unsupported, falling back to open for {}", path.native() );
+		spdlog::trace( "openat unsupported, falling back to open for {}", path.native() );
 	}
 
 	const int descriptor { ::open( path.c_str(), flags, static_cast< mode_t >( mode ) ) };
@@ -613,7 +645,7 @@ runtime::Task< int > IOUringLinux::closeFile( const NativeHandle handle )
 		const auto result { co_await prepareClose( *this, handle, executor ) };
 		if ( !opUnsupported( result ) ) co_return result;
 
-		log::trace( "close unsupported, falling back to blocking close for fd {}", handle );
+		spdlog::trace( "close unsupported, falling back to blocking close for fd {}", handle );
 	}
 
 	co_return ::close( static_cast< int >( handle ) ) == 0 ? 0 : -errno;
@@ -628,7 +660,7 @@ runtime::Task< int > IOUringLinux::syncFile( const NativeHandle handle )
 		const auto result { co_await prepareFsync( *this, handle, executor ) };
 		if ( !opUnsupported( result ) ) co_return result;
 
-		log::trace( "fsync unsupported, falling back to blocking fsync for fd {}", handle );
+		spdlog::trace( "fsync unsupported, falling back to blocking fsync for fd {}", handle );
 	}
 
 	co_return ::fsync( static_cast< int >( handle ) ) == 0 ? 0 : -errno;
@@ -636,7 +668,7 @@ runtime::Task< int > IOUringLinux::syncFile( const NativeHandle handle )
 
 runtime::Task< int > IOUringLinux::renameFile( const std::filesystem::path from, const std::filesystem::path to )
 {
-	log::trace( "rename {} -> {}", from.native(), to.native() );
+	spdlog::trace( "rename {} -> {}", from.native(), to.native() );
 
 	if ( m_iouring_setup )
 	{
@@ -646,23 +678,23 @@ runtime::Task< int > IOUringLinux::renameFile( const std::filesystem::path from,
 		if ( !opUnsupported( result ) )
 		{
 			if ( result < 0 )
-				log::trace( "renameat {} -> {} failed: {}", from.native(), to.native(), strerror( -result ) );
+				spdlog::trace( "renameat {} -> {} failed: {}", from.native(), to.native(), strerror( -result ) );
 			co_return result;
 		}
 
-		log::trace( "renameat unsupported, falling back to rename for {}", from.native() );
+		spdlog::trace( "renameat unsupported, falling back to rename for {}", from.native() );
 	}
 
 	const int result { rename( from.c_str(), to.c_str() ) == 0 ? 0 : -errno };
 
-	if ( result < 0 ) log::trace( "rename {} -> {} failed: {}", from.native(), to.native(), strerror( -result ) );
+	if ( result < 0 ) spdlog::trace( "rename {} -> {} failed: {}", from.native(), to.native(), strerror( -result ) );
 
 	co_return result;
 }
 
 runtime::Task< int > IOUringLinux::createDirectories( const std::filesystem::path path )
 {
-	log::trace( "create directories {}", path.native() );
+	spdlog::trace( "create directories {}", path.native() );
 
 	folly::Executor* executor { m_iouring_setup ? co_await folly::coro::co_current_executor : nullptr };
 
@@ -682,7 +714,7 @@ runtime::Task< int > IOUringLinux::createDirectories( const std::filesystem::pat
 
 			if ( opUnsupported( result ) )
 			{
-				log::trace( "mkdirat unsupported, falling back to mkdir for {}", prefix.native() );
+				spdlog::trace( "mkdirat unsupported, falling back to mkdir for {}", prefix.native() );
 				result = traceOp( mkdir( prefix.c_str(), 0777 ) == 0 ? 0 : -errno, "mkdir", prefix.native() );
 			}
 		}
@@ -693,7 +725,7 @@ runtime::Task< int > IOUringLinux::createDirectories( const std::filesystem::pat
 
 		if ( result != 0 && result != -EEXIST )
 		{
-			log::trace( "create directories {} aborted at {}", path.native(), prefix.native() );
+			spdlog::trace( "create directories {} aborted at {}", path.native(), prefix.native() );
 			co_return result;
 		}
 	}
@@ -703,7 +735,7 @@ runtime::Task< int > IOUringLinux::createDirectories( const std::filesystem::pat
 
 runtime::Task< std::expected< std::uint64_t, int > > IOUringLinux::fileSize( const std::filesystem::path path )
 {
-	log::trace( "stat {}", path.native() );
+	spdlog::trace( "stat {}", path.native() );
 
 	// Lives in the coroutine frame: the kernel fills it in after this coroutine has suspended.
 	struct statx stx {};
@@ -721,7 +753,7 @@ runtime::Task< std::expected< std::uint64_t, int > > IOUringLinux::fileSize( con
 			co_return static_cast< std::uint64_t >( stx.stx_size );
 		}
 
-		log::trace( "statx unsupported, falling back to blocking statx for {}", path.native() );
+		spdlog::trace( "statx unsupported, falling back to blocking statx for {}", path.native() );
 	}
 
 	if ( statx( AT_FDCWD, path.c_str(), AT_STATX_SYNC_AS_STAT, STATX_SIZE | STATX_TYPE | STATX_MODE, &stx ) != 0 )
@@ -767,7 +799,7 @@ runtime::Task< std::expected< std::filesystem::file_status, int > > IOUringLinux
 			co_return statusFromStat( status );
 		}
 
-		log::trace( "statx unsupported, falling back to blocking statx for {}", path.native() );
+		spdlog::trace( "statx unsupported, falling back to blocking statx for {}", path.native() );
 	}
 
 	// Only used when io_uring or its statx opcode is unavailable.

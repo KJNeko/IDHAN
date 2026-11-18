@@ -1,13 +1,13 @@
 #ifdef __linux__
 
-#include "filesystem/io/linux/OpAwaiter.hpp"
+#include "idhan/io/linux/OpAwaiter.hpp"
 
 #include <folly/Executor.h>
 
 #include <liburing.h>
 
-#include "filesystem/io/linux/IOUringLinux.hpp"
-#include "logging/log.hpp"
+#include "idhan/io/linux/IOUringLinux.hpp"
+#include <spdlog/spdlog.h>
 
 namespace idhan
 {
@@ -52,7 +52,7 @@ void OpAwaiter::complete( const int result )
 
 	if ( !m_cont )
 	{
-		log::critical( "OpAwaiter had no coroutine to resume" );
+		spdlog::critical( "OpAwaiter had no coroutine to resume" );
 		return;
 	}
 

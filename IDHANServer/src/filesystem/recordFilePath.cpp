@@ -9,7 +9,7 @@
 #include "PathHelpers.hpp"
 #include "clusters/clusterIdentity.hpp"
 #include "db/fileInfo.hpp"
-#include "filesystem/io/IOUring.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
 

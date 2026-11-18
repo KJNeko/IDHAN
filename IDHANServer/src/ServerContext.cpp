@@ -36,7 +36,7 @@
 #include "db/subscriptions.hpp"
 #include "embeddings/embeddings.hpp"
 #include "filesystem/ThumbnailCache.hpp"
-#include "filesystem/io/IOUring.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
 #include "httpapi/downloadSessions.hpp"

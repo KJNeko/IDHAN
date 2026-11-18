@@ -10,7 +10,7 @@
 #include <thread>
 
 #include "fgl/defines.hpp"
-#include "filesystem/io/IOUring.hpp"
+#include "idhan/io/IOUring.hpp"
 
 namespace folly
 {
@@ -76,6 +76,10 @@ class IOUringLinux final : public IOUring
 		unsigned* dropped { nullptr };
 		unsigned* array { nullptr };
 
+		SubmissionRingPointers() = default;
+		FGL_DELETE_COPY( SubmissionRingPointers );
+		SubmissionRingPointers( SubmissionRingPointers&& other ) noexcept;
+		SubmissionRingPointers& operator=( SubmissionRingPointers&& ) = delete;
 		~SubmissionRingPointers();
 	} m_submission_ring;
 
@@ -90,6 +94,10 @@ class IOUringLinux final : public IOUring
 		io_uring_cqe* cqes { nullptr };
 		unsigned* flags { nullptr };
 
+		CommandRingPointers() = default;
+		FGL_DELETE_COPY( CommandRingPointers );
+		CommandRingPointers( CommandRingPointers&& other ) noexcept;
+		CommandRingPointers& operator=( CommandRingPointers&& ) = delete;
 		~CommandRingPointers();
 	} m_command_ring;
 

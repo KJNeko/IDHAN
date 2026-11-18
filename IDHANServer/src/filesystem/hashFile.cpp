@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 #include "idhan/SHA256Hasher.hpp"
-#include "io/IOUring.hpp"
+#include "idhan/io/IOUring.hpp"
 
 namespace idhan::filesystem
 {

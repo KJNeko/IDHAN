@@ -4,7 +4,7 @@
 
 #include <utility>
 
-#include "DownloadBuffer.hpp"
+#include "idhan/downloader/network/DownloadBuffer.hpp"
 #include "IDHANTypes.hpp"
 #include "idhan/SHA256Hasher.hpp"
 

@@ -1,13 +1,14 @@
 #ifdef __linux__
 
-#include "filesystem/io/linux/WriteAwaiter.hpp"
+#include "idhan/io/linux/WriteAwaiter.hpp"
 
 #include <folly/Executor.h>
 
 #include <liburing.h>
 
-#include "filesystem/io/linux/IOUringLinux.hpp"
-#include "logging/log.hpp"
+#include "idhan/io/linux/IOUringLinux.hpp"
+#include <spdlog/spdlog.h>
+#include "logging/format_ns.hpp"
 
 namespace idhan
 {
@@ -62,7 +63,7 @@ void WriteAwaiter::complete( const int result )
 			m_sqe.off,
 			m_sqe.len ) };
 
-		log::error( message );
+		spdlog::error( message );
 		m_exception = std::make_exception_ptr( std::runtime_error( message ) );
 	}
 

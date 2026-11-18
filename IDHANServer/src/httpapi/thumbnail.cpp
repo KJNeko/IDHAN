@@ -22,7 +22,7 @@
 #include "apiAuth.hpp"
 #include "filesystem/PathHelpers.hpp"
 #include "filesystem/clusters/clusterIdentity.hpp"
-#include "filesystem/io/IOUring.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBBindings.hpp"
 #include "idhan/db/DBContext.hpp"
