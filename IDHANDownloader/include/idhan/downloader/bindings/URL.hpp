@@ -1,0 +1,65 @@
+#pragma once
+#include <ada.h>
+
+#include "reflect/GetSet.hpp"
+#include "reflect/Method.hpp"
+
+class URL
+{
+	ada::url_aggregator m_url;
+
+  public:
+
+	explicit URL( const std::string& input );
+	explicit URL( const std::string& input, const std::optional< std::string >& base );
+
+	[[= idhan::js::Getter( "href" )]]
+		[ [= idhan::js::Method( "toString" )] ][ [= idhan::js::Method( "toJSON" )] ] std::string_view
+		href() const
+	{
+		return m_url.get_href();
+	}
+
+	[[= idhan::js::Setter( "href" )]] void href( const std::string& href )
+	{
+		if ( !m_url.set_href( href ) ) throw std::invalid_argument( "Invalid URL" );
+	}
+
+	[[= idhan::js::Getter( "origin" )]] std::string origin() const { return m_url.get_origin(); }
+
+	[[= idhan::js::Getter( "protocol" )]] std::string_view protocol() const { return m_url.get_protocol(); }
+
+	[[= idhan::js::Setter( "protocol" )]] void protocol( const std::string& value ) { m_url.set_protocol( value ); }
+
+	[[= idhan::js::Getter( "username" )]] std::string_view username() const { return m_url.get_username(); }
+
+	[[= idhan::js::Setter( "username" )]] void username( const std::string& value ) { m_url.set_username( value ); }
+
+	[[= idhan::js::Getter( "password" )]] std::string_view password() const { return m_url.get_password(); }
+
+	[[= idhan::js::Setter( "password" )]] void password( const std::string& value ) { m_url.set_password( value ); }
+
+	[[= idhan::js::Getter( "host" )]] std::string_view host() const { return m_url.get_host(); }
+
+	[[= idhan::js::Setter( "host" )]] void host( const std::string& value ) { m_url.set_host( value ); }
+
+	[[= idhan::js::Getter( "hostname" )]] std::string_view hostname() const { return m_url.get_hostname(); }
+
+	[[= idhan::js::Setter( "hostname" )]] void hostname( const std::string& value ) { m_url.set_hostname( value ); }
+
+	[[= idhan::js::Getter( "port" )]] std::string_view port() const { return m_url.get_port(); }
+
+	[[= idhan::js::Setter( "port" )]] void port( const std::string& value ) { m_url.set_port( value ); }
+
+	[[= idhan::js::Getter( "pathname" )]] std::string_view pathname() const { return m_url.get_pathname(); }
+
+	[[= idhan::js::Setter( "pathname" )]] void pathname( const std::string& value ) { m_url.set_pathname( value ); }
+
+	[[= idhan::js::Getter( "search" )]] std::string_view search() const { return m_url.get_search(); }
+
+	[[= idhan::js::Setter( "search" )]] void search( const std::string& value ) { m_url.set_search( value ); }
+
+	[[= idhan::js::Getter( "hash" )]] std::string_view hash() const { return m_url.get_hash(); }
+
+	[[= idhan::js::Setter( "hash" )]] void hash( const std::string& value ) { m_url.set_hash( value ); }
+};

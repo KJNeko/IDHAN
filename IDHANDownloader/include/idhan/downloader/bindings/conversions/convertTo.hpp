@@ -1,6 +1,9 @@
 #pragma once
+#include <cstddef>
 #include <expected>
+#include <optional>
 #include <string>
+#include <utility>
 
 #include "quickjs.h"
 
@@ -10,7 +13,19 @@ namespace idhan::js
 using ConvertError = std::string;
 
 template < typename T >
-std::expected< T, ConvertError > convertTo( JSContext* ctx, JSValueConst value );
+consteval std::string_view missingConverterMessage()
+{
+	std::string message { "No c++ converter converter registered for " };
+	message += std::meta::display_string_of( ^^T );
+
+	return std::string_view { std::define_static_string( message ) };
+}
+
+template < typename T >
+std::expected< T, ConvertError > convertTo( JSContext* ctx, JSValueConst value )
+{
+	static_assert( false, missingConverterMessage< T >() );
+}
 
 template <>
 inline std::expected< std::string, ConvertError > convertTo( JSContext* ctx, JSValueConst value )
@@ -23,26 +38,35 @@ inline std::expected< std::string, ConvertError > convertTo( JSContext* ctx, JSV
 		return std::unexpected { "Failed to convert string." };
 	}
 
-	std::string result { text, length };
+	try
+	{
+		std::string result { text, length };
 
-	JS_FreeCString( ctx, text );
+		JS_FreeCString( ctx, text );
 
-	return result;
+		return result;
+	}
+	catch ( ... )
+	{
+		JS_FreeCString( ctx, text );
+		std::rethrow_exception( std::current_exception() );
+	}
 }
-
-template < typename T >
-JSValue convertFrom( JSContext* ctx, const T&& value );
 
 template <>
-inline JSValue convertFrom< std::string >( JSContext* ctx, const std::string&& value )
+inline std::expected< std::optional< std::string >, ConvertError > convertTo( JSContext* ctx, JSValueConst value )
 {
-	return JS_NewStringLen( ctx, value.data(), value.size() );
-}
+	if ( JS_IsUndefined( value ) ) return std::expected< std::optional< std::string >, ConvertError > { std::nullopt };
+	if ( JS_IsString( value ) )
+	{
+		const auto result { convertTo< std::string >( ctx, value ) };
 
-template < typename T >
-inline JSValue convertOptional( JSContext* ctx, const std::optional< T >&& value )
-{
-	return value ? convertFrom< T >( ctx, std::move( value.value() ) ) : JS_NULL;
+		if ( !result ) return std::unexpected { "Failed to convert string." };
+
+		return result.value();
+	}
+
+	return std::unexpected { "Failed to convert to std::optional<std::string>" };
 }
 
 } // namespace idhan::js
