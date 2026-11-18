@@ -18,6 +18,7 @@
 #include "idhan/downloader/JSReturn.hpp"
 #include "reflect/base.hpp"
 #include "reflect/callback.hpp"
+#include "reflect/iterator.hpp"
 
 namespace idhan::js
 {
@@ -69,6 +70,12 @@ struct SearchParamsIterator
 	~SearchParamsIterator() { JS_FreeValueRT( runtime, owner ); }
 
 	void markJSValues( JSRuntime* rt, JS_MarkFunc* mark ) const { JS_MarkValue( rt, owner, mark ); }
+
+	[[= RawMethod( "next", 0 )]] static JSValue next(
+		JSContext* ctx,
+		JSValueConst value,
+		int argc,
+		JSValueConst* args );
 };
 
 class SearchParamsInputIterator
@@ -183,7 +190,7 @@ std::expected< std::vector< std::string >, JSValue > readSearchParamsPair(
 	auto& iterator { iterator_e.value() };
 	std::vector< std::string > result;
 
-	for ( ;; )
+	while ( true )
 	{
 		auto step_e { iterator.next() };
 
@@ -218,7 +225,7 @@ std::expected< ada::url_search_params, JSValue > readSearchParamsSequence(
 	auto& iterator { iterator_e.value() };
 	std::vector< std::vector< std::string > > pairs;
 
-	for ( ;; )
+	while ( true )
 	{
 		auto step_e { iterator.next() };
 
@@ -368,7 +375,34 @@ JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc
 	return object.release();
 }
 
-JSValue searchParamsForEach( JSContext* ctx, JSValueConst value, int argc, JSValueConst* args )
+struct SearchParamsMethods
+{
+	[[= RawMethod( "forEach", 1 )]] static JSValue forEach(
+		JSContext* ctx,
+		JSValueConst value,
+		int argc,
+		JSValueConst* args );
+
+	[[= RawMethod( "keys", 0 )]] static JSValue keys(
+		JSContext* ctx,
+		JSValueConst value,
+		int argc,
+		JSValueConst* args );
+
+	[[= RawMethod( "values", 0 )]] static JSValue values(
+		JSContext* ctx,
+		JSValueConst value,
+		int argc,
+		JSValueConst* args );
+
+	[[= RawMethod( "entries", 0 )]] static JSValue entries(
+		JSContext* ctx,
+		JSValueConst value,
+		int argc,
+		JSValueConst* args );
+};
+
+JSValue SearchParamsMethods::forEach( JSContext* ctx, JSValueConst value, int argc, JSValueConst* args )
 {
 	auto* params {
 		static_cast< URLSearchParams* >( JS_GetOpaque2( ctx, value, BindingClassID< URLSearchParams >::class_id ) )
@@ -417,7 +451,22 @@ JSValue createSearchParamsIterator( JSContext* ctx, JSValueConst value, int, JSV
 	return object.release();
 }
 
-JSValue nextSearchParamsIterator( JSContext* ctx, JSValueConst value, int, JSValueConst* )
+JSValue SearchParamsMethods::keys( JSContext* ctx, JSValueConst value, int argc, JSValueConst* args )
+{
+	return createSearchParamsIterator< IteratorKind::Keys >( ctx, value, argc, args );
+}
+
+JSValue SearchParamsMethods::values( JSContext* ctx, JSValueConst value, int argc, JSValueConst* args )
+{
+	return createSearchParamsIterator< IteratorKind::Values >( ctx, value, argc, args );
+}
+
+JSValue SearchParamsMethods::entries( JSContext* ctx, JSValueConst value, int argc, JSValueConst* args )
+{
+	return createSearchParamsIterator< IteratorKind::Entries >( ctx, value, argc, args );
+}
+
+JSValue SearchParamsIterator::next( JSContext* ctx, JSValueConst value, int, JSValueConst* )
 {
 	auto* iterator { static_cast< SearchParamsIterator* >(
 		JS_GetOpaque2( ctx, value, BindingClassID< SearchParamsIterator >::class_id ) ) };
@@ -486,175 +535,39 @@ JSValue getURLSearchParams( JSContext* ctx, JSValueConst value, int, JSValueCons
 	return url->searchParams( ctx );
 }
 
-void defineURLMethod(
-	const std::shared_ptr< IDHANJSRuntime >& runtime,
-	JSValueConst object,
-	const char* name,
-	JSCFunction* callback,
-	int length )
-{
-	auto* ctx { runtime->context() };
-	JSReturn function { runtime->createFunction( name, callback, length ) };
-
-	if ( JS_DefinePropertyValueStr(
-			 ctx, object, name, function.release(), JS_PROP_WRITABLE | JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE )
-	     < 0 )
-	{
-		throw std::runtime_error( "Unable to install URL method" );
-	}
-}
-
-void defineURLTag( JSContext* ctx, JSValueConst object, JSAtom atom, const char* tag )
-{
-	JSReturn text { ctx, JS_NewString( ctx, tag ) };
-
-	if ( JS_IsException( text.m_value ) ) throw std::runtime_error( "Unable to create URL type tag" );
-
-	if ( JS_DefinePropertyValue( ctx, object, atom, text.release(), JS_PROP_CONFIGURABLE ) < 0 )
-	{
-		throw std::runtime_error( "Unable to install URL type tag" );
-	}
-}
-
 void installURLSearchParamsBindings( const std::shared_ptr< IDHANJSRuntime >& runtime )
 {
-	auto* ctx { runtime->context() };
-	installBindingsFor< URLSearchParams >( runtime );
-	registerBindingClass< SearchParamsBindingData >( runtime, "URLBindingData" );
-	registerBindingClass< SearchParamsIterator >( runtime, "URLSearchParams Iterator" );
+	installBindingsFor< URLSearchParams >( runtime, checkedBindingCallback< constructSearchParams >, 0 );
+	const auto binding_class { registerBindingClass< SearchParamsBindingData >( runtime, "URLBindingData" ) };
 
-	JSReturn global { runtime->getGlobalObject() };
-	JSReturn symbol { ctx, JS_GetPropertyStr( ctx, global.m_value, "Symbol" ) };
+	auto global { runtime->getGlobalObject() };
+	auto symbol { runtime->getProperty( global, "Symbol" ) };
+	auto iterator_symbol { runtime->getProperty( symbol, "iterator" ) };
+	auto tag_symbol { runtime->getProperty( symbol, "toStringTag" ) };
 
-	if ( JS_IsException( symbol.m_value ) ) throw std::runtime_error( "Unable to load Symbol" );
+	ScopedJSAtom iterator_atom { runtime->context(), runtime->toAtom( iterator_symbol ) };
+	ScopedJSAtom tag_atom { runtime->context(), runtime->toAtom( tag_symbol ) };
 
-	JSReturn iterator_symbol { ctx, JS_GetPropertyStr( ctx, symbol.m_value, "iterator" ) };
-	JSReturn tag_symbol { ctx, JS_GetPropertyStr( ctx, symbol.m_value, "toStringTag" ) };
-
-	if ( JS_IsException( iterator_symbol.m_value ) || JS_IsException( tag_symbol.m_value ) )
-	{
-		throw std::runtime_error( "Unable to load URL symbols" );
-	}
-
-	ScopedJSAtom iterator_atom { ctx, JS_ValueToAtom( ctx, iterator_symbol.m_value ) };
-	ScopedJSAtom tag_atom { ctx, JS_ValueToAtom( ctx, tag_symbol.m_value ) };
-
-	if ( iterator_atom.get() == JS_ATOM_NULL || tag_atom.get() == JS_ATOM_NULL )
-	{
-		throw std::runtime_error( "Unable to create URL symbol atoms" );
-	}
-
-	JSReturn binding {
-		ctx, JS_NewObjectProtoClass( ctx, JS_NULL, BindingClassID< SearchParamsBindingData >::class_id )
-	};
-
-	if ( JS_IsException( binding.m_value ) ) throw std::runtime_error( "Unable to create URL binding data" );
-
+	auto binding { runtime->newObjectProtoClass( JS_NULL, binding_class ) };
 	auto data { std::make_unique< SearchParamsBindingData >() };
-	data->runtime = JS_GetRuntime( ctx );
-	data->iterator = JS_DupAtom( ctx, iterator_atom.get() );
-	JS_SetOpaque( binding.m_value, data.release() );
-	JS_SetClassProto( ctx, BindingClassID< SearchParamsBindingData >::class_id, binding.release() );
+	data->runtime = runtime->runtime();
+	data->iterator = runtime->duplicateAtom( iterator_atom.get() );
+	runtime->setOpaque( binding, data.release() );
+	runtime->setClassProto( binding_class, binding );
 
-	JSReturn prototype { runtime, JS_GetClassProto( ctx, BindingClassID< URLSearchParams >::class_id ) };
-	JSReturn constructor {
-		runtime->createConstructor( "URLSearchParams", checkedBindingCallback< constructSearchParams >, 0 )
-	};
+	auto prototype { runtime->getClassProto( BindingClassID< URLSearchParams >::class_id ) };
+	installPrototypeBindings< SearchParamsMethods >( runtime, prototype );
+	auto entries { runtime->getProperty( prototype, "entries" ) };
+	runtime->defineProperty( prototype, iterator_atom.get(), entries, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE );
+	runtime->defineTag( prototype, tag_atom.get(), "URLSearchParams" );
 
-	if ( runtime->setConstructor( constructor, prototype ) < 0 )
-		throw std::runtime_error( "Unable to link URLSearchParams constructor" );
+	installIteratorBindings< SearchParamsIterator >(
+		runtime, iterator_atom.get(), tag_atom.get(), "URLSearchParams Iterator" );
 
-	if ( JS_SetPropertyStr( ctx, global.m_value, "URLSearchParams", constructor.dupValue() ) < 0 )
-	{
-		throw std::runtime_error( "Unable to expose URLSearchParams" );
-	}
-
-	defineURLMethod( runtime, prototype.m_value, "forEach", checkedBindingCallback< searchParamsForEach >, 1 );
-	defineURLMethod(
-		runtime,
-		prototype.m_value,
-		"keys",
-		checkedBindingCallback< createSearchParamsIterator< IteratorKind::Keys > >,
-		0 );
-	defineURLMethod(
-		runtime,
-		prototype.m_value,
-		"values",
-		checkedBindingCallback< createSearchParamsIterator< IteratorKind::Values > >,
-		0 );
-	defineURLMethod(
-		runtime,
-		prototype.m_value,
-		"entries",
-		checkedBindingCallback< createSearchParamsIterator< IteratorKind::Entries > >,
-		0 );
-	JSReturn entries { ctx, JS_GetPropertyStr( ctx, prototype.m_value, "entries" ) };
-
-	if ( JS_IsException( entries.m_value ) ) throw std::runtime_error( "Unable to load entries method" );
-
-	if ( JS_DefinePropertyValue(
-			 ctx, prototype.m_value, iterator_atom.get(), entries.release(), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE )
-	     < 0 )
-	{
-		throw std::runtime_error( "Unable to install URLSearchParams iterator" );
-	}
-
-	defineURLTag( ctx, prototype.m_value, tag_atom.get(), "URLSearchParams" );
-
-	JSReturn array { ctx, JS_NewArray( ctx ) };
-
-	if ( JS_IsException( array.m_value ) ) throw std::runtime_error( "Unable to create iterator prototype source" );
-
-	JSReturn array_iterator_method { ctx, JS_GetProperty( ctx, array.m_value, iterator_atom.get() ) };
-
-	if ( JS_IsException( array_iterator_method.m_value ) ) throw std::runtime_error( "Unable to load array iterator" );
-
-	JSReturn array_iterator { ctx, JS_Call( ctx, array_iterator_method.m_value, array.m_value, 0, nullptr ) };
-
-	if ( JS_IsException( array_iterator.m_value ) ) throw std::runtime_error( "Unable to create array iterator" );
-
-	JSReturn array_iterator_prototype { ctx, JS_GetPrototype( ctx, array_iterator.m_value ) };
-
-	if ( JS_IsException( array_iterator_prototype.m_value ) )
-		throw std::runtime_error( "Unable to load array iterator prototype" );
-
-	JSReturn iterator_prototype { ctx, JS_GetPrototype( ctx, array_iterator_prototype.m_value ) };
-
-	if ( JS_IsException( iterator_prototype.m_value ) ) throw std::runtime_error( "Unable to load iterator prototype" );
-
-	JSReturn prototype_object { ctx, JS_NewObjectProto( ctx, iterator_prototype.m_value ) };
-
-	if ( JS_IsException( prototype_object.m_value ) )
-		throw std::runtime_error( "Unable to create URL iterator prototype" );
-
-	defineURLMethod( runtime, prototype_object.m_value, "next", checkedBindingCallback< nextSearchParamsIterator >, 0 );
-	defineURLTag( ctx, prototype_object.m_value, tag_atom.get(), "URLSearchParams Iterator" );
-	JS_SetClassProto( ctx, BindingClassID< SearchParamsIterator >::class_id, prototype_object.release() );
-
-	JSReturn url_prototype { ctx, JS_GetClassProto( ctx, BindingClassID< URL >::class_id ) };
-
-	if ( JS_IsException( url_prototype.m_value ) ) throw std::runtime_error( "Unable to load URL prototype" );
-
-	defineURLTag( ctx, url_prototype.m_value, tag_atom.get(), "URL" );
-	ScopedJSAtom search_params_atom { ctx, JS_NewAtom( ctx, "searchParams" ) };
-
-	if ( search_params_atom.get() == JS_ATOM_NULL ) throw std::runtime_error( "Unable to create searchParams atom" );
-
-	JSReturn getter { runtime->createFunction( "get searchParams", checkedBindingCallback< getURLSearchParams >, 0 ) };
-
-	if ( JS_DefineProperty(
-			 ctx,
-			 url_prototype.m_value,
-			 search_params_atom.get(),
-			 JS_UNDEFINED,
-			 getter.m_value,
-			 JS_UNDEFINED,
-			 JS_PROP_HAS_GET | JS_PROP_HAS_ENUMERABLE | JS_PROP_ENUMERABLE | JS_PROP_HAS_CONFIGURABLE
-	             | JS_PROP_CONFIGURABLE )
-	     <= 0 )
-	{
-		throw std::runtime_error( "Unable to install searchParams getter" );
-	}
+	auto url_prototype { runtime->getClassProto( BindingClassID< URL >::class_id ) };
+	runtime->defineTag( url_prototype, tag_atom.get(), "URL" );
+	auto getter { runtime->createFunction( "get searchParams", checkedBindingCallback< getURLSearchParams >, 0 ) };
+	runtime->defineGetter( url_prototype, "searchParams", getter );
 }
 
 } // namespace idhan::js

@@ -123,4 +123,71 @@ TEST( DownloaderBindings, PreservesOriginalConversionException )
     )JS" );
 }
 
+TEST( DownloaderBindings, SearchParamsReflectedIteratorSetup )
+{
+	checkBindingScript( R"JS(
+        function check(condition, message) {
+            if (!condition) throw new Error(message);
+        }
+
+        const params = new URLSearchParams([["a", "1"], ["b", "2"]]);
+        check(params.constructor === URLSearchParams, "Constructor was not linked");
+        check(URLSearchParams.length === 0, "Wrong constructor arity");
+        check(params.forEach.length === 1, "Wrong callback arity");
+        check(params.keys.length === 0 && params.values.length === 0 &&
+              params.entries.length === 0, "Wrong iterator factory arity");
+        check(params[Symbol.iterator] === params.entries, "Iterator must alias entries");
+        const alias = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, Symbol.iterator);
+        check(alias.writable && !alias.enumerable && alias.configurable,
+              "Iterator alias flags changed");
+        const tag = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, Symbol.toStringTag);
+        check(!tag.writable && !tag.enumerable && tag.configurable,
+              "Type tag flags changed");
+
+        const iterator = params.entries();
+        const proto = Object.getPrototypeOf(iterator);
+        const intrinsic = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+        check(Object.getPrototypeOf(proto) === intrinsic, "Wrong iterator inheritance");
+        check(iterator[Symbol.iterator]() === iterator, "Iterator must return itself");
+        check(iterator.next.length === 0, "Wrong next arity");
+        check(Object.prototype.toString.call(iterator) === "[object URLSearchParams Iterator]",
+              "Wrong iterator tag");
+
+        const descriptor = Object.getOwnPropertyDescriptor(proto, "next");
+        check(descriptor.writable && descriptor.enumerable && descriptor.configurable,
+              "Iterator method flags changed");
+        check(JSON.stringify([...iterator]) === '[["a","1"],["b","2"]]',
+              "Entries failed");
+        check(iterator.next().done, "Iterator should stay exhausted");
+        check([...params.keys()].join() === "a,b", "Keys failed");
+        check([...params.values()].join() === "1,2", "Values failed");
+
+        const receiver = {};
+        const visited = [];
+        params.forEach(function(value, name, owner) {
+            check(this === receiver && owner === params, "Callback receiver or owner changed");
+            visited.push(name + value);
+        }, receiver);
+        check(visited.join() === "a1,b2", "forEach failed");
+
+        for (const method of [params.forEach, params.keys, params.values, params.entries, iterator.next]) {
+            let rejected = false;
+            try { method.call({}); }
+            catch (error) { rejected = error instanceof TypeError; }
+            check(rejected, "Invalid receiver should throw TypeError");
+        }
+
+        const url = new URL("https://example.com/?a=1");
+        check(url.searchParams === url.searchParams, "searchParams identity changed");
+        url.searchParams.append("b", "2");
+        check(url.search === "?a=1&b=2", "searchParams getter lost URL linkage");
+        const href = Object.getOwnPropertyDescriptor(URL.prototype, "href");
+        check(typeof href.get === "function" && typeof href.set === "function",
+              "Installing an accessor removed its counterpart");
+        url.href = "https://example.com/next?c=3";
+        check(url.href === "https://example.com/next?c=3" && url.searchParams.get("c") === "3",
+              "Reflected getter and setter failed");
+    )JS" );
+}
+
 } // namespace idhan::downloader::tests
