@@ -5,6 +5,7 @@
 
 #include "Headers.hpp"
 #include "URL.hpp"
+#include "URLSearchParamsBindings.hpp"
 #include "ada/url_aggregator.h"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "reflect/base.hpp"
@@ -18,6 +19,7 @@ std::shared_ptr< IDHANJSRuntime > installBindings( std::shared_ptr< IDHANJSRunti
 
 	// ada bindings
 	installBindingsFor< URL >( ctx );
+	installURLSearchParamsBindings( ctx );
 
 	return ctx;
 }

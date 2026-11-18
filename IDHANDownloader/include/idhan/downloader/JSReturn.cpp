@@ -34,6 +34,18 @@ JSReturn::JSReturn( std::shared_ptr< IDHANJSRuntime > ctx, const JSValue value )
   m_value( value )
 {}
 
+JSReturn::JSReturn( JSContext* context, const JSValue value ) : m_ctx( IDHANJSRuntime::fromContext( context ) )
+{
+	if ( !m_ctx )
+	{
+		if ( context != nullptr ) JS_FreeValue( context, value );
+
+		throw std::invalid_argument( "JSReturn requires a context owned by a shared IDHANJSRuntime" );
+	}
+
+	m_value = value;
+}
+
 JSReturn::JSReturn( JSReturn&& other ) noexcept :
   m_ctx( std::move( other.m_ctx ) ),
   m_value( std::exchange( other.m_value, JS_UNDEFINED ) )
@@ -166,6 +178,11 @@ int JSReturn::setProperty( const char* name, const JSReturn& value ) const
 JSValue JSReturn::dupValue() const
 {
 	return JS_DupValue( m_ctx->context(), m_value );
+}
+
+JSValue JSReturn::release() noexcept
+{
+	return std::exchange( m_value, JS_UNDEFINED );
 }
 
 JSReturn::~JSReturn()

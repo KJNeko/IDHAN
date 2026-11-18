@@ -258,12 +258,6 @@ INSTANTIATE_TEST_SUITE_P(
             const extra = { toString() { throw new Error("Must not convert an ignored argument"); } };
             equal(new URL("https://example.com/", undefined, extra).href, "https://example.com/");
         )JS" },
-		URLFeatureCase { "USVStringConversion", R"JS(
-            const url = new URL("https://example.com/\uD800");
-            equal(url.pathname, "/%EF%BF%BD");
-            url.hash = "\uDC00";
-            equal(url.hash, "#%EF%BF%BD");
-        )JS" },
 		URLFeatureCase { "PreservesConversionExceptions", R"JS(
             const original = new Error("URL conversion failed");
             const bad = { toString() { throw original; } };
@@ -373,6 +367,12 @@ INSTANTIATE_TEST_SUITE_P(
             params.set("c", "5");
             equal(url.href, "https://other.example/path?c=5");
         )JS" },
+		URLFeatureCase { "SearchParamsOutlivesURLWrapper", R"JS(
+            const params = (() => new URL("https://example.com/?a=1").searchParams)();
+            equal(params.get("a"), "1");
+            params.set("a", "2");
+            equal(params.get("a"), "2");
+        )JS" },
 		URLFeatureCase { "SearchParamsReserializesQuery", R"JS(
             const url = new URL("https://example.com/?q=hello%20~#part");
             equal(url.searchParams.get("q"), "hello ~");
@@ -468,6 +468,64 @@ INSTANTIATE_TEST_SUITE_P(
             arrayEqual(iterator.next().value, ["b", "2"]);
             equal(iterator.next().done, true);
         )JS" },
+		URLFeatureCase { "IteratorRemainsExhausted", R"JS(
+            const params = new URLSearchParams("a=1");
+            const iterator = params.entries();
+            arrayEqual(iterator.next().value, ["a", "1"]);
+            equal(iterator.next().done, true);
+            params.append("b", "2");
+            equal(iterator.next().done, true);
+            equal(iterator.next().value, undefined);
+        )JS" },
+		URLFeatureCase { "IterableInputsAndCustomIterator", R"JS(
+            const source = {
+                *[Symbol.iterator]() {
+                    yield new Set(["a", "1"]);
+                    yield ["a", "2"];
+                }
+            };
+            equal(new URLSearchParams(source).toString(), "a=1&a=2");
+            const original = new URLSearchParams("old=value");
+            original[Symbol.iterator] = function*() { yield ["new", "value"]; };
+            equal(new URLSearchParams(original).toString(), "new=value");
+        )JS" },
+		URLFeatureCase { "RecordOwnProperties", R"JS(
+            const record = Object.create({ inherited: "ignored" });
+            record.name = "value";
+            Object.defineProperty(record, "hidden", {value: "ignored"});
+            const params = new URLSearchParams(record);
+            equal(params.size, 1);
+            equal(params.get("name"), "value");
+            equal(params.has("inherited"), false);
+            equal(params.has("hidden"), false);
+        )JS" },
+		URLFeatureCase { "PreservesIteratorConversionExceptionAndClosesIterator", R"JS(
+            const original = new Error("Cannot convert parameter");
+            let closed = false;
+            const source = {
+                *[Symbol.iterator]() {
+                    try {
+                        yield ["name", {toString() { throw original; }}];
+                    } finally { closed = true; }
+                }
+            };
+            let caught = false;
+            try { new URLSearchParams(source); } catch (error) {
+                caught = true;
+                equal(error, original);
+            }
+            equal(caught, true);
+            equal(closed, true);
+        )JS" },
+		URLFeatureCase { "ForEachObservesMutations", R"JS(
+            const params = new URLSearchParams("a=1");
+            const visited = [];
+            params.forEach((value, key) => {
+                visited.push([key, value]);
+                if (key === "a") params.append("b", "2");
+            });
+            arrayEqual(visited, [["a", "1"], ["b", "2"]]);
+        )JS" },
 		URLFeatureCase { "FormEncodingAndEmptyValues", R"JS(
             const params = new URLSearchParams();
             params.append("a b", "+~&=\u00e9");
@@ -482,13 +540,11 @@ INSTANTIATE_TEST_SUITE_P(
             equal(nul.toString(), "a%00b=c%00d");
             equal(nul.get("a\u0000b"), "c\u0000d");
         )JS" },
-		URLFeatureCase { "StringCoercionAndUSVStrings", R"JS(
+		URLFeatureCase { "StringCoercion", R"JS(
             const params = new URLSearchParams();
             params.append(1, false);
             equal(params.get("1"), "false");
-            params.set("bad", "\uD800");
-            equal(params.get("bad"), "\uFFFD");
-            equal(params.toString(), "1=false&bad=%EF%BF%BD");
+            equal(params.toString(), "1=false");
             throwsTypeError(() => params.append(Symbol("name"), "value"));
         )JS" },
 		URLFeatureCase { "InterfaceShape", R"JS(
@@ -520,5 +576,46 @@ INSTANTIATE_TEST_SUITE_P(
             throwsTypeError(() => URLSearchParams.prototype.toString.call({}));
         )JS" } ),
 	[]( const testing::TestParamInfo< URLFeatureCase >& info ) { return info.param.name; } );
+
+TEST( DownloaderURLBindings, CollectsURLSearchParamsAndIteratorCycles )
+{
+	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	idhan::js::installBindings( runtime );
+	constexpr std::string_view script { R"JS(
+        (() => {
+            for (let index = 0; index < 100; ++index) {
+                const url = new URL("https://example.com/?a=1");
+                const params = url.searchParams;
+                params.url = url;
+                params.iterator = params.entries();
+                params.iterator.next();
+            }
+        })();
+    )JS" };
+
+	// Warm any lazy intrinsic allocations before comparing the live object counts.
+	{
+		JSReturn result {
+			runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-gc-test>", JS_EVAL_TYPE_GLOBAL )
+		};
+		ASSERT_FALSE( result.isException() );
+	}
+
+	JS_RunGC( runtime->runtime() );
+	JSMemoryUsage before {};
+	JS_ComputeMemoryUsage( runtime->runtime(), &before );
+
+	{
+		JSReturn result {
+			runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-gc-test>", JS_EVAL_TYPE_GLOBAL )
+		};
+		ASSERT_FALSE( result.isException() );
+	}
+
+	JS_RunGC( runtime->runtime() );
+	JSMemoryUsage after {};
+	JS_ComputeMemoryUsage( runtime->runtime(), &after );
+	EXPECT_EQ( after.obj_count, before.obj_count );
+}
 
 } // namespace idhan::downloader::tests

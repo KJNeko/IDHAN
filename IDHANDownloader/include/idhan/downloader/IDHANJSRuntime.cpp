@@ -17,6 +17,19 @@ IDHANJSRuntime::IDHANJSRuntime() : m_runtime( JS_NewRuntime() )
 	{
 		throw std::bad_alloc {};
 	}
+
+	JS_SetContextOpaque( m_context.get(), this );
+}
+
+std::shared_ptr< IDHANJSRuntime > IDHANJSRuntime::fromContext( JSContext* context )
+{
+	if ( context == nullptr ) return {};
+
+	auto* owner { static_cast< IDHANJSRuntime* >( JS_GetContextOpaque( context ) ) };
+
+	if ( owner == nullptr ) return {};
+
+	return owner->weak_from_this().lock();
 }
 
 JSContext* IDHANJSRuntime::context() const noexcept

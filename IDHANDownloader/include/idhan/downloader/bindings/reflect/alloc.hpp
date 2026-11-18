@@ -2,24 +2,35 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <exception>
 #include <expected>
 #include <memory>
 #include <meta>
-#include <new>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 #include "BindingClassID.hpp"
+#include "callback.hpp"
 #include "helpers.hpp"
+#include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/conversions/canConvert.hpp"
 #include "idhan/downloader/bindings/conversions/convertTo.hpp"
 #include "quickjs.h"
 
 namespace idhan::js
 {
+
+template < typename T >
+void markBinding( JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark )
+{
+	if constexpr ( requires( const T& instance ) { instance.markJSValues( runtime, mark ); } )
+	{
+		const auto* instance { static_cast< const T* >( JS_GetOpaque( value, BindingClassID< T >::class_id ) ) };
+
+		if ( instance != nullptr ) instance->markJSValues( runtime, mark );
+	}
+}
 
 template < typename T >
 void deallocJSObject( JSRuntime*, JSValue value ) noexcept
@@ -146,46 +157,48 @@ std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, i
 }
 
 template < typename T >
+JSClassID registerBindingClass( const std::shared_ptr< IDHANJSRuntime >& runtime, const char* name )
+{
+	std::call_once( BindingClassID< T >::registration, [] { JS_NewClassID( &BindingClassID< T >::class_id ); } );
+	const auto class_id { BindingClassID< T >::class_id };
+
+	if ( runtime->isRegisteredClass( class_id ) ) return class_id;
+
+	const JSClassDef definition { .class_name = name, .finalizer = deallocJSObject< T >, .gc_mark = markBinding< T > };
+
+	if ( runtime->newClass( class_id, &definition ) < 0 )
+	{
+		throw std::runtime_error( "Failed to register native JS class" );
+	}
+
+	return class_id;
+}
+
+template < typename T >
+JSValue allocJSObjectUnchecked( JSContext* ctx, JSValueConst new_target, int argument_count, JSValueConst* args )
+{
+	auto instance_e { createFromArgs< T >( ctx, argument_count, args ) };
+
+	if ( !instance_e.has_value() ) return instance_e.error();
+
+	auto& instance { instance_e.value() };
+	const JSValue proto { JS_GetPropertyStr( ctx, new_target, "prototype" ) };
+
+	if ( JS_IsException( proto ) ) return JS_EXCEPTION;
+
+	const JSValue object { JS_NewObjectProtoClass( ctx, proto, BindingClassID< T >::class_id ) };
+	JS_FreeValue( ctx, proto );
+
+	if ( JS_IsException( object ) ) return object;
+
+	JS_SetOpaque( object, instance.release() );
+	return object;
+}
+
+template < typename T >
 JSValue allocJSObject( JSContext* ctx, JSValueConst new_target, int argument_count, JSValueConst* args )
 {
-	try
-	{
-		std::expected< std::unique_ptr< T >, JSValue > instance_e { createFromArgs< T >( ctx, argument_count, args ) };
-
-		if ( !instance_e ) return instance_e.error();
-
-		std::unique_ptr< T >& instance { instance_e.value() };
-
-		const JSValue proto { JS_GetPropertyStr( ctx, new_target, "prototype" ) };
-
-		if ( JS_IsException( proto ) ) return JS_EXCEPTION;
-
-		const JSValue object { JS_NewObjectProtoClass( ctx, proto, BindingClassID< T >::class_id ) };
-
-		JS_FreeValue( ctx, proto );
-
-		if ( JS_IsException( object ) ) return object;
-
-		JS_SetOpaque( object, instance.release() );
-
-		return object;
-	}
-	catch ( std::bad_alloc& )
-	{
-		return JS_ThrowOutOfMemory( ctx );
-	}
-	catch ( std::invalid_argument& error )
-	{
-		return JS_ThrowTypeError( ctx, "%s", error.what() );
-	}
-	catch ( std::exception& error )
-	{
-		return JS_ThrowInternalError( ctx, "%s", error.what() );
-	}
-	catch ( ... )
-	{
-		return JS_ThrowInternalError( ctx, "Unknown error" );
-	}
+	return checkedBindingCallback< allocJSObjectUnchecked< T > >( ctx, new_target, argument_count, args );
 }
 
 } // namespace idhan::js

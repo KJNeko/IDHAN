@@ -1,0 +1,80 @@
+#include "URLSearchParams.hpp"
+
+#include <utility>
+
+std::unique_ptr< URLSearchParams > URLSearchParams::linked( std::shared_ptr< idhan::js::URLState > state )
+{
+	auto result { std::make_unique< URLSearchParams >() };
+	result->m_url = std::move( state );
+	return result;
+}
+
+ada::url_search_params& URLSearchParams::list()
+{
+	return m_url ? m_url->params : m_detached;
+}
+
+const ada::url_search_params& URLSearchParams::list() const
+{
+	return m_url ? m_url->params : m_detached;
+}
+
+void URLSearchParams::updateURL()
+{
+	if ( !m_url ) return;
+
+	m_url->url.set_search( m_url->params.to_string() );
+}
+
+void URLSearchParams::append( const std::string& name, const std::string& value )
+{
+	list().append( name, value );
+	updateURL();
+}
+
+void URLSearchParams::remove( const std::string& name, const std::optional< std::string >& value )
+{
+	if ( value.has_value() )
+	{
+		list().remove( name, value.value() );
+	}
+	else
+	{
+		list().remove( name );
+	}
+
+	updateURL();
+}
+
+std::optional< std::string > URLSearchParams::get( const std::string& name )
+{
+	const auto value { list().get( name ) };
+
+	if ( !value.has_value() ) return std::nullopt;
+
+	return std::string { value.value() };
+}
+
+std::vector< std::string > URLSearchParams::getAll( const std::string& name )
+{
+	return list().get_all( name );
+}
+
+bool URLSearchParams::has( const std::string& name, const std::optional< std::string >& value )
+{
+	if ( value.has_value() ) return list().has( name, value.value() );
+
+	return list().has( name );
+}
+
+void URLSearchParams::set( const std::string& name, const std::string& value )
+{
+	list().set( name, value );
+	updateURL();
+}
+
+void URLSearchParams::sort()
+{
+	list().sort();
+	updateURL();
+}

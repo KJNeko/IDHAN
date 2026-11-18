@@ -31,6 +31,7 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
   public:
 
 	IDHANJSRuntime();
+	[[nodiscard]] static std::shared_ptr< IDHANJSRuntime > fromContext( JSContext* context );
 
 	[[nodiscard]] JSContext* context() const noexcept;
 	[[nodiscard]] JSRuntime* runtime() const noexcept;

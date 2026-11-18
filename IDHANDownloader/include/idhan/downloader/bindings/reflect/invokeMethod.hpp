@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "alloc.hpp"
+#include "callback.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/bindings/conversions/convertFrom.hpp"
 #include "idhan/downloader/bindings/conversions/convertTo.hpp"
@@ -82,9 +83,8 @@ JSValue invokeMethodConverted(
 	}
 }
 
-// Member callback
 template < typename T, std::meta::info member >
-JSValue invokeMethod( JSContext* ctx, JSValueConst this_value, int argument_count, JSValueConst* arguments )
+JSValue invokeMethodUnchecked( JSContext* ctx, JSValueConst this_value, int argument_count, JSValueConst* arguments )
 {
 	T* instance { nullptr };
 
@@ -95,49 +95,13 @@ JSValue invokeMethod( JSContext* ctx, JSValueConst this_value, int argument_coun
 		if ( instance == nullptr ) return JS_EXCEPTION;
 	}
 
-	constexpr auto return_type { std::meta::return_type_of( member ) };
-	constexpr auto parameters { std::define_static_array( std::meta::parameters_of( member ) ) };
+	return invokeMethodConverted< T, member >( ctx, instance, argument_count, arguments );
+}
 
-	try
-	{
-		// if there is no arguments we can just call the member function
-		if constexpr ( parameters.empty() )
-		{
-			if constexpr ( return_type == ^^void )
-			{
-				callNative< member >( instance );
-				return JS_UNDEFINED;
-			}
-			else
-			{
-				auto ret { callNative< member >( instance ) };
-				if constexpr ( isOptionalReturnType( return_type ) )
-					return convertOptional( ctx, std::move( ret ) );
-				else
-					return convertFrom< typename[:return_type:] >( ctx, std::move( ret ) );
-			}
-		}
-		else
-		{
-			return invokeMethodConverted< T, member >( ctx, instance, argument_count, arguments );
-		}
-	}
-	catch ( std::bad_alloc& )
-	{
-		return JS_ThrowOutOfMemory( ctx );
-	}
-	catch ( std::invalid_argument& error )
-	{
-		return JS_ThrowTypeError( ctx, "%s", error.what() );
-	}
-	catch ( std::exception& e )
-	{
-		return JS_ThrowInternalError( ctx, "%s", e.what() );
-	}
-	catch ( ... )
-	{
-		return JS_ThrowInternalError( ctx, "Unknown native binding error" );
-	}
+template < typename T, std::meta::info member >
+JSValue invokeMethod( JSContext* ctx, JSValueConst this_value, int argument_count, JSValueConst* arguments )
+{
+	return checkedBindingCallback< invokeMethodUnchecked< T, member > >( ctx, this_value, argument_count, arguments );
 }
 
 } // namespace idhan::js

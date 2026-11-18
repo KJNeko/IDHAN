@@ -18,6 +18,8 @@ struct JSReturn
 	JSReturn() = default;
 	explicit JSReturn( std::shared_ptr< IDHANJSRuntime > ctx );
 	JSReturn( std::shared_ptr< IDHANJSRuntime > ctx, JSValue value );
+	// Adopts a value from one of our managed callback contexts and retains its runtime.
+	JSReturn( JSContext* context, JSValue value );
 
 	JSReturn( JSReturn&& other ) noexcept;
 	JSReturn& operator=( JSReturn&& other ) noexcept;
@@ -37,6 +39,7 @@ struct JSReturn
 	[[nodiscard]] int setProperty( const char* name, const JSReturn& value ) const;
 
 	[[nodiscard]] JSValue dupValue() const;
+	[[nodiscard]] JSValue release() noexcept;
 
 	~JSReturn();
 };
