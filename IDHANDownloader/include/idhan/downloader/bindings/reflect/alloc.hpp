@@ -1,10 +1,16 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <exception>
 #include <expected>
 #include <memory>
-#include <mutex>
+#include <meta>
 #include <new>
+#include <optional>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 #include "BindingClassID.hpp"
 #include "helpers.hpp"
@@ -31,11 +37,12 @@ std::expected< std::unique_ptr< T >, JSValue > allocJSObjectConverted(
 	Converted&&... converted )
 {
 	constexpr auto parameters { std::define_static_array( std::meta::parameters_of( constructor ) ) };
+	constexpr auto required_count { requiredArgumentCount( constructor ) };
 
-	if ( argument_count < static_cast< int >( parameters.size() ) )
+	if ( argument_count < static_cast< int >( required_count ) )
 	{
-		return std::unexpected(
-			JS_ThrowTypeError( ctx, "Expected %d args, got %d", parameters.size(), argument_count ) );
+		return std::unexpected( JS_ThrowTypeError(
+			ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count ) );
 	}
 
 	if constexpr ( ParamIndex == parameters.size() )
@@ -46,7 +53,8 @@ std::expected< std::unique_ptr< T >, JSValue > allocJSObjectConverted(
 	{
 		using Argument = std::remove_cvref_t< typename[:std::meta::type_of( parameters[ ParamIndex ] ):] >;
 
-		auto argument_e { convertTo< Argument >( ctx, arguments[ ParamIndex ] ) };
+		const JSValueConst value { ParamIndex < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED };
+		auto argument_e { convertTo< Argument >( ctx, value ) };
 
 		if ( !argument_e.has_value() )
 		{
@@ -65,53 +73,76 @@ std::expected< std::unique_ptr< T >, JSValue > allocJSObjectConverted(
 template < typename T >
 std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, int argc, JSValueConst* args )
 {
-	if ( argc == 0 )
+	static constexpr auto constructors { getConstructorBindings( ^^T ) };
+	constexpr auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
+
+	if constexpr ( constructors.empty() )
 	{
-		if constexpr ( std::is_default_constructible_v< T > )
-		{
-			return std::make_unique< T >();
-		}
-		else
-		{
-			return std::unexpected(
-				JS_ThrowTypeError( ctx, "Cannot construct %s without default constructor", typeid( T ).name() ) );
-		}
+		if constexpr ( std::is_default_constructible_v< T > ) return std::make_unique< T >();
+
+		return std::unexpected( JS_ThrowTypeError( ctx, "No public constructor for %s", class_name ) );
 	}
-
-	// get ctor list
-	static constexpr auto members { getPublicMembers( ^^T ) };
-
-	template for ( constexpr auto member : members )
+	else if constexpr ( constructors.size() == 1 )
 	{
-		static constexpr auto parameters { std::define_static_array( std::meta::parameters_of( member ) ) };
-		constexpr bool is_copy_ctor { std::meta::is_copy_constructor( member ) };
-		constexpr bool is_move_ctor { std::meta::is_move_constructor( member ) };
-		constexpr bool is_pure_ctor { std::meta::is_constructor( member ) && !is_copy_ctor && !is_move_ctor };
-		constexpr bool has_parameters { !parameters.empty() };
-		if constexpr ( is_pure_ctor && has_parameters )
-		{
-			if ( parameters.size() != argc ) continue;
+		return allocJSObjectConverted< T, constructors[ 0 ] >( ctx, argc, args );
+	}
+	else
+	{
+		std::optional< std::size_t > selected;
+		std::size_t index {};
+		const auto effective_count { std::min( static_cast< std::size_t >( argc ), maximumArgumentCount( ^^T ) ) };
 
-			std::size_t param_idx { 0 };
+		template for ( constexpr auto constructor : constructors )
+		{
+			const auto candidate_index { index++ };
+			static constexpr auto parameters { std::define_static_array( std::meta::parameters_of( constructor ) ) };
+			constexpr auto required { requiredArgumentCount( constructor ) };
+
+			if ( effective_count < required ) continue;
+
+			if ( effective_count > parameters.size() ) continue;
+
+			std::size_t parameter_index {};
+			bool matches { true };
 
 			template for ( constexpr auto parameter : parameters )
 			{
-				using ArgType = std::remove_cvref_t< typename[:std::meta::type_of( parameter ):] >;
-				// Check if we can convert the JS type to the type we are expecting.
-				if ( !canConvert< ArgType >( args + param_idx ) ) break;
+				using Argument = std::remove_cvref_t< typename[:std::meta::type_of( parameter ):] >;
+				JSValueConst value { parameter_index < effective_count ? args[ parameter_index ] : JS_UNDEFINED };
 
-				param_idx++;
+				if ( !canConvert< Argument >( &value ) )
+				{
+					matches = false;
+					break;
+				}
+
+				++parameter_index;
 			}
 
-			if ( param_idx == parameters.size() )
+			if ( !matches ) continue;
+
+			if ( selected.has_value() )
 			{
-				return allocJSObjectConverted< T, member >( ctx, argc, args );
+				return std::unexpected( JS_ThrowTypeError( ctx, "Ambiguous constructor call for %s", class_name ) );
 			}
-		}
-	}
 
-	return std::unexpected(
-		JS_ThrowTypeError( ctx, "No matching constructors found with given parameters for ", typeid( T ).name() ) );
+			selected = candidate_index;
+		}
+
+		if ( !selected.has_value() )
+		{
+			return std::unexpected( JS_ThrowTypeError( ctx, "No matching constructor for %s", class_name ) );
+		}
+
+		index = 0;
+
+		template for ( constexpr auto constructor : constructors )
+		{
+			if ( selected.value() == index++ ) return allocJSObjectConverted< T, constructor >( ctx, argc, args );
+		}
+
+		return std::unexpected( JS_ThrowInternalError( ctx, "Invalid constructor selection for %s", class_name ) );
+	}
 }
 
 template < typename T >

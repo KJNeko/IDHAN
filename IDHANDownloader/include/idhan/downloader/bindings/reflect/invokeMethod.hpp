@@ -7,7 +7,6 @@
 
 #include "alloc.hpp"
 #include "helpers.hpp"
-#include "idhan/downloader/bindings/conversions/canConvert.hpp"
 #include "idhan/downloader/bindings/conversions/convertFrom.hpp"
 #include "idhan/downloader/bindings/conversions/convertTo.hpp"
 #include "quickjs.h"
@@ -69,7 +68,7 @@ JSValue invokeMethodConverted(
 		// Missing optional arguments are converted from undefined.
 		const JSValueConst value { ParamIndex < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED };
 
-		const auto argument_e { idhan::js::convertTo< Argument >( ctx, value ) };
+		auto argument_e { convertTo< Argument >( ctx, value ) };
 
 		if ( !argument_e ) return JS_EXCEPTION;
 

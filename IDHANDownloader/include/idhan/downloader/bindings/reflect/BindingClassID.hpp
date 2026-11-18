@@ -1,5 +1,9 @@
 #pragma once
 
+#include <mutex>
+
+#include "quickjs.h"
+
 namespace idhan::js
 {
 

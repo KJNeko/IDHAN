@@ -247,6 +247,17 @@ INSTANTIATE_TEST_SUITE_P(
             equal(new URL(null, "https://example.com/").pathname, "/null");
             throwsTypeError(() => new URL(Symbol("url")));
         )JS" },
+		URLFeatureCase { "ConstructorConvertsArgumentsOnceInOrder", R"JS(
+            const calls = [];
+            const input = { toString() { calls.push("input"); return "../image.png"; } };
+            const base = { toString() { calls.push("base"); return "https://example.com/gallery/page"; } };
+            equal(new URL(input, base).href, "https://example.com/image.png");
+            arrayEqual(calls, ["input", "base"]);
+        )JS" },
+		URLFeatureCase { "ConstructorDoesNotConvertIgnoredArguments", R"JS(
+            const extra = { toString() { throw new Error("Must not convert an ignored argument"); } };
+            equal(new URL("https://example.com/", undefined, extra).href, "https://example.com/");
+        )JS" },
 		URLFeatureCase { "USVStringConversion", R"JS(
             const url = new URL("https://example.com/\uD800");
             equal(url.pathname, "/%EF%BF%BD");

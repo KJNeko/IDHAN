@@ -60,7 +60,8 @@ void installBindingsFor( const std::shared_ptr< IDHANJSRuntime >& ctx )
 	}
 
 	JSReturn proto { ctx->newObject() };
-	JSReturn constructor { ctx->createConstructor( class_name, allocJSObject< T >, 0 ) };
+	constexpr auto constructor_length { static_cast< int >( constructorLength< T >() ) };
+	JSReturn constructor { ctx->createConstructor( class_name, allocJSObject< T >, constructor_length ) };
 
 	template for ( constexpr auto member : getPublicMembers( type_info ) )
 	{

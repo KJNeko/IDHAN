@@ -1,8 +1,11 @@
 #pragma once
 #include <cstddef>
+#include <exception>
 #include <expected>
+#include <meta>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "quickjs.h"

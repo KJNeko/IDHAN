@@ -1,6 +1,12 @@
 #pragma once
 #include <ada.h>
 
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
 #include "reflect/GetSet.hpp"
 #include "reflect/Method.hpp"
 
@@ -12,8 +18,7 @@ class URL
 
   public:
 
-	explicit URL( const std::string& input );
-	explicit URL( const std::string& input, const std::optional< std::string >& base );
+	explicit URL( const std::string& input, const std::optional< std::string >& base = std::nullopt );
 
 	[[= idhan::js::Getter( "href" )]]
 		[ [= idhan::js::Method( "toString" )] ][ [= idhan::js::Method( "toJSON" )] ] std::string_view
