@@ -24,6 +24,18 @@ target_include_directories(IDHANDownloader SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/de
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ParserAssets.cmake)
 
+if (BUILD_IDHAN_QUICKJS_TESTER)
+	AddFGLExecutable(IDHANQuickJSTester ${CMAKE_CURRENT_SOURCE_DIR}/quickjs-tester)
+	target_link_libraries(IDHANQuickJSTester PRIVATE IDHANDownloader)
+	add_custom_target(IDHANQuickJSTesterAssets
+			COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:IDHANQuickJSTester>"
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+			"${CMAKE_CURRENT_SOURCE_DIR}/quickjs-tester/test.js"
+			"$<TARGET_FILE_DIR:IDHANQuickJSTester>/test.js"
+			VERBATIM)
+	add_dependencies(IDHANQuickJSTester IDHANQuickJSTesterAssets)
+endif ()
+
 if (BUILD_IDHAN_DOWNLOADER_TESTER)
 	AddFGLExecutable(IDHANDownloaderScriptTester ${CMAKE_CURRENT_SOURCE_DIR}/tester)
 	target_include_directories(IDHANDownloaderScriptTester PRIVATE ${CMAKE_SOURCE_DIR}/IDHANServer/src)

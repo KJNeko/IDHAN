@@ -12,12 +12,13 @@
 
 #include "URL.hpp"
 #include "URLSearchParams.hpp"
-#include "conversions/convertFrom.hpp"
-#include "conversions/convertTo.hpp"
+#include "conversions/convertFromJS.hpp"
+#include "conversions/convertFromNative.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/JSReturn.hpp"
-#include "reflect/base.hpp"
+#include "reflect/BindingHandle.hpp"
 #include "reflect/callback.hpp"
+#include "reflect/install.hpp"
 #include "reflect/iterator.hpp"
 
 namespace idhan::js
@@ -200,7 +201,7 @@ std::expected< std::vector< std::string >, JSValue > readSearchParamsPair(
 
 		if ( !step.has_value() ) return result;
 
-		auto text_e { convertTo< std::string >( ctx, step.value().m_value ) };
+		auto text_e { convertFromJS< std::string >( ctx, step.value().m_value ) };
 
 		if ( !text_e.has_value() )
 		{
@@ -304,7 +305,7 @@ std::expected< ada::url_search_params, JSValue > readSearchParamsRecord( JSConte
 
 		if ( JS_IsException( key.m_value ) ) return std::unexpected( JS_EXCEPTION );
 
-		auto name_e { convertTo< std::string >( ctx, key.m_value ) };
+		auto name_e { convertFromJS< std::string >( ctx, key.m_value ) };
 
 		if ( !name_e.has_value() ) return std::unexpected( JS_EXCEPTION );
 
@@ -312,7 +313,7 @@ std::expected< ada::url_search_params, JSValue > readSearchParamsRecord( JSConte
 
 		if ( JS_IsException( entry.m_value ) ) return std::unexpected( JS_EXCEPTION );
 
-		auto text_e { convertTo< std::string >( ctx, entry.m_value ) };
+		auto text_e { convertFromJS< std::string >( ctx, entry.m_value ) };
 
 		if ( !text_e.has_value() ) return std::unexpected( JS_EXCEPTION );
 
@@ -334,8 +335,7 @@ JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc
 
 			if ( JS_IsException( binding.m_value ) ) return JS_EXCEPTION;
 
-			const auto* data { static_cast< const SearchParamsBindingData* >(
-				JS_GetOpaque2( ctx, binding.m_value, BindingClassID< SearchParamsBindingData >::class_id ) ) };
+			const auto* data { bindingInstance< SearchParamsBindingData >( ctx, binding.m_value ) };
 
 			if ( data == nullptr ) return JS_EXCEPTION;
 
@@ -353,7 +353,7 @@ JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc
 		}
 		else
 		{
-			auto text_e { convertTo< std::string >( ctx, args[ 0 ] ) };
+			auto text_e { convertFromJS< std::string >( ctx, args[ 0 ] ) };
 
 			if ( !text_e.has_value() ) return JS_EXCEPTION;
 
@@ -365,14 +365,9 @@ JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc
 
 	if ( JS_IsException( prototype.m_value ) ) return JS_EXCEPTION;
 
-	JSReturn object {
-		ctx, JS_NewObjectProtoClass( ctx, prototype.m_value, BindingClassID< URLSearchParams >::class_id )
-	};
+	std::shared_ptr< URLSearchParams > params { std::move( instance ) };
 
-	if ( JS_IsException( object.m_value ) ) return JS_EXCEPTION;
-
-	JS_SetOpaque( object.m_value, instance.release() );
-	return object.release();
+	return wrapNativeObject< URLSearchParams >( ctx, std::move( params ), prototype.m_value );
 }
 
 struct SearchParamsMethods
@@ -404,9 +399,7 @@ struct SearchParamsMethods
 
 JSValue SearchParamsMethods::forEach( JSContext* ctx, JSValueConst value, int argc, JSValueConst* args )
 {
-	auto* params {
-		static_cast< URLSearchParams* >( JS_GetOpaque2( ctx, value, BindingClassID< URLSearchParams >::class_id ) )
-	};
+	auto* params { bindingInstance< URLSearchParams >( ctx, value ) };
 
 	if ( params == nullptr ) return JS_EXCEPTION;
 
@@ -437,18 +430,14 @@ JSValue SearchParamsMethods::forEach( JSContext* ctx, JSValueConst value, int ar
 template < IteratorKind kind >
 JSValue createSearchParamsIterator( JSContext* ctx, JSValueConst value, int, JSValueConst* )
 {
-	if ( JS_GetOpaque2( ctx, value, BindingClassID< URLSearchParams >::class_id ) == nullptr ) return JS_EXCEPTION;
+	if ( bindingInstance< URLSearchParams >( ctx, value ) == nullptr ) return JS_EXCEPTION;
 
-	JSReturn object { ctx, JS_NewObjectClass( ctx, BindingClassID< SearchParamsIterator >::class_id ) };
-
-	if ( JS_IsException( object.m_value ) ) return JS_EXCEPTION;
-
-	auto iterator { std::make_unique< SearchParamsIterator >() };
+	auto iterator { std::make_shared< SearchParamsIterator >() };
 	iterator->runtime = JS_GetRuntime( ctx );
 	iterator->owner = JS_DupValue( ctx, value );
 	iterator->kind = kind;
-	JS_SetOpaque( object.m_value, iterator.release() );
-	return object.release();
+
+	return wrapNativeObject< SearchParamsIterator >( ctx, std::move( iterator ) );
 }
 
 JSValue SearchParamsMethods::keys( JSContext* ctx, JSValueConst value, int argc, JSValueConst* args )
@@ -468,13 +457,11 @@ JSValue SearchParamsMethods::entries( JSContext* ctx, JSValueConst value, int ar
 
 JSValue SearchParamsIterator::next( JSContext* ctx, JSValueConst value, int, JSValueConst* )
 {
-	auto* iterator { static_cast< SearchParamsIterator* >(
-		JS_GetOpaque2( ctx, value, BindingClassID< SearchParamsIterator >::class_id ) ) };
+	auto* iterator { bindingInstance< SearchParamsIterator >( ctx, value ) };
 
 	if ( iterator == nullptr ) return JS_EXCEPTION;
 
-	auto* params { static_cast< URLSearchParams* >(
-		JS_GetOpaque2( ctx, iterator->owner, BindingClassID< URLSearchParams >::class_id ) ) };
+	auto* params { bindingInstance< URLSearchParams >( ctx, iterator->owner ) };
 
 	if ( params == nullptr ) return JS_EXCEPTION;
 
@@ -526,18 +513,9 @@ JSValue SearchParamsIterator::next( JSContext* ctx, JSValueConst value, int, JSV
 	return result.release();
 }
 
-JSValue getURLSearchParams( JSContext* ctx, JSValueConst value, int, JSValueConst* )
-{
-	auto* url { static_cast< URL* >( JS_GetOpaque2( ctx, value, BindingClassID< URL >::class_id ) ) };
-
-	if ( url == nullptr ) return JS_EXCEPTION;
-
-	return url->searchParams( ctx );
-}
-
 void installURLSearchParamsBindings( const std::shared_ptr< IDHANJSRuntime >& runtime )
 {
-	installBindingsFor< URLSearchParams >( runtime, checkedBindingCallback< constructSearchParams >, 0 );
+	installClassBindings< URLSearchParams >( runtime, checkedBindingCallback< constructSearchParams >, 0 );
 	const auto binding_class { registerBindingClass< SearchParamsBindingData >( runtime, "URLBindingData" ) };
 
 	auto global { runtime->getGlobalObject() };
@@ -549,10 +527,11 @@ void installURLSearchParamsBindings( const std::shared_ptr< IDHANJSRuntime >& ru
 	ScopedJSAtom tag_atom { runtime->context(), runtime->toAtom( tag_symbol ) };
 
 	auto binding { runtime->newObjectProtoClass( JS_NULL, binding_class ) };
-	auto data { std::make_unique< SearchParamsBindingData >() };
+	auto data { std::make_shared< SearchParamsBindingData >() };
 	data->runtime = runtime->runtime();
 	data->iterator = runtime->duplicateAtom( iterator_atom.get() );
-	runtime->setOpaque( binding, data.release() );
+	auto handle { std::make_unique< BindingHandle< SearchParamsBindingData > >( std::move( data ) ) };
+	runtime->setOpaque( binding, handle.release() );
 	runtime->setClassProto( binding_class, binding );
 
 	auto prototype { runtime->getClassProto( BindingClassID< URLSearchParams >::class_id ) };
@@ -566,23 +545,6 @@ void installURLSearchParamsBindings( const std::shared_ptr< IDHANJSRuntime >& ru
 
 	auto url_prototype { runtime->getClassProto( BindingClassID< URL >::class_id ) };
 	runtime->defineTag( url_prototype, tag_atom.get(), "URL" );
-	auto getter { runtime->createFunction( "get searchParams", checkedBindingCallback< getURLSearchParams >, 0 ) };
-	runtime->defineGetter( url_prototype, "searchParams", getter );
 }
 
 } // namespace idhan::js
-
-JSValue URL::searchParams( JSContext* context )
-{
-	if ( JS_IsUndefined( m_search_params ) )
-	{
-		JSValue object { idhan::js::wrapNativeObject( context, URLSearchParams::linked( m_state ) ) };
-
-		if ( JS_IsException( object ) ) return JS_EXCEPTION;
-
-		m_cache_runtime = JS_GetRuntime( context );
-		m_search_params = object;
-	}
-
-	return JS_DupValue( context, m_search_params );
-}

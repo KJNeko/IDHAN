@@ -4,9 +4,9 @@
 #include <meta>
 #include <stdexcept>
 
+#include "GetSet.hpp"
 #include "Method.hpp"
 #include "RawMethod.hpp"
-#include "GetSet.hpp"
 #include "alloc.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
@@ -82,11 +82,26 @@ void installGetterBindings( const std::shared_ptr< IDHANJSRuntime >& ctx, const 
 	template for ( constexpr auto annotation : annotations )
 	{
 		constexpr auto getter { std::meta::extract< Getter >( annotation ) };
-		static_assert( std::meta::is_function( member ), "Getter must be on a function" );
-		static_assert( std::meta::parameters_of( member ).empty(), "Getter must have no parameters" );
 
-		auto function { ctx->createFunction( getter.m_name, invokeMethod< T, member >, 0 ) };
-		ctx->defineGetter( proto, getter.m_name, function );
+		if constexpr ( std::meta::is_function( member ) )
+		{
+			// if getter is on a function we'll treat that as the get method for the value
+			static_assert( std::meta::parameters_of( member ).empty(), "Getter must have no parameters" );
+			auto function { ctx->createFunction( getter.m_name, invokeMethod< T, member >, 0 ) };
+			ctx->defineGetter( proto, getter.m_name, function );
+		}
+		else if constexpr ( std::meta::is_nonstatic_data_member( member ) )
+		{
+			// if getter is on a data member then we need to use a conversion generic function
+
+			auto function { ctx->createFunction( getter.m_name, invokeGenericGetMember< T, member >, 0 ) };
+
+			ctx->defineGetter( proto, getter.m_name, function );
+		}
+		else
+		{
+			static_assert( false, "Getter must be on a function or nonstatic data member" );
+		}
 	}
 }
 
@@ -98,11 +113,23 @@ void installSetterBindings( const std::shared_ptr< IDHANJSRuntime >& ctx, const 
 	template for ( constexpr auto annotation : annotations )
 	{
 		constexpr auto setter { std::meta::extract< Setter >( annotation ) };
-		static_assert( std::meta::is_function( member ), "Setter must be on a function" );
-		static_assert( std::meta::parameters_of( member ).size() == 1, "Setter must have one parameter" );
+		if constexpr ( std::meta::is_function( member ) )
+		{
+			static_assert( std::meta::parameters_of( member ).size() == 1, "Setter must have one parameter" );
 
-		auto function { ctx->createFunction( setter.m_name, invokeMethod< T, member >, 1 ) };
-		ctx->defineSetter( proto, setter.m_name, function );
+			auto function { ctx->createFunction( setter.m_name, invokeMethod< T, member >, 1 ) };
+			ctx->defineSetter( proto, setter.m_name, function );
+		}
+		else if constexpr ( std::meta::is_nonstatic_data_member( member ) )
+		{
+			auto function { ctx->createFunction( setter.m_name, invokeGenericSetMember< T, member >, 1 ) };
+
+			ctx->defineSetter( proto, setter.m_name, function );
+		}
+		else
+		{
+			static_assert( false, "Setter must be on a function or nonstatic data member" );
+		}
 	}
 }
 
@@ -134,23 +161,6 @@ void installPrototypeBindings(
 		installGetterBindings< T, member >( ctx, proto );
 		installSetterBindings< T, member >( ctx, proto );
 	}
-}
-
-template < typename T >
-void installBindingsFor(
-	const std::shared_ptr< IDHANJSRuntime >& ctx,
-	JSCFunction* constructor_callback = allocJSObject< T >,
-	int constructor_length = static_cast< int >( constructorLength< T >() ) )
-{
-	const auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
-	const auto class_id { registerBindingClass< T >( ctx, class_name ) };
-
-	auto proto { ctx->newObject() };
-	auto constructor { ctx->createConstructor( class_name, constructor_callback, constructor_length ) };
-
-	installPrototypeBindings< T >( ctx, proto, constructor );
-
-	exposeBindingConstructor( ctx, class_id, class_name, constructor, proto );
 }
 
 } // namespace idhan::js

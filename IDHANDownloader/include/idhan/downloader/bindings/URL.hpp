@@ -1,26 +1,24 @@
 #pragma once
 #include <ada.h>
-
-#include <optional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include "URLSearchParams.hpp"
 #include "URLState.hpp"
-#include "quickjs.h"
 #include "reflect/GetSet.hpp"
 #include "reflect/Method.hpp"
 
 class URL
 {
 	std::shared_ptr< idhan::js::URLState > m_state;
-	JSRuntime* m_cache_runtime {};
-	JSValue m_search_params { JS_UNDEFINED };
 
 	explicit URL( ada::url_aggregator parsed ) :
-	  m_state( std::make_shared< idhan::js::URLState >( std::move( parsed ) ) )
+	  m_state( std::make_shared< idhan::js::URLState >( std::move( parsed ) ) ),
+	  m_search_params( URLSearchParams::linked( m_state ) )
 	{}
 
   public:
@@ -32,8 +30,7 @@ class URL
 	URL& operator=( URL&& ) = delete;
 	~URL();
 
-	void markJSValues( JSRuntime* runtime, JS_MarkFunc* mark ) const;
-	JSValue searchParams( JSContext* context );
+	[[= idhan::js::Getter( "searchParams" )]] std::shared_ptr< URLSearchParams > m_search_params;
 
 	[[= idhan::js::Getter( "href" )]]
 		[ [= idhan::js::Method( "toString" )] ][ [= idhan::js::Method( "toJSON" )] ] std::string_view

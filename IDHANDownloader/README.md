@@ -1,5 +1,72 @@
 # Downloader code map
 
+## QuickJS feature runner
+
+`IDHANQuickJSTester` runs a JavaScript file directly with the current native
+`Headers`, `URL`, and `URLSearchParams` bindings. It requires no parser class,
+manifest, registry, server, or database. Enable `BUILD_IDHAN_QUICKJS_TESTER`
+(on by default), then build and run:
+
+```sh
+cmake --build build/debug --target IDHANQuickJSTester
+build/debug/bin/IDHANQuickJSTester scratch.js hello
+build/debug/bin/IDHANQuickJSTester --module scratch.js
+```
+
+For example, `scratch.js` can contain:
+
+```js
+const url = new URL("https://example.com/?feature=quickjs");
+console.log(url.searchParams.get("feature"), scriptArgs[0]);
+Promise.resolve().then(() => print("Promise jobs run too"));
+```
+
+Trailing arguments are available in `scriptArgs` (excluding the script filename).
+`print()` and `console.log/info/debug()` write to stdout; `console.warn/error()`
+write to stderr. Values use JavaScript string conversion.
+
+Files run as global scripts unless `--module` is supplied or their name ends in
+`.mjs`. Modules support exports and top-level `await` on promises resolved by
+the QuickJS job queue. The runner drains that queue before exiting and reports
+exceptions, unhandled promise rejections, and unfinished module initialization
+with a nonzero exit status. It provides no module loader, timers, network APIs,
+or QuickJS `std`/`os` modules.
+
+## Reflected global methods
+
+Include `idhan/downloader/bindings/reflect/install.hpp`, annotate
+free functions, and install their namespace into a runtime:
+
+```cpp
+namespace example
+{
+
+[[= idhan::js::globalMethod( "greet" )]]
+std::string greet( std::string name, std::optional< std::string > suffix )
+{
+    return "Hello, " + name + suffix.value_or( "!" );
+}
+
+void install( const std::shared_ptr< IDHANJSRuntime >& runtime )
+{
+    idhan::js::installGlobalMethods< ^^example >( runtime );
+}
+
+}
+```
+
+JavaScript can then call `greet("world")`. Only annotated functions declared
+directly in that namespace are exposed. Conversion, required argument counts,
+trailing optional arguments, and exception handling use the same dispatcher as
+reflected class methods. Task-to-promise conversion is not implemented yet.
+
+The same header provides `installClassBindings<T>(runtime)` to register a native
+class, install its annotated members on its prototype or constructor, and expose
+its constructor globally. It also accepts a custom constructor callback and
+JavaScript constructor arity as its second and third arguments.
+
+## Library layout
+
 Public C++ interfaces live in `include/IDHANDownloader/`. Implementation files
 live in `src/`. Start with `DownloaderContext.hpp` to create the downloader,
 `DownloaderConfig.hpp` for settings, and `DownloaderHost.hpp` for the services

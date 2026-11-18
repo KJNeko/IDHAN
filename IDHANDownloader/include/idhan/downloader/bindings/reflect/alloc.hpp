@@ -11,11 +11,12 @@
 #include <utility>
 
 #include "BindingClassID.hpp"
+#include "BindingHandle.hpp"
 #include "callback.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/conversions/canConvert.hpp"
-#include "idhan/downloader/bindings/conversions/convertTo.hpp"
+#include "idhan/downloader/bindings/conversions/convertFromJS.hpp"
 #include "quickjs.h"
 
 namespace idhan::js
@@ -24,20 +25,28 @@ namespace idhan::js
 template < typename T >
 void markBinding( JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark )
 {
+	const auto* handle { bindingHandle< T >( value ) };
+
+	if ( handle == nullptr ) return;
+
+	for ( const JSValue cached : handle->m_cached ) JS_MarkValue( runtime, cached, mark );
+
 	if constexpr ( requires( const T& instance ) { instance.markJSValues( runtime, mark ); } )
 	{
-		const auto* instance { static_cast< const T* >( JS_GetOpaque( value, BindingClassID< T >::class_id ) ) };
-
-		if ( instance != nullptr ) instance->markJSValues( runtime, mark );
+		handle->m_instance->markJSValues( runtime, mark );
 	}
 }
 
 template < typename T >
-void deallocJSObject( JSRuntime*, JSValue value ) noexcept
+void deallocJSObject( JSRuntime* runtime, JSValue value ) noexcept
 {
-	auto* instance = static_cast< T* >( JS_GetOpaque( value, BindingClassID< T >::class_id ) );
+	auto* handle { bindingHandle< T >( value ) };
 
-	delete instance;
+	if ( handle == nullptr ) return;
+
+	for ( JSValue& cached : handle->m_cached ) JS_FreeValueRT( runtime, std::exchange( cached, JS_UNINITIALIZED ) );
+
+	delete handle;
 }
 
 template < typename T, std::meta::info constructor, std::size_t ParamIndex = 0, typename... Converted >
@@ -65,7 +74,7 @@ std::expected< std::unique_ptr< T >, JSValue > allocJSObjectConverted(
 		using Argument = std::remove_cvref_t< typename[:std::meta::type_of( parameters[ ParamIndex ] ):] >;
 
 		const JSValueConst value { ParamIndex < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED };
-		auto argument_e { convertTo< Argument >( ctx, value ) };
+		auto argument_e { convertFromJS< Argument >( ctx, value ) };
 
 		if ( !argument_e.has_value() )
 		{
@@ -159,8 +168,7 @@ std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, i
 template < typename T >
 JSClassID registerBindingClass( const std::shared_ptr< IDHANJSRuntime >& runtime, const char* name )
 {
-	std::call_once( BindingClassID< T >::registration, [] { JS_NewClassID( &BindingClassID< T >::class_id ); } );
-	const auto class_id { BindingClassID< T >::class_id };
+	const auto class_id { allocateBindingClassID< T >() };
 
 	if ( runtime->isRegisteredClass( class_id ) ) return class_id;
 
@@ -181,18 +189,13 @@ JSValue allocJSObjectUnchecked( JSContext* ctx, JSValueConst new_target, int arg
 
 	if ( !instance_e.has_value() ) return instance_e.error();
 
-	auto& instance { instance_e.value() };
-	const JSValue proto { JS_GetPropertyStr( ctx, new_target, "prototype" ) };
+	const JSReturn proto { ctx, JS_GetPropertyStr( ctx, new_target, "prototype" ) };
 
-	if ( JS_IsException( proto ) ) return JS_EXCEPTION;
+	if ( proto.isException() ) return JS_EXCEPTION;
 
-	const JSValue object { JS_NewObjectProtoClass( ctx, proto, BindingClassID< T >::class_id ) };
-	JS_FreeValue( ctx, proto );
+	std::shared_ptr< T > instance { std::move( instance_e.value() ) };
 
-	if ( JS_IsException( object ) ) return object;
-
-	JS_SetOpaque( object, instance.release() );
-	return object;
+	return wrapNativeObject< T >( ctx, std::move( instance ), proto.m_value );
 }
 
 template < typename T >

@@ -1,11 +1,49 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/JSReturn.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
+#include "idhan/downloader/bindings/reflect/install.hpp"
+
+namespace idhan::downloader::tests::objects
+{
+
+struct BindingChild
+{
+	[[= js::Getter( "count" )]] int m_count {};
+
+	[[= js::Method( "bump" )]] void bump() { ++m_count; }
+};
+
+struct BindingParent
+{
+	[[= js::Getter( "child" )]][ [= js::Setter( "child" )] ] std::shared_ptr< BindingChild > m_child;
+	[[= js::Getter( "count" )]][ [= js::Setter( "count" )] ] int m_count {};
+
+	[[= js::Method( "replaceChild" )]] void replaceChild() { m_child = std::make_shared< BindingChild >(); }
+
+	[[= js::Method( "sharedChild" )]] std::shared_ptr< BindingChild > sharedChild() const { return m_child; }
+
+	[[= js::Method( "makeChild" )]] static BindingChild makeChild() { return BindingChild {}; }
+};
+
+struct BindingHiddenChild
+{
+	[[= js::Method( "id" )]] int id() const { return 1; }
+};
+
+struct BindingHiddenOwner
+{
+	[[= js::Getter( "hidden" )]] std::shared_ptr< BindingHiddenChild > m_hidden {
+		std::make_shared< BindingHiddenChild >()
+	};
+};
+
+} // namespace idhan::downloader::tests::objects
 
 namespace idhan::downloader::tests
 {
@@ -188,6 +226,198 @@ TEST( DownloaderBindings, SearchParamsReflectedIteratorSetup )
         check(url.href === "https://example.com/next?c=3" && url.searchParams.get("c") === "3",
               "Reflected getter and setter failed");
     )JS" );
+}
+
+std::shared_ptr< IDHANJSRuntime > createObjectRuntime()
+{
+	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	js::installClassBindings< objects::BindingChild >( runtime );
+	js::installClassBindings< objects::BindingParent >( runtime );
+	js::installClassBindings< objects::BindingHiddenOwner >( runtime );
+
+	return runtime;
+}
+
+void checkObjectScript( std::string_view script )
+{
+	auto runtime { createObjectRuntime() };
+
+	JSReturn result {
+		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<object-test>", JS_EVAL_TYPE_GLOBAL )
+	};
+
+	if ( result.isException() )
+	{
+		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+
+		FAIL() << error.toString();
+	}
+}
+
+constexpr std::string_view object_script_helpers { R"JS(
+        "use strict";
+
+        function check(condition, message) {
+            if (!condition) throw new Error(message);
+        }
+
+        function expectError(type, callback, message) {
+            try {
+                callback();
+            } catch (error) {
+                if (error instanceof type) return;
+                throw error;
+            }
+
+            throw new Error(message);
+        }
+)JS" };
+
+TEST( DownloaderBindings, ObjectMembersKeepWrapperIdentity )
+{
+	std::string script { object_script_helpers };
+	script += R"JS(
+        const parent = new BindingParent();
+        check(parent.child === null, "Empty object member must be null");
+
+        parent.replaceChild();
+        const first = parent.child;
+        check(first instanceof BindingChild, "Object member has the wrong class");
+        check(parent.child === first, "Object member returned a new wrapper");
+
+        first.extra = "kept";
+        check(parent.child.extra === "kept", "Expando property lost between reads");
+
+        first.bump();
+        check(parent.child.count === 1, "Wrapper does not share the native object");
+
+        parent.replaceChild();
+        check(parent.child !== first, "Replaced native kept the stale wrapper");
+        check(parent.child === parent.child, "Replacement wrapper is not stable");
+        check(first.count === 1, "Old wrapper lost its native object");
+    )JS";
+
+	checkObjectScript( script );
+}
+
+TEST( DownloaderBindings, ObjectMemberSetterSharesAssignedWrapper )
+{
+	std::string script { object_script_helpers };
+	script += R"JS(
+        const parent = new BindingParent();
+        const child = new BindingChild();
+
+        parent.child = child;
+        check(parent.child === child, "Assigned wrapper was not returned");
+
+        child.bump();
+        check(parent.child.count === 1, "Assigned wrapper does not share the native object");
+
+        parent.child = null;
+        check(parent.child === null, "Null assignment did not clear the member");
+
+        expectError(TypeError, () => { parent.child = {}; }, "Plain object accepted as a bound object");
+        expectError(TypeError, () => { parent.child = undefined; }, "Undefined accepted as a bound object");
+        expectError(TypeError, () => { parent.child = new BindingParent(); }, "Wrong bound class accepted");
+        check(parent.child === null, "Rejected assignment changed the member");
+    )JS";
+
+	checkObjectScript( script );
+}
+
+TEST( DownloaderBindings, ReturnedObjectsAreWrapped )
+{
+	std::string script { object_script_helpers };
+	script += R"JS(
+        const parent = new BindingParent();
+        parent.replaceChild();
+
+        const shared = parent.sharedChild();
+        check(shared instanceof BindingChild, "Returned shared_ptr has the wrong class");
+        check(shared !== parent.child, "Returned shared_ptr should get its own wrapper");
+
+        shared.bump();
+        check(parent.child.count === 1, "Returned shared_ptr does not share the native object");
+
+        const made = BindingParent.makeChild();
+        check(made instanceof BindingChild, "Returned value has the wrong class");
+        made.bump();
+        check(made.count === 1, "Returned value wrapper is unusable");
+    )JS";
+
+	checkObjectScript( script );
+}
+
+TEST( DownloaderBindings, DataMemberConversionFailuresThrow )
+{
+	std::string script { object_script_helpers };
+	script += R"JS(
+        const parent = new BindingParent();
+
+        parent.count = 3;
+        check(parent.count === 3, "Integral data member round trip failed");
+
+        expectError(TypeError, () => { parent.count = "3"; }, "Non-number accepted for an integral member");
+        check(parent.count === 3, "Rejected assignment changed the member");
+
+        const setter = Object.getOwnPropertyDescriptor(BindingParent.prototype, "count").set;
+        check(setter.length === 1, "Data member setter has the wrong arity");
+        expectError(TypeError, () => setter.call(parent), "Setter accepted a missing argument");
+        expectError(TypeError, () => setter.call({}, 1), "Setter accepted the wrong receiver");
+    )JS";
+
+	checkObjectScript( script );
+}
+
+TEST( DownloaderBindings, UninstalledObjectClassThrows )
+{
+	std::string script { object_script_helpers };
+	script += R"JS(
+        const owner = new BindingHiddenOwner();
+        expectError(InternalError, () => owner.hidden, "Uninstalled class was wrapped");
+    )JS";
+
+	checkObjectScript( script );
+}
+
+TEST( DownloaderBindings, CollectsObjectMemberCycles )
+{
+	auto runtime { createObjectRuntime() };
+	constexpr std::string_view script { R"JS(
+        (() => {
+            for (let index = 0; index < 100; ++index) {
+                const parent = new BindingParent();
+                parent.child = new BindingChild();
+                parent.child.parent = parent;
+            }
+        })();
+    )JS" };
+
+	// Warm any lazy intrinsic allocations before comparing the live object counts.
+	{
+		JSReturn result {
+			runtime,
+			JS_Eval( runtime->context(), script.data(), script.size(), "<object-gc-test>", JS_EVAL_TYPE_GLOBAL )
+		};
+		ASSERT_FALSE( result.isException() );
+	}
+
+	JS_RunGC( runtime->runtime() );
+	JSMemoryUsage before {};
+	JS_ComputeMemoryUsage( runtime->runtime(), &before );
+
+	{
+		JSReturn result {
+			runtime,
+			JS_Eval( runtime->context(), script.data(), script.size(), "<object-gc-test>", JS_EVAL_TYPE_GLOBAL )
+		};
+		ASSERT_FALSE( result.isException() );
+	}
+
+	JS_RunGC( runtime->runtime() );
+	JSMemoryUsage after {};
+	JS_ComputeMemoryUsage( runtime->runtime(), &after );
+	EXPECT_EQ( after.obj_count, before.obj_count );
 }
 
 } // namespace idhan::downloader::tests
