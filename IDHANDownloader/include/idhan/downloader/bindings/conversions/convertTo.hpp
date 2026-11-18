@@ -56,17 +56,19 @@ inline std::expected< std::string, ConvertError > convertTo( JSContext* ctx, JSV
 template <>
 inline std::expected< std::optional< std::string >, ConvertError > convertTo( JSContext* ctx, JSValueConst value )
 {
-	if ( JS_IsUndefined( value ) ) return std::expected< std::optional< std::string >, ConvertError > { std::nullopt };
-	if ( JS_IsString( value ) )
+	if ( JS_IsUndefined( value ) )
 	{
-		const auto result { convertTo< std::string >( ctx, value ) };
-
-		if ( !result ) return std::unexpected { "Failed to convert string." };
-
-		return result.value();
+		return std::optional< std::string > {};
 	}
 
-	return std::unexpected { "Failed to convert to std::optional<std::string>" };
+	auto converted_e { convertTo< std::string >( ctx, value ) };
+
+	if ( !converted_e.has_value() )
+	{
+		return std::unexpected( std::move( converted_e.error() ) );
+	}
+
+	return std::optional< std::string > { std::move( converted_e.value() ) };
 }
 
 } // namespace idhan::js

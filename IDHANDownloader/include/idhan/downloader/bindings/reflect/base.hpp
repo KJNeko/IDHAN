@@ -60,6 +60,7 @@ void installBindingsFor( const std::shared_ptr< IDHANJSRuntime >& ctx )
 	}
 
 	JSReturn proto { ctx->newObject() };
+	JSReturn constructor { ctx->createConstructor( class_name, allocJSObject< T >, 0 ) };
 
 	template for ( constexpr auto member : getPublicMembers( type_info ) )
 	{
@@ -71,16 +72,23 @@ void installBindingsFor( const std::shared_ptr< IDHANJSRuntime >& ctx )
 				constexpr auto method { std::meta::extract< idhan::js::Method >( method_annotation ) };
 				static_assert( std::meta::is_function( member ), "Method must be on a function" );
 
-				constexpr auto parameters { std::define_static_array( std::meta::parameters_of( member ) ) };
-				constexpr auto return_type { std::meta::return_type_of( member ) };
+				constexpr auto required_count { requiredArgumentCount( member ) };
 
 				JSReturn function { ctx->createFunction(
-					method.m_name, invokeMethod< T, member >, static_cast< int >( parameters.size() ) ) };
+					method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) ) };
 
 				spdlog::info( "Created function for method {}", method.m_name );
 
-				if ( proto.setProperty( method.m_name, function ) < 0 )
-					throw std::runtime_error( "Failed to install method binding" );
+				if constexpr ( std::meta::is_static_member( member ) )
+				{
+					if ( constructor.setProperty( method.m_name, function ) < 0 )
+						throw std::runtime_error( "Failed to install method binding" );
+				}
+				else
+				{
+					if ( proto.setProperty( method.m_name, function ) < 0 )
+						throw std::runtime_error( "Failed to install method binding" );
+				}
 			}
 		}
 
@@ -144,8 +152,6 @@ void installBindingsFor( const std::shared_ptr< IDHANJSRuntime >& ctx )
 			}
 		}
 	}
-
-	JSReturn constructor { ctx->createConstructor( class_name, allocJSObject< T >, 0 ) };
 
 	if ( ctx->setConstructor( constructor, proto ) < 0 )
 	{

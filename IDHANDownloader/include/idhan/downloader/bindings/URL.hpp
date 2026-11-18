@@ -8,6 +8,8 @@ class URL
 {
 	ada::url_aggregator m_url;
 
+	explicit URL( ada::url_aggregator parsed ) : m_url( std::move( parsed ) ) {}
+
   public:
 
 	explicit URL( const std::string& input );
@@ -62,4 +64,8 @@ class URL
 	[[= idhan::js::Getter( "hash" )]] std::string_view hash() const { return m_url.get_hash(); }
 
 	[[= idhan::js::Setter( "hash" )]] void hash( const std::string& value ) { m_url.set_hash( value ); }
+
+	[[= idhan::js::Method( "parse" )]] static std::optional< URL > parse(
+		const std::string& input,
+		const std::optional< std::string >& base = std::nullopt );
 };

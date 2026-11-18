@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <meta>
 #include <optional>
 
@@ -21,6 +22,24 @@ consteval std::meta::info returnTypeOf( const std::meta::info info )
 consteval bool isOptionalReturnType( const std::meta::info info )
 {
 	return std::meta::has_template_arguments( info ) && std::meta::template_of( info ) == ^^std::optional;
+}
+
+// Trailing std::optional parameters may be omitted by JavaScript callers.
+consteval std::size_t requiredArgumentCount( const std::meta::info member )
+{
+	const auto parameters { std::meta::parameters_of( member ) };
+	auto count { parameters.size() };
+
+	while ( count > 0 )
+	{
+		const auto type { std::meta::remove_cvref( std::meta::type_of( parameters[ count - 1 ] ) ) };
+
+		if ( !isOptionalReturnType( type ) ) break;
+
+		--count;
+	}
+
+	return count;
 }
 
 } // namespace idhan::js

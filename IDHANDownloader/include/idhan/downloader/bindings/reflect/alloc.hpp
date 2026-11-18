@@ -6,6 +6,7 @@
 #include <mutex>
 #include <new>
 
+#include "BindingClassID.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/bindings/conversions/canConvert.hpp"
 #include "idhan/downloader/bindings/conversions/convertTo.hpp"
@@ -13,13 +14,6 @@
 
 namespace idhan::js
 {
-
-template < typename T >
-struct BindingClassID
-{
-	inline static JSClassID class_id {};
-	inline static std::once_flag registration {};
-};
 
 template < typename T >
 void deallocJSObject( JSRuntime*, JSValue value ) noexcept
@@ -117,7 +111,7 @@ std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, i
 	}
 
 	return std::unexpected(
-		JS_ThrowTypeError( ctx, "Cannot construct %s without default constructor", typeid( T ).name() ) );
+		JS_ThrowTypeError( ctx, "No matching constructors found with given parameters for ", typeid( T ).name() ) );
 }
 
 template < typename T >
