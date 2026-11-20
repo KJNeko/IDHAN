@@ -85,9 +85,11 @@ Proxygen/Folly, libpq (libpqxx in legacy code/tests), and Qt6.
   `return`, so each validation step remains visually distinct.
 - Place an adjacent comment on every regular expression describing the value
   it matches. For URL-related expressions, include a concrete valid URL.
-- Do not add `//!` comments that merely restate self-explanatory names or code.
-  Reserve documentation comments for non-obvious contracts, behavior, invariants,
-  constraints, or rationale.
+- Do not write comments. Do not add any comment to code you write or change:
+  no `//!` documentation, inline notes, section labels, rationale, or TODOs.
+  Leave existing comments alone; if a change makes one inaccurate, delete it or
+  correct only the inaccurate part. The regular-expression comment required
+  above is the only exception.
 
 ## HTTP and coroutines
 
