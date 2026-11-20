@@ -7,10 +7,10 @@
 #include <string_view>
 #include <utility>
 
+#include "../reflect/GetSet.hpp"
+#include "../reflect/Method.hpp"
 #include "URLSearchParams.hpp"
 #include "URLState.hpp"
-#include "reflect/GetSet.hpp"
-#include "reflect/Method.hpp"
 
 class URL
 {

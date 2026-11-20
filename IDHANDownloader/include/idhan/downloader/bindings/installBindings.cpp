@@ -3,13 +3,12 @@
 
 #include <spdlog/spdlog.h>
 
-#include "Headers.hpp"
-#include "URL.hpp"
-#include "URLSearchParamsBindings.hpp"
-#include "ada/url_aggregator.h"
 #include "fetch/fetch.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
+#include "misc/Headers.hpp"
 #include "reflect/install.hpp"
+#include "url/URL.hpp"
+#include "url/URLSearchParamsBindings.hpp"
 
 namespace idhan::js
 {

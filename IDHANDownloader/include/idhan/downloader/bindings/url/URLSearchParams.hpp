@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 
+#include "../reflect/GetSet.hpp"
+#include "../reflect/Method.hpp"
 #include "URLState.hpp"
-#include "reflect/GetSet.hpp"
-#include "reflect/Method.hpp"
 
 class URLSearchParams
 {
