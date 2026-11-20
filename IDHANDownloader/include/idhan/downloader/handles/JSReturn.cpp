@@ -15,7 +15,7 @@ class JSStringBuffer
 	JSContext* m_context;
 	const char* m_buffer;
 
-public:
+  public:
 
 	JSStringBuffer( JSContext* context, const char* buffer ) : m_context { context }, m_buffer { buffer } {}
 
@@ -125,6 +125,18 @@ std::string JSReturn::toString() const
 bool JSReturn::toBool()
 {
 	return JS_ToBool( m_ctx->context(), m_value );
+}
+
+JSReturn JSReturn::getProperty( const JSAtom prop_key ) const
+{
+	JSReturn property { m_ctx, JS_GetProperty( m_ctx->context(), m_value, prop_key ) };
+
+	if ( property.isException() )
+	{
+		throw std::runtime_error( "Failed to read JavaScript property" );
+	}
+
+	return property;
 }
 
 JSReturn JSReturn::getProperty( const char* name ) const

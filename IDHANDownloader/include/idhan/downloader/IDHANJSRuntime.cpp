@@ -8,6 +8,10 @@
 #include <utility>
 
 #include "bindings/promise/PendingPromise.hpp"
+#include "handles/JSArray.hpp"
+#include "handles/JSFunc.hpp"
+#include "handles/JSMethod.hpp"
+#include "handles/JSObject.hpp"
 #include "idhan/downloader/handles/JSReturn.hpp"
 
 namespace idhan::js
@@ -185,11 +189,6 @@ JSReturn IDHANJSRuntime::newObject( const JSReturn& prototype )
 		JS_NewObjectProto( context(), prototype.m_value ), "Failed to create JS object with prototype" );
 }
 
-JSReturn IDHANJSRuntime::newArray()
-{
-	return checkedResult( JS_NewArray( context() ), "Failed to create JS array" );
-}
-
 JSReturn IDHANJSRuntime::newObjectProtoClass( JSValueConst prototype, JSClassID class_id )
 {
 	return checkedResult(
@@ -278,17 +277,6 @@ void IDHANJSRuntime::defineSetter( const JSReturn& object, const char* name, con
 	defineAccessor( object, name, JS_UNDEFINED, setter.m_value, JS_PROP_HAS_SET );
 }
 
-JSReturn IDHANJSRuntime::call(
-	const JSReturn& function,
-	const JSReturn& receiver,
-	int argument_count,
-	JSValueConst* arguments )
-{
-	return checkedResult(
-		JS_Call( context(), function.m_value, receiver.m_value, argument_count, arguments ),
-		"Failed to call JS function" );
-}
-
 std::tuple< JSReturn, PendingPromise > IDHANJSRuntime::createPromise()
 {
 	// func 0 is resolve, func 1 is reject
@@ -346,14 +334,16 @@ JSReturn IDHANJSRuntime::throwInternalException( const char* what )
 	return wrap( JS_ThrowInternalError( context(), what ) );
 }
 
-JSReturn IDHANJSRuntime::createIteratorPrototype( JSAtom iterator_atom )
+JSObject IDHANJSRuntime::createIteratorPrototype( JSAtom iterator_atom )
 {
-	auto array { newArray() };
-	auto iterator_method { getProperty( array, iterator_atom ) };
-	auto iterator { call( iterator_method, array ) };
+	JSArray array { shared_from_this() };
+	JSMethod iterator_method { array, array.getProperty( iterator_atom ) };
+
+	auto iterator { iterator_method.call() };
 	auto array_iterator_prototype { getPrototype( iterator ) };
 	auto iterator_prototype { getPrototype( array_iterator_prototype ) };
-	return newObject( iterator_prototype );
+
+	return JSObject { iterator_prototype };
 }
 
 bool IDHANJSRuntime::isRegisteredClass( const JSClassID class_id ) const

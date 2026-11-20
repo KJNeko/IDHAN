@@ -39,16 +39,14 @@ struct JSReturn
 	[[nodiscard]] std::string toString() const;
 
 	[[nodiscard]] bool toBool();
+	JSReturn getProperty( JSAtom atom ) const;
 
-	// Missing properties remain JS_UNDEFINED; access exceptions throw.
 	[[nodiscard]] JSReturn getProperty( const char* name ) const;
 	[[nodiscard]] int setProperty( const char* name, const JSReturn& value ) const;
 
-	//! Throws when the runtime no longer exists.
 	[[nodiscard]] std::shared_ptr< IDHANJSRuntime > runtime() const;
 	[[nodiscard]] JSValue dupValue() const;
 	[[nodiscard]] JSValue release() noexcept;
-	//! Adopts value and returns the previous value, which the caller now owns.
 	[[nodiscard]] JSValue exchange( JSValue value ) noexcept;
 
 	~JSReturn();

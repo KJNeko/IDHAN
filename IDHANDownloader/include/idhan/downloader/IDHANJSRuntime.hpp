@@ -12,6 +12,7 @@
 #include <optional>
 
 #include "bindings/promise/PendingPromise.hpp"
+#include "handles/JSObject.hpp"
 #include "idhan/downloader/handles/JSReturn.hpp"
 #include "quickjs.h"
 
@@ -90,7 +91,6 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 
 	[[nodiscard]] JSReturn newObject();
 	[[nodiscard]] JSReturn newObject( const JSReturn& prototype );
-	[[nodiscard]] JSReturn newArray();
 	[[nodiscard]] JSReturn newObjectProtoClass( JSValueConst prototype, JSClassID class_id );
 	[[nodiscard]] JSReturn createUndefined() const;
 	void setOpaque( const JSReturn& object, void* opaque ) const;
@@ -108,11 +108,6 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 	void defineTag( const JSReturn& object, JSAtom tag_atom, const char* tag );
 	void defineGetter( const JSReturn& object, const char* name, const JSReturn& getter );
 	void defineSetter( const JSReturn& object, const char* name, const JSReturn& setter );
-	[[nodiscard]] JSReturn call(
-		const JSReturn& function,
-		const JSReturn& receiver,
-		int argument_count = 0,
-		JSValueConst* arguments = nullptr );
 
 	std::tuple< JSReturn, PendingPromise > createPromise();
 
@@ -125,7 +120,7 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 	JSReturn throwNativeException( const std::exception_ptr& exception );
 	JSReturn throwInternalException( const char* what );
 
-	[[nodiscard]] JSReturn createIteratorPrototype( JSAtom iterator_atom );
+	[[nodiscard]] JSObject createIteratorPrototype( JSAtom iterator_atom );
 
 	[[nodiscard]] bool isRegisteredClass( JSClassID class_id ) const;
 
