@@ -15,7 +15,7 @@
 
 #include "convertFromJS.hpp"
 #include "fgl/defines.hpp"
-#include "idhan/downloader/JSReturn.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/bindings/reflect/traits.hpp"

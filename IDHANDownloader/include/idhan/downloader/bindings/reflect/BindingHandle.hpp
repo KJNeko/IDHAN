@@ -7,15 +7,13 @@
 #include <utility>
 
 #include "BindingClassID.hpp"
-#include "idhan/downloader/JSReturn.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 #include "quickjs.h"
 #include "traits.hpp"
 
 namespace idhan::js
 {
 
-//! Opaque payload of every bound JS object. The wrapper shares ownership of the native instance and owns
-//! one reference per cached object member, released when the wrapper is finalized.
 template < typename T >
 struct BindingHandle
 {
@@ -37,14 +35,12 @@ bool isInstalledBindingClass( JSContext* ctx )
 	return JS_IsRegisteredClass( JS_GetRuntime( ctx ), BindingClassID< T >::class_id.load() );
 }
 
-//! Returns nullptr without throwing when value is not a T wrapper.
 template < typename T >
 BindingHandle< T >* bindingHandle( JSValueConst value )
 {
 	return static_cast< BindingHandle< T >* >( JS_GetOpaque( value, BindingClassID< T >::class_id.load() ) );
 }
 
-//! Throws a TypeError on ctx and returns nullptr when value is not a T wrapper.
 template < typename T >
 BindingHandle< T >* bindingHandle( JSContext* ctx, JSValueConst value )
 {
@@ -57,7 +53,6 @@ BindingHandle< T >* bindingHandle( JSContext* ctx, JSValueConst value )
 	return static_cast< BindingHandle< T >* >( JS_GetOpaque2( ctx, value, BindingClassID< T >::class_id.load() ) );
 }
 
-//! Throws a TypeError on ctx and returns nullptr when value is not a T wrapper.
 template < typename T >
 T* bindingInstance( JSContext* ctx, JSValueConst value )
 {
@@ -88,7 +83,6 @@ JSValue wrapNativeObject( JSContext* ctx, std::shared_ptr< T > instance, JSValue
 	return object;
 }
 
-//! Wraps with the class prototype registered for T in this context.
 template < typename T >
 JSValue wrapNativeObject( JSContext* ctx, std::shared_ptr< T > instance )
 {

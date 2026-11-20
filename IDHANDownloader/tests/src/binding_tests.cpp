@@ -5,7 +5,7 @@
 #include <string_view>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/JSReturn.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 

@@ -10,7 +10,7 @@
 #include "alloc.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/JSReturn.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 #include "invokeMethod.hpp"
 #include "quickjs.h"
 

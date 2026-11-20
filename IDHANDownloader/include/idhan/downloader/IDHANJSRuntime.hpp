@@ -11,8 +11,8 @@
 #include <memory>
 #include <optional>
 
-#include "JSReturn.hpp"
 #include "bindings/promise/PendingPromise.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 #include "quickjs.h"
 
 namespace idhan::js

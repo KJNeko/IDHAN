@@ -3,7 +3,7 @@
 #include <memory>
 
 #include "IDHANJSRuntime.hpp"
-#include "JSReturn.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 #include "ParserScript.hpp"
 #include "manifest/ParserManifest.hpp"
 

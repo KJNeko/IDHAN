@@ -7,8 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
-#include "JSReturn.hpp"
 #include "bindings/promise/PendingPromise.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 
 namespace idhan::js
 {

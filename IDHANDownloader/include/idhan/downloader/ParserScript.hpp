@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "JSReturn.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 
 class ParserInstance;
 

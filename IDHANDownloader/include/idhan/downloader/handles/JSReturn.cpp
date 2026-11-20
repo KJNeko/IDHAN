@@ -6,7 +6,7 @@
 #include <string>
 #include <utility>
 
-#include "IDHANJSRuntime.hpp"
+#include "idhan/downloader/IDHANJSRuntime.hpp"
 
 namespace idhan::js
 {

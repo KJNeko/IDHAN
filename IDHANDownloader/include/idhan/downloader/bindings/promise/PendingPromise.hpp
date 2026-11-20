@@ -2,7 +2,7 @@
 
 #include <memory>
 
-#include "idhan/downloader/JSReturn.hpp"
+#include "idhan/downloader/handles/JSReturn.hpp"
 
 namespace idhan::js
 {
