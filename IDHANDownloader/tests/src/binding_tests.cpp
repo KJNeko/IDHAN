@@ -5,7 +5,7 @@
 #include <string_view>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 
@@ -51,17 +51,17 @@ namespace idhan::downloader::tests
 void checkBindingScript( std::string_view script )
 {
 	auto runtime = std::make_shared< idhan::js::IDHANJSRuntime >();
-	idhan::js::installBindings( runtime );
+	idhan::js::requireJS( idhan::js::installBindings( runtime ) );
 
-	idhan::js::JSReturn result {
+	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<binding-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
 
-		FAIL() << error.toString();
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
 	}
 }
 
@@ -208,6 +208,19 @@ TEST( DownloaderBindings, SearchParamsReflectedIteratorSetup )
         }, receiver);
         check(visited.join() === "a1,b2", "forEach failed");
 
+        const failure = {};
+        let caught;
+        try {
+            params.forEach(function() {
+                "use strict";
+                check(this === undefined, "Omitted callback receiver should be undefined");
+                throw failure;
+            });
+        } catch (error) {
+            caught = error;
+        }
+        check(caught === failure, "forEach replaced the thrown value");
+
         for (const method of [params.forEach, params.keys, params.values, params.entries, iterator.next]) {
             let rejected = false;
             try { method.call({}); }
@@ -231,9 +244,9 @@ TEST( DownloaderBindings, SearchParamsReflectedIteratorSetup )
 std::shared_ptr< idhan::js::IDHANJSRuntime > createObjectRuntime()
 {
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	js::installClassBindings< objects::BindingChild >( runtime );
-	js::installClassBindings< objects::BindingParent >( runtime );
-	js::installClassBindings< objects::BindingHiddenOwner >( runtime );
+	idhan::js::requireJS( js::installClassBindings< objects::BindingChild >( runtime ) );
+	idhan::js::requireJS( js::installClassBindings< objects::BindingParent >( runtime ) );
+	idhan::js::requireJS( js::installClassBindings< objects::BindingHiddenOwner >( runtime ) );
 
 	return runtime;
 }
@@ -242,15 +255,15 @@ void checkObjectScript( std::string_view script )
 {
 	auto runtime { createObjectRuntime() };
 
-	idhan::js::JSReturn result {
+	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<object-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
 
-		FAIL() << error.toString();
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
 	}
 }
 
@@ -395,7 +408,7 @@ TEST( DownloaderBindings, CollectsObjectMemberCycles )
 
 	// Warm any lazy intrinsic allocations before comparing the live object counts.
 	{
-		idhan::js::JSReturn result {
+		idhan::js::JSValueHandle result {
 			runtime,
 			JS_Eval( runtime->context(), script.data(), script.size(), "<object-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};
@@ -407,7 +420,7 @@ TEST( DownloaderBindings, CollectsObjectMemberCycles )
 	JS_ComputeMemoryUsage( runtime->runtime(), &before );
 
 	{
-		idhan::js::JSReturn result {
+		idhan::js::JSValueHandle result {
 			runtime,
 			JS_Eval( runtime->context(), script.data(), script.size(), "<object-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};

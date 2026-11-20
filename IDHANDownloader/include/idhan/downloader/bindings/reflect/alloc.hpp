@@ -29,7 +29,7 @@ void markBinding( JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark )
 
 	if ( handle == nullptr ) return;
 
-	for ( const auto& cached : handle->m_cached ) JS_MarkValue( runtime, cached.m_value, mark );
+	for ( const auto& cached : handle->m_cached ) JS_MarkValue( runtime, cached.get(), mark );
 
 	if constexpr ( requires( const T& instance ) { instance.markJSValues( runtime, mark ); } )
 	{
@@ -44,7 +44,7 @@ void deallocJSObject( JSRuntime*, JSValue value ) noexcept
 }
 
 template < typename T, std::meta::info constructor, std::size_t ParamIndex = 0, typename... Converted >
-std::expected< std::unique_ptr< T >, JSValue > allocJSObjectConverted(
+std::expected< std::unique_ptr< T >, JSException > allocJSObjectConverted(
 	JSContext* ctx,
 	int argument_count,
 	JSValueConst* arguments,
@@ -55,8 +55,10 @@ std::expected< std::unique_ptr< T >, JSValue > allocJSObjectConverted(
 
 	if ( argument_count < static_cast< int >( required_count ) )
 	{
-		return std::unexpected( JS_ThrowTypeError(
-			ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count ) );
+		JS_ThrowTypeError(
+			ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count );
+
+		return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
 	}
 
 	if constexpr ( ParamIndex == parameters.size() )
@@ -72,20 +74,19 @@ std::expected< std::unique_ptr< T >, JSValue > allocJSObjectConverted(
 
 		if ( !argument_e.has_value() )
 		{
-			return std::unexpected( JS_EXCEPTION );
+			return std::unexpected { std::move( argument_e.error() ) };
 		}
 
 		return allocJSObjectConverted< T, constructor, ParamIndex + 1 >(
 			ctx,
 			argument_count,
 			arguments,
-			std::forward< Converted >( converted )...,
-			std::move( argument_e.value() ) );
+			std::forward< Converted >( converted )..., std::move( *argument_e ) );
 	}
 }
 
 template < typename T >
-std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, int argc, JSValueConst* args )
+std::expected< std::unique_ptr< T >, JSException > createFromArgs( JSContext* ctx, int argc, JSValueConst* args )
 {
 	static constexpr auto constructors { getConstructorBindings( ^^T ) };
 	constexpr auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
@@ -94,7 +95,9 @@ std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, i
 	{
 		if constexpr ( std::is_default_constructible_v< T > ) return std::make_unique< T >();
 
-		return std::unexpected( JS_ThrowTypeError( ctx, "No public constructor for %s", class_name ) );
+		JS_ThrowTypeError( ctx, "No public constructor for %s", class_name );
+
+		return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
 	}
 	else if constexpr ( constructors.size() == 1 )
 	{
@@ -137,7 +140,9 @@ std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, i
 
 			if ( selected.has_value() )
 			{
-				return std::unexpected( JS_ThrowTypeError( ctx, "Ambiguous constructor call for %s", class_name ) );
+				JS_ThrowTypeError( ctx, "Ambiguous constructor call for %s", class_name );
+
+				return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
 			}
 
 			selected = candidate_index;
@@ -145,7 +150,9 @@ std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, i
 
 		if ( !selected.has_value() )
 		{
-			return std::unexpected( JS_ThrowTypeError( ctx, "No matching constructor for %s", class_name ) );
+			JS_ThrowTypeError( ctx, "No matching constructor for %s", class_name );
+
+			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
 		}
 
 		index = 0;
@@ -155,12 +162,16 @@ std::expected< std::unique_ptr< T >, JSValue > createFromArgs( JSContext* ctx, i
 			if ( selected.value() == index++ ) return allocJSObjectConverted< T, constructor >( ctx, argc, args );
 		}
 
-		return std::unexpected( JS_ThrowInternalError( ctx, "Invalid constructor selection for %s", class_name ) );
+		JS_ThrowInternalError( ctx, "Invalid constructor selection for %s", class_name );
+
+		return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
 	}
 }
 
 template < typename T >
-JSClassID registerBindingClass( const std::shared_ptr< IDHANJSRuntime >& runtime, const char* name )
+std::expected< JSClassID, JSException > registerBindingClass(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	const char* name )
 {
 	const auto class_id { allocateBindingClassID< T >() };
 
@@ -170,7 +181,7 @@ JSClassID registerBindingClass( const std::shared_ptr< IDHANJSRuntime >& runtime
 
 	if ( runtime->newClass( class_id, &definition ) < 0 )
 	{
-		throw std::runtime_error( "Failed to register native JS class" );
+		return std::unexpected { JSException { "Failed to register native JavaScript class" } };
 	}
 
 	return class_id;
@@ -181,15 +192,15 @@ JSValue allocJSObjectUnchecked( JSContext* ctx, JSValueConst new_target, int arg
 {
 	auto instance_e { createFromArgs< T >( ctx, argument_count, args ) };
 
-	if ( !instance_e.has_value() ) return instance_e.error();
+	if ( !instance_e.has_value() ) return std::move( instance_e.error() ).raise( ctx );
 
-	const JSReturn proto { ctx, JS_GetPropertyStr( ctx, new_target, "prototype" ) };
+	const JSValueHandle proto { ctx, JS_GetPropertyStr( ctx, new_target, "prototype" ) };
 
 	if ( proto.isException() ) return JS_EXCEPTION;
 
-	std::shared_ptr< T > instance { std::move( instance_e.value() ) };
+	std::shared_ptr< T > instance { std::move( *instance_e ) };
 
-	return wrapNativeObject< T >( ctx, std::move( instance ), proto.m_value );
+	return wrapNativeObject< T >( ctx, std::move( instance ), proto.get() );
 }
 
 template < typename T >

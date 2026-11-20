@@ -13,7 +13,7 @@
 #include "PendingPromise.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/reflect/callback.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "quickjs.h"
 
 namespace idhan::js
@@ -23,9 +23,15 @@ template < typename T >
 JSValue convertFromNative( JSContext* ctx, T&& value );
 
 template < typename T >
-JSReturn settledValue( std::shared_ptr< IDHANJSRuntime > ctx, folly::Try< T >&& result )
+std::expected< JSValueHandle, JSException > settledValue(
+	std::shared_ptr< IDHANJSRuntime > ctx,
+	folly::Try< T >&& result )
 {
-	if ( result.hasException() ) return throwNativeException( ctx, result.exception().to_exception_ptr() );
+	if ( result.hasException() )
+	{
+		throwNativeException( ctx->context(), result.exception().to_exception_ptr() );
+		return std::unexpected { JSException::take( ctx->sharedContext() ) };
+	}
 
 	if constexpr ( std::is_void_v< T > )
 	{
@@ -33,7 +39,11 @@ JSReturn settledValue( std::shared_ptr< IDHANJSRuntime > ctx, folly::Try< T >&& 
 	}
 	else
 	{
-		return convertFromNative( ctx, std::move( result ).value() );
+		auto value { ctx->wrap( convertFromNative( ctx->context(), std::move( result ).value() ) ) };
+
+		if ( value.isException() ) return std::unexpected { JSException::take( ctx->sharedContext() ) };
+
+		return value;
 	}
 }
 
@@ -50,7 +60,11 @@ folly::coro::Task<> settlePromise(
 
 		if ( !runtime ) co_return;
 
-		work = runtime->executors().work;
+		const auto& executors { runtime->executors() };
+
+		if ( !executors ) co_return;
+
+		work = executors->work;
 	}
 
 	auto result {
@@ -66,25 +80,24 @@ folly::coro::Task<> settlePromise(
 
 	runtime->enter();
 
-	try
-	{
-		JSReturn value { settledValue( runtime, std::move( result ) ) };
+	auto value_e { [ & ]() -> std::expected< JSValueHandle, JSException >
+	               {
+					   try
+					   {
+						   return settledValue( runtime, std::move( result ) );
+					   }
+					   catch ( ... )
+					   {
+						   throwNativeException( runtime->context(), std::current_exception() );
+						   return std::unexpected { JSException::take( runtime->sharedContext() ) };
+					   }
+				   }() };
 
-		if ( value.isException() )
-		{
-			pending.reject( std::move( value ) );
-		}
+	auto settled_e {
+		value_e.has_value() ? pending.resolve( std::move( *value_e ) ) : pending.reject( std::move( value_e.error() ) )
+	};
 
-		pending.resolve( std::move( value ) );
-	}
-	catch ( std::exception& e )
-	{
-		pending.reject( runtime->throwInternalException( e.what() ) );
-	}
-	catch ( ... )
-	{
-		pending.reject( runtime->throwNativeException( std::current_exception() ) );
-	}
+	if ( !settled_e.has_value() ) runtime->reportJobError( settled_e.error() );
 
 	runtime->drainJobs();
 }
@@ -101,14 +114,16 @@ JSValue startPromise( JSContext* ctx, folly::coro::Task< T > task, std::shared_p
 		return JS_ThrowInternalError( ctx, "This JS runtime cannot run asynchronous native calls" );
 	}
 
-	const auto& [ promise, pending_promise ] { ctx->createPromise() };
+	auto promise_e { runtime->createPromise() };
 
-	if ( promise.isException() )
-	{
-		return promise.m_promise.release();
-	}
+	if ( !promise_e.has_value() ) return std::move( promise_e.error() ).raise( ctx );
 
-	runtime->schedule( settlePromise< T >( std::move( task ), std::move( pending_promise ), std::move( keep_alive ) ) );
+	auto& [ promise, pending_promise ] { *promise_e };
+
+	auto scheduled_e { runtime->schedule(
+		settlePromise< T >( std::move( task ), std::move( pending_promise ), std::move( keep_alive ) ) ) };
+
+	if ( !scheduled_e.has_value() ) return std::move( scheduled_e.error() ).raise( ctx );
 
 	return promise.release();
 }

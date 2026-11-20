@@ -7,7 +7,7 @@
 #include <utility>
 
 #include "BindingClassID.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "quickjs.h"
 #include "traits.hpp"
 
@@ -18,7 +18,7 @@ template < typename T >
 struct BindingHandle
 {
 	std::shared_ptr< T > m_instance;
-	std::array< JSReturn, cachedMembers( ^^T ).size() > m_cached {};
+	std::array< JSValueHandle, cachedMembers( ^^T ).size() > m_cached {};
 
 	explicit BindingHandle( std::shared_ptr< T > instance ) : m_instance( std::move( instance ) ) {}
 };
@@ -91,9 +91,9 @@ JSValue wrapNativeObject( JSContext* ctx, std::shared_ptr< T > instance )
 		return JS_ThrowInternalError( ctx, "%s is not installed in this runtime", bindingClassName< T >() );
 	}
 
-	const JSReturn prototype { ctx, JS_GetClassProto( ctx, BindingClassID< T >::class_id.load() ) };
+	const JSValueHandle prototype { ctx, JS_GetClassProto( ctx, BindingClassID< T >::class_id.load() ) };
 
-	return wrapNativeObject< T >( ctx, std::move( instance ), prototype.m_value );
+	return wrapNativeObject< T >( ctx, std::move( instance ), prototype.get() );
 }
 
 } // namespace idhan::js

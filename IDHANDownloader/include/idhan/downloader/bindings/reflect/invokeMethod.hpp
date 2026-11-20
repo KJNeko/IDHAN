@@ -12,11 +12,24 @@
 #include "helpers.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromJS.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
+#include "idhan/downloader/handles/JSObject.hpp"
 #include "quickjs.h"
 #include "traits.hpp"
 
 namespace idhan::js
 {
+
+consteval std::size_t methodReceiverParameterCount( std::meta::info member )
+{
+	if ( !std::meta::is_class_member( member ) ) return 0;
+
+	const auto parameters { std::meta::parameters_of( member ) };
+
+	if ( parameters.empty() ) return 0;
+
+	using Receiver = const JSObject&;
+	return std::meta::dealias( std::meta::type_of( parameters.front() ) ) == std::meta::dealias( ^^Receiver ) ? 1 : 0;
+}
 
 template < std::meta::info member, typename T, typename... Arguments >
 auto callNative( T* instance, Arguments&&... arguments )
@@ -41,7 +54,8 @@ JSValue invokeMethodConverted(
 {
 	constexpr auto return_type { returnTypeOf( member ) };
 	constexpr auto parameters { std::define_static_array( std::meta::parameters_of( member ) ) };
-	constexpr auto required_count { requiredArgumentCount( member ) };
+	constexpr auto receiver_count { methodReceiverParameterCount( member ) };
+	constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
 
 	if ( argument_count < static_cast< int >( required_count ) )
 		return JS_ThrowTypeError(
@@ -77,11 +91,14 @@ JSValue invokeMethodConverted(
 		using Argument = std::remove_cvref_t< typename[:std::meta::type_of( parameters[ ParamIndex ] ):] >;
 
 		// Missing optional arguments are converted from undefined.
-		const JSValueConst value { ParamIndex < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED };
+		constexpr auto argument_index { ParamIndex - receiver_count };
+		const JSValueConst value {
+			argument_index < static_cast< std::size_t >( argument_count ) ? arguments[ argument_index ] : JS_UNDEFINED
+		};
 
 		auto argument_e { convertFromJS< Argument >( ctx, value ) };
 
-		if ( !argument_e ) return JS_EXCEPTION;
+		if ( !argument_e.has_value() ) return std::move( argument_e.error() ).raise( ctx );
 
 		return invokeMethodConverted< T, member, ParamIndex + 1 >(
 			ctx,
@@ -89,7 +106,30 @@ JSValue invokeMethodConverted(
 			argument_count,
 			arguments,
 			std::forward< Converted >( converted )...,
-			std::move( argument_e.value() ) );
+			std::move( *argument_e ) );
+	}
+}
+
+template < typename T, std::meta::info member >
+JSValue invokeMethodWithInstance(
+	JSContext* ctx,
+	JSValueConst this_value,
+	int argument_count,
+	JSValueConst* arguments,
+	const std::shared_ptr< T >& instance )
+{
+	if constexpr ( methodReceiverParameterCount( member ) != 0 )
+	{
+		auto receiver_e { JSObject::fromValue( JSValueHandle { ctx, JS_DupValue( ctx, this_value ) } ) };
+
+		if ( !receiver_e.has_value() ) return std::move( receiver_e.error() ).raise( ctx );
+
+		const auto& receiver { *receiver_e };
+		return invokeMethodConverted< T, member, 1 >( ctx, instance, argument_count, arguments, receiver );
+	}
+	else
+	{
+		return invokeMethodConverted< T, member >( ctx, instance, argument_count, arguments );
 	}
 }
 
@@ -102,11 +142,12 @@ JSValue invokeMethodUnchecked( JSContext* ctx, JSValueConst this_value, int argu
 
 		if ( handle == nullptr ) return JS_EXCEPTION;
 
-		return invokeMethodConverted< T, member >( ctx, handle->m_instance, argument_count, arguments );
+		return invokeMethodWithInstance< T, member >( ctx, this_value, argument_count, arguments, handle->m_instance );
 	}
 	else
 	{
-		return invokeMethodConverted< T, member >( ctx, std::shared_ptr< T > {}, argument_count, arguments );
+		return invokeMethodWithInstance< T, member >(
+			ctx, this_value, argument_count, arguments, std::shared_ptr< T > {} );
 	}
 }
 
@@ -133,21 +174,21 @@ JSValue getCachedMember( JSContext* ctx, BindingHandle< T >& handle )
 	static_assert( index < cachedMembers( ^^T ).size(), "Member is not a cached object member" );
 	using Object = typename std::remove_cvref_t< typename[:std::meta::type_of( member ):] >::element_type;
 
-	JSReturn& cached { handle.m_cached[ index ] };
+	JSValueHandle& cached { handle.m_cached[ index ] };
 	const auto& native { handle.m_instance.get()->[:member:] };
 
 	if ( !native )
 	{
-		cached = JSReturn {};
+		cached = JSValueHandle {};
 		return JS_NULL;
 	}
 
-	const auto* cached_handle { bindingHandle< Object >( cached.m_value ) };
+	const auto* cached_handle { bindingHandle< Object >( cached.get() ) };
 	const bool is_current { cached_handle != nullptr && cached_handle->m_instance == native };
 
 	if ( is_current ) return cached.dupValue();
 
-	JSReturn object { ctx, wrapNativeObject< Object >( ctx, native ) };
+	JSValueHandle object { ctx, wrapNativeObject< Object >( ctx, native ) };
 
 	if ( object.isException() ) return object.release();
 
@@ -165,11 +206,11 @@ JSValue setCachedMember( JSContext* ctx, BindingHandle< T >& handle, JSValueCons
 
 	auto native_e { convertFromJS< Member >( ctx, value ) };
 
-	if ( !native_e.has_value() ) return JS_EXCEPTION;
+	if ( !native_e.has_value() ) return std::move( native_e.error() ).raise( ctx );
 
-	handle.m_instance.get()->[:member:] = std::move( native_e.value() );
+	handle.m_instance.get()->[:member:] = std::move( *native_e );
 
-	handle.m_cached[ index ] = JS_IsNull( value ) ? JSReturn {} : JSReturn { ctx, JS_DupValue( ctx, value ) };
+	handle.m_cached[ index ] = JS_IsNull( value ) ? JSValueHandle {} : JSValueHandle { ctx, JS_DupValue( ctx, value ) };
 
 	return JS_UNDEFINED;
 }
@@ -214,9 +255,9 @@ JSValue invokeGenericSetMemberUnchecked( JSContext* ctx, JSValueConst this_value
 		using Member = std::remove_cvref_t< typename[:std::meta::type_of( member ):] >;
 		auto value_e { convertFromJS< Member >( ctx, argv[ 0 ] ) };
 
-		if ( !value_e.has_value() ) return JS_EXCEPTION;
+		if ( !value_e.has_value() ) return std::move( value_e.error() ).raise( ctx );
 
-		handle->m_instance.get()->[:member:] = std::move( value_e.value() );
+		handle->m_instance.get()->[:member:] = std::move( *value_e );
 
 		return JS_UNDEFINED;
 	}

@@ -4,7 +4,7 @@
 #include <string_view>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 
 namespace idhan::downloader::tests
@@ -13,7 +13,7 @@ namespace idhan::downloader::tests
 TEST( DownloaderURLBindings, ConstructsAndNormalizesAbsoluteURL )
 {
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	idhan::js::installBindings( runtime );
+	idhan::js::requireJS( idhan::js::installBindings( runtime ) );
 
 	constexpr std::string_view script { R"JS(
         const url = new URL("https://EXAMPLE.COM:443/directory/../path?query=value#fragment");
@@ -25,18 +25,18 @@ TEST( DownloaderURLBindings, ConstructsAndNormalizesAbsoluteURL )
         url.toString();
     )JS" };
 
-	idhan::js::JSReturn result {
+	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-binding-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
-		FAIL() << error.toString();
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
 	}
 
 	ASSERT_TRUE( result.isString() );
-	EXPECT_EQ( result.toString(), "https://example.com/path?query=value#fragment" );
+	EXPECT_EQ( idhan::js::requireJS( result.toString() ), "https://example.com/path?query=value#fragment" );
 }
 
 struct URLBaseCase
@@ -55,21 +55,21 @@ TEST_P( DownloaderURLBaseBindings, ResolvesAgainstBase )
 	SCOPED_TRACE( test.script );
 
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	idhan::js::installBindings( runtime );
+	idhan::js::requireJS( idhan::js::installBindings( runtime ) );
 
 	const std::string_view script { test.script };
-	idhan::js::JSReturn result {
+	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-base-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
-		FAIL() << error.toString();
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
 	}
 
 	ASSERT_TRUE( result.isString() );
-	EXPECT_EQ( result.toString(), test.expected );
+	EXPECT_EQ( idhan::js::requireJS( result.toString() ), test.expected );
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -102,7 +102,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST( DownloaderURLBindings, RejectsInvalidBaseWithTypeError )
 {
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	idhan::js::installBindings( runtime );
+	idhan::js::requireJS( idhan::js::installBindings( runtime ) );
 
 	constexpr std::string_view script { R"JS(
         function expectTypeError(input, base) {
@@ -121,14 +121,14 @@ TEST( DownloaderURLBindings, RejectsInvalidBaseWithTypeError )
         expectTypeError("https://example.com/image.png", "not a URL");
     )JS" };
 
-	idhan::js::JSReturn result {
+	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-base-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
-		FAIL() << error.toString();
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
 	}
 }
 

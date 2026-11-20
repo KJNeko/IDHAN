@@ -9,7 +9,8 @@
 #include <utility>
 #include <vector>
 
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "fgl/defines.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 
 class ParserInstance;
 
@@ -22,7 +23,7 @@ class CompiledScript : public std::enable_shared_from_this< CompiledScript >
 
   public:
 
-	CompiledScript( const std::uint8_t* bytes, const std::size_t size, std::string filename = {} ) noexcept :
+	CompiledScript( const std::uint8_t* bytes, const std::size_t size, std::string filename = {} ) :
 	  m_bytes( size ),
 	  m_filename( std::move( filename ) )
 	{
@@ -46,11 +47,12 @@ class ParserScript
 	std::string m_script {};
 	std::shared_ptr< CompiledScript > m_compiled {};
 
-	[[nodiscard]] std::shared_ptr< CompiledScript > compileModule(
+	[[nodiscard]] std::expected< std::shared_ptr< CompiledScript >, idhan::js::JSException > compileModule(
 		const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx ) const;
 
-	[[nodiscard]] idhan::js::JSReturn eval( const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx, int eval_type )
-		const;
+	[[nodiscard]] std::expected< idhan::js::JSValueHandle, idhan::js::JSException > eval(
+		const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx,
+		int eval_type ) const;
 
   public:
 

@@ -4,7 +4,7 @@
 #include <string>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 
 namespace idhan::downloader::tests
@@ -27,7 +27,7 @@ TEST_P( DownloaderURLFeatures, ImplementsStandardBehavior )
 	SCOPED_TRACE( test.script );
 
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	idhan::js::installBindings( runtime );
+	idhan::js::requireJS( idhan::js::installBindings( runtime ) );
 
 	std::string script { R"JS(
         "use strict";
@@ -54,14 +54,14 @@ TEST_P( DownloaderURLFeatures, ImplementsStandardBehavior )
     )JS" };
 	script += test.script;
 
-	idhan::js::JSReturn result {
+	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-feature-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
-		FAIL() << error.toString();
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
 	}
 }
 
@@ -580,7 +580,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST( DownloaderURLBindings, CollectsURLSearchParamsAndIteratorCycles )
 {
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	idhan::js::installBindings( runtime );
+	idhan::js::requireJS( idhan::js::installBindings( runtime ) );
 	constexpr std::string_view script { R"JS(
         (() => {
             for (let index = 0; index < 100; ++index) {
@@ -595,7 +595,7 @@ TEST( DownloaderURLBindings, CollectsURLSearchParamsAndIteratorCycles )
 
 	// Warm any lazy intrinsic allocations before comparing the live object counts.
 	{
-		idhan::js::JSReturn result {
+		idhan::js::JSValueHandle result {
 			runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};
 		ASSERT_FALSE( result.isException() );
@@ -606,7 +606,7 @@ TEST( DownloaderURLBindings, CollectsURLSearchParamsAndIteratorCycles )
 	JS_ComputeMemoryUsage( runtime->runtime(), &before );
 
 	{
-		idhan::js::JSReturn result {
+		idhan::js::JSValueHandle result {
 			runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};
 		ASSERT_FALSE( result.isException() );

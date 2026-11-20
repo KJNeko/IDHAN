@@ -6,11 +6,10 @@
 
 #include "GetSet.hpp"
 #include "Method.hpp"
-#include "RawMethod.hpp"
 #include "alloc.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSFunc.hpp"
 #include "invokeMethod.hpp"
 #include "quickjs.h"
 
@@ -32,27 +31,8 @@ consteval auto getGetterAnnotations( const std::meta::info info )
 	return std::define_static_array( std::meta::annotations_of_with_type( info, ^^::idhan::js::Getter ) );
 }
 
-template < std::meta::info member >
-void installRawMethodBindings( const std::shared_ptr< IDHANJSRuntime >& runtime, const JSReturn& proto )
-{
-	static constexpr auto annotations {
-		std::define_static_array( std::meta::annotations_of_with_type( member, ^^RawMethod ) )
-	};
-
-	template for ( constexpr auto annotation : annotations )
-	{
-		constexpr auto method { std::meta::extract< RawMethod >( annotation ) };
-		static_assert( std::meta::is_function( member ), "RawMethod must be on a function" );
-		static_assert( std::meta::is_static_member( member ), "RawMethod must be static" );
-		runtime->defineMethod( proto, method.m_name, checkedBindingCallback< &[:member:] >, method.m_argument_count );
-	}
-}
-
 template < typename T, std::meta::info member >
-void installMethodBindings(
-	const std::shared_ptr< IDHANJSRuntime >& ctx,
-	const JSReturn& proto,
-	const JSReturn& constructor )
+std::expected< void, JSException > installMethodBindings( const JSObject& proto, const JSFunc* constructor )
 {
 	static constexpr auto annotations { getMethodAnnotations( member ) };
 
@@ -60,22 +40,34 @@ void installMethodBindings(
 	{
 		constexpr auto method { std::meta::extract< Method >( annotation ) };
 		static_assert( std::meta::is_function( member ), "Method must be on a function" );
-		constexpr auto required_count { requiredArgumentCount( member ) };
+		constexpr auto receiver_count { methodReceiverParameterCount( member ) };
+		constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
 
-		if constexpr ( std::meta::is_static_member( member ) )
+		if constexpr ( std::meta::is_static_member( member ) && receiver_count == 0 )
 		{
-			ctx->defineMethod(
-				constructor, method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) );
+			if ( constructor == nullptr )
+				return std::unexpected { JSException { "Static binding method requires a constructor" } };
+
+			auto method_e { constructor->defineMethod(
+				method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) ) };
+
+			if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
 		}
 		else
 		{
-			ctx->defineMethod( proto, method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) );
+			auto method_e {
+				proto.defineMethod( method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) )
+			};
+
+			if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
 		}
 	}
+
+	return {};
 }
 
 template < typename T, std::meta::info member >
-void installGetterBindings( const std::shared_ptr< IDHANJSRuntime >& ctx, const JSReturn& proto )
+std::expected< void, JSException > installGetterBindings( const JSObject& proto )
 {
 	static constexpr auto annotations { getGetterAnnotations( member ) };
 
@@ -87,26 +79,42 @@ void installGetterBindings( const std::shared_ptr< IDHANJSRuntime >& ctx, const 
 		{
 			// if getter is on a function we'll treat that as the get method for the value
 			static_assert( std::meta::parameters_of( member ).empty(), "Getter must have no parameters" );
-			auto function { ctx->createFunction( getter.m_name, invokeMethod< T, member >, 0 ) };
-			ctx->defineGetter( proto, getter.m_name, function );
+			auto function_e { JSFunc::create( proto.context(), getter.m_name, invokeMethod< T, member >, 0 ) };
+
+			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
+
+			auto& function { *function_e };
+			auto getter_result_e { proto.defineGetter( getter.m_name, function ) };
+
+			if ( !getter_result_e.has_value() ) return std::unexpected { std::move( getter_result_e.error() ) };
 		}
 		else if constexpr ( std::meta::is_nonstatic_data_member( member ) )
 		{
 			// if getter is on a data member then we need to use a conversion generic function
 
-			auto function { ctx->createFunction( getter.m_name, invokeGenericGetMember< T, member >, 0 ) };
+			auto function_e {
+				JSFunc::create( proto.context(), getter.m_name, invokeGenericGetMember< T, member >, 0 )
+			};
 
-			ctx->defineGetter( proto, getter.m_name, function );
+			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
+
+			auto& function { *function_e };
+
+			auto getter_result_e { proto.defineGetter( getter.m_name, function ) };
+
+			if ( !getter_result_e.has_value() ) return std::unexpected { std::move( getter_result_e.error() ) };
 		}
 		else
 		{
 			static_assert( false, "Getter must be on a function or nonstatic data member" );
 		}
 	}
+
+	return {};
 }
 
 template < typename T, std::meta::info member >
-void installSetterBindings( const std::shared_ptr< IDHANJSRuntime >& ctx, const JSReturn& proto )
+std::expected< void, JSException > installSetterBindings( const JSObject& proto )
 {
 	static constexpr auto annotations { getSetterAnnotations( member ) };
 
@@ -117,50 +125,80 @@ void installSetterBindings( const std::shared_ptr< IDHANJSRuntime >& ctx, const 
 		{
 			static_assert( std::meta::parameters_of( member ).size() == 1, "Setter must have one parameter" );
 
-			auto function { ctx->createFunction( setter.m_name, invokeMethod< T, member >, 1 ) };
-			ctx->defineSetter( proto, setter.m_name, function );
+			auto function_e { JSFunc::create( proto.context(), setter.m_name, invokeMethod< T, member >, 1 ) };
+
+			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
+
+			auto& function { *function_e };
+			auto setter_result_e { proto.defineSetter( setter.m_name, function ) };
+
+			if ( !setter_result_e.has_value() ) return std::unexpected { std::move( setter_result_e.error() ) };
 		}
 		else if constexpr ( std::meta::is_nonstatic_data_member( member ) )
 		{
-			auto function { ctx->createFunction( setter.m_name, invokeGenericSetMember< T, member >, 1 ) };
+			auto function_e {
+				JSFunc::create( proto.context(), setter.m_name, invokeGenericSetMember< T, member >, 1 )
+			};
 
-			ctx->defineSetter( proto, setter.m_name, function );
+			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
+
+			auto& function { *function_e };
+
+			auto setter_result_e { proto.defineSetter( setter.m_name, function ) };
+
+			if ( !setter_result_e.has_value() ) return std::unexpected { std::move( setter_result_e.error() ) };
 		}
 		else
 		{
 			static_assert( false, "Setter must be on a function or nonstatic data member" );
 		}
 	}
+
+	return {};
 }
 
-inline void exposeBindingConstructor(
+inline std::expected< void, JSException > exposeBindingConstructor(
 	const std::shared_ptr< IDHANJSRuntime >& ctx,
 	JSClassID class_id,
 	const char* class_name,
-	const JSReturn& constructor,
-	const JSReturn& proto )
+	const JSFunc& constructor,
+	const JSObject& proto )
 {
-	ctx->setConstructor( constructor, proto );
-	ctx->setClassProto( class_id, proto );
-	auto global { ctx->getGlobalObject() };
+	auto link_e { constructor.setConstructor( proto ) };
 
-	ctx->defineProperty( global, class_name, constructor );
+	if ( !link_e.has_value() ) return std::unexpected { std::move( link_e.error() ) };
+	auto class_proto_e { ctx->setClassProto( class_id, proto ) };
+
+	if ( !class_proto_e.has_value() ) return std::unexpected { std::move( class_proto_e.error() ) };
+	auto global_e { JSObject::global( ctx->sharedContext() ) };
+
+	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
+
+	auto& global { *global_e };
+
+	return global.defineProperty( class_name, constructor );
 }
 
-// Omit the constructor only for bindings without reflected static Method members.
+// Omit the constructor only for bindings without static methods exposed on the constructor.
 template < typename T >
-void installPrototypeBindings(
-	const std::shared_ptr< IDHANJSRuntime >& ctx,
-	const JSReturn& proto,
-	const JSReturn& constructor = JSReturn {} )
+std::expected< void, JSException > installPrototypeBindings(
+	const JSObject& proto,
+	const JSFunc* constructor = nullptr )
 {
 	template for ( constexpr auto member : getPublicMembers( ^^T ) )
 	{
-		installMethodBindings< T, member >( ctx, proto, constructor );
-		installRawMethodBindings< member >( ctx, proto );
-		installGetterBindings< T, member >( ctx, proto );
-		installSetterBindings< T, member >( ctx, proto );
+		auto methods_e { installMethodBindings< T, member >( proto, constructor ) };
+
+		if ( !methods_e.has_value() ) return std::unexpected { std::move( methods_e.error() ) };
+		auto getters_e { installGetterBindings< T, member >( proto ) };
+
+		if ( !getters_e.has_value() ) return std::unexpected { std::move( getters_e.error() ) };
+		auto setters_e { installSetterBindings< T, member >( proto ) };
+
+		if ( !setters_e.has_value() ) return std::unexpected { std::move( setters_e.error() ) };
 	}
+
+	return {};
 }
 
 } // namespace idhan::js

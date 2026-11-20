@@ -1,8 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSFunc.hpp"
 
 namespace idhan::js
 {
@@ -11,19 +12,23 @@ class IDHANJSRuntime;
 
 class PendingPromise
 {
-	JSReturn m_resolve;
-	JSReturn m_reject;
+	std::optional< JSFunc > m_resolve;
+	std::optional< JSFunc > m_reject;
 
-	void settle( const JSReturn& function, JSReturn& argument );
+	std::expected< void, JSException > settle( const JSFunc& function, const JSValueHandle& argument );
+
+	PendingPromise( JSFunc resolve, JSFunc reject );
 
   public:
 
-	PendingPromise( JSReturn resolve, JSReturn reject ) noexcept;
+	[[nodiscard]] static std::expected< PendingPromise, JSException > create(
+		JSValueHandle resolve,
+		JSValueHandle reject );
 
 	[[nodiscard]] std::weak_ptr< IDHANJSRuntime > runtime() const;
 
-	void resolve( JSReturn value );
-	void reject( JSReturn reason );
+	[[nodiscard]] std::expected< void, JSException > resolve( JSValueHandle value );
+	[[nodiscard]] std::expected< void, JSException > reject( JSException reason );
 };
 
 } // namespace idhan::js

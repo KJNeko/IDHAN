@@ -1,32 +1,49 @@
-
 #include "JSMethod.hpp"
 
 #include <stdexcept>
 #include <utility>
 
-#include "idhan/downloader/IDHANJSRuntime.hpp"
-
 namespace idhan::js
 {
 
-JSMethod::JSMethod( JSReturn this_handle, JSReturn handle ) :
-  m_this_handle( std::move( this_handle ) ),
-  m_handle( std::move( handle ) )
+JSMethod::JSMethod( JSValueHandle receiver, JSFunc function ) :
+  m_receiver( std::move( receiver ) ),
+  m_function( std::move( function ) )
 {}
 
-JSMethod::JSMethod( JSContext* ctx, const JSValue this_handle, const JSValue method ) :
-  JSMethod(
-	  IDHANJSRuntime::fromContext( ctx )->wrap( this_handle ),
-	  IDHANJSRuntime::fromContext( ctx )->wrap( method ) )
+std::expected< JSMethod, JSException > JSMethod::bind( JSValueHandle receiver, JSValueHandle function )
 {
-	if ( !m_handle.isFunction() ) throw std::runtime_error( "JSMethod::JSMethod: handle is not a function" );
+	auto function_e { JSFunc::fromValue( std::move( function ) ) };
+
+	if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
+
+	if ( !receiver.context() ) return std::unexpected { JSException { "JavaScript receiver has no context" } };
+
+	auto& callable { *function_e };
+
+	if ( JS_GetRuntime( receiver.context().get() ) != JS_GetRuntime( callable.context().get() ) )
+	{
+		return std::unexpected {
+			JSException::typeError( callable.context(), "JavaScript method and receiver belong to different runtimes" )
+		};
+	}
+
+	return JSMethod { std::move( receiver ), std::move( callable ) };
 }
 
-JSReturn JSMethod::call( const int argc, JSValue* argv ) const
+const JSValueHandle& JSMethod::receiver() const noexcept
 {
-	const auto result { JS_Call( m_handle.m_ctx->context(), m_handle.m_value, m_this_handle.m_value, argc, argv ) };
+	return m_receiver;
+}
 
-	return JSReturn { m_handle.m_ctx, result };
+const JSFunc& JSMethod::function() const noexcept
+{
+	return m_function;
+}
+
+std::expected< JSValueHandle, JSException > JSMethod::call( int argc, JSValueConst* argv ) const
+{
+	return m_function.callWithReceiver( m_receiver, argc, argv );
 }
 
 } // namespace idhan::js

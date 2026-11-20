@@ -1,19 +1,23 @@
 #pragma once
-#include "JSReturn.hpp"
+
+#include "JSFunc.hpp"
 
 namespace idhan::js
 {
 
-struct JSMethod
+class JSMethod
 {
-	JSReturn m_this_handle;
-	JSReturn m_handle;
+	JSValueHandle m_receiver;
+	JSFunc m_function;
 
-	JSMethod() = delete;
-	JSMethod( JSReturn this_handle, JSReturn handle );
-	JSMethod( JSContext* ctx, JSValue this_handle, JSValue method );
+	JSMethod( JSValueHandle receiver, JSFunc function );
 
-	JSReturn call( int argc = 0, JSValue* argv = nullptr ) const;
+  public:
+
+	[[nodiscard]] static std::expected< JSMethod, JSException > bind( JSValueHandle receiver, JSValueHandle function );
+	[[nodiscard]] const JSValueHandle& receiver() const noexcept;
+	[[nodiscard]] const JSFunc& function() const noexcept;
+	[[nodiscard]] std::expected< JSValueHandle, JSException > call( int argc = 0, JSValueConst* argv = nullptr ) const;
 };
 
 } // namespace idhan::js

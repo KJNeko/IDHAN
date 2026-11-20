@@ -1,4 +1,6 @@
 #pragma once
+
+#include "idhan/downloader/handles/JSException.hpp"
 #include <memory>
 
 namespace idhan::js
@@ -6,6 +8,7 @@ namespace idhan::js
 
 class IDHANJSRuntime;
 
-std::shared_ptr< IDHANJSRuntime > installBindings( std::shared_ptr< IDHANJSRuntime > ctx );
+std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings(
+	std::shared_ptr< IDHANJSRuntime > ctx );
 
 }

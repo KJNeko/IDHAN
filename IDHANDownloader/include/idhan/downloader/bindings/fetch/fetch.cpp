@@ -29,9 +29,9 @@ struct Response
 
 // Add the annotated fetch function once Response, RequestInit, and task-to-promise conversion are available.
 
-void installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
+std::expected< void, JSException > installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
 {
-	installGlobalMethods< ^^::idhan::js::fetch >( ctx );
+	return installGlobalMethods< ^^::idhan::js::fetch >( ctx );
 	// TODO: install Response once ResponseBody is defined and its constructor is no longer reflected.
 }
 

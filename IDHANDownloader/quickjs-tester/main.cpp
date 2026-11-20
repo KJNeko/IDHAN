@@ -25,7 +25,8 @@
 #include <vector>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
+#include "idhan/downloader/handles/JSArray.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 
@@ -61,7 +62,7 @@ struct ScriptOptions
 
 struct PromiseRejections
 {
-	std::vector< std::pair< JSReturn, JSReturn > > values {};
+	std::vector< std::pair< JSValueHandle, JSValueHandle > > values {};
 	bool tracking_failed { false };
 };
 
@@ -73,7 +74,7 @@ void trackRejection( JSContext* context, JSValueConst promise, JSValueConst reas
 	{
 		for ( auto it { rejections.values.begin() }; it != rejections.values.end(); ++it )
 		{
-			if ( JS_VALUE_GET_PTR( it->first.m_value ) == JS_VALUE_GET_PTR( promise ) )
+			if ( JS_VALUE_GET_PTR( it->first.get() ) == JS_VALUE_GET_PTR( promise ) )
 			{
 				if ( handled ) rejections.values.erase( it );
 
@@ -85,8 +86,8 @@ void trackRejection( JSContext* context, JSValueConst promise, JSValueConst reas
 
 
 		rejections.values.emplace_back(
-			JSReturn { context, JS_DupValue( context, promise ) },
-			JSReturn { context, JS_DupValue( context, reason ) } );
+			JSValueHandle { context, JS_DupValue( context, promise ) },
+			JSValueHandle { context, JS_DupValue( context, reason ) } );
 	}
 	catch ( ... )
 	{
@@ -143,21 +144,32 @@ void reportError( JSContext* context, JSValueConst error )
 
 	if ( !JS_IsObject( error ) ) return;
 
-	const JSReturn stack { context, JS_GetPropertyStr( context, error, "stack" ) };
+	const JSValueHandle stack { context, JS_GetPropertyStr( context, error, "stack" ) };
 
 	if ( !stack.isString() ) return;
 
-	const char* text { JS_ToCString( context, stack.m_value ) };
+	const char* text { JS_ToCString( context, stack.get() ) };
 
 	if ( text ) std::fprintf( stderr, "%s\n", text );
 
 	JS_FreeCString( context, text );
 }
 
-void installHost( const std::shared_ptr< IDHANJSRuntime >& runtime, int argc, char** argv )
+std::expected< void, JSException > installHost(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	int argc,
+	char** argv )
 {
-	auto global { runtime->getGlobalObject() };
-	auto console { runtime->newObject() };
+	auto global_e { JSObject::global( runtime->sharedContext() ) };
+
+	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
+
+	auto& global { *global_e };
+	auto console_e { JSObject::create( runtime->sharedContext() ) };
+
+	if ( !console_e.has_value() ) return std::unexpected { std::move( console_e.error() ) };
+
+	auto& console { *console_e };
 	constexpr std::pair< const char*, spdlog::level::level_enum > methods[] {
 		{ "log", spdlog::level::info },  { "info", spdlog::level::info }, { "debug", spdlog::level::debug },
 		{ "warn", spdlog::level::warn }, { "error", spdlog::level::err },
@@ -165,33 +177,46 @@ void installHost( const std::shared_ptr< IDHANJSRuntime >& runtime, int argc, ch
 
 	for ( const auto& [ name, level ] : methods )
 	{
-		JSReturn function {
+		JSValueHandle function {
 			runtime,
 			JS_NewCFunctionMagic(
 				runtime->context(), print, name, 1, JS_CFUNC_generic_magic, static_cast< int >( level ) )
 		};
-		if ( function.isException() ) throw std::runtime_error( "Failed to create console method" );
 
-		runtime->defineProperty( console, name, function );
+		if ( function.isException() ) return std::unexpected { JSException::take( runtime->sharedContext() ) };
+
+		auto property_e { console.defineProperty( name, function ) };
+
+		if ( !property_e.has_value() ) return std::unexpected { std::move( property_e.error() ) };
 	}
 
-	runtime->defineProperty( global, "console", console );
-	runtime->defineProperty( global, "print", runtime->getProperty( console, "log" ) );
+	auto console_property_e { global.defineProperty( "console", console ) };
 
-	auto arguments { runtime->newArray() };
+	if ( !console_property_e.has_value() ) return std::unexpected { std::move( console_property_e.error() ) };
+
+	auto print_e { console.getProperty( "log" ).and_then(
+		[ &global ]( JSValueHandle function ) { return global.defineProperty( "print", function ); } ) };
+
+	if ( !print_e.has_value() ) return std::unexpected { std::move( print_e.error() ) };
+
+	auto arguments_e { JSArray::create( runtime->sharedContext() ) };
+
+	if ( !arguments_e.has_value() ) return std::unexpected { std::move( arguments_e.error() ) };
+
+	auto& arguments { *arguments_e };
+
 	for ( int index { 0 }; index < argc; ++index )
 	{
-		JSReturn argument { runtime, JS_NewString( runtime->context(), argv[ index ] ) };
-		if ( argument.isException() ) throw std::runtime_error( "Failed to create script argument" );
+		JSValueHandle argument { runtime, JS_NewString( runtime->context(), argv[ index ] ) };
 
-		const auto result {
-			JS_SetPropertyUint32(
-				runtime->context(), arguments.m_value, static_cast< std::uint32_t >( index ), argument.dupValue() )
-		};
-		if ( result < 0 ) throw std::runtime_error( "Failed to set script argument" );
+		if ( argument.isException() ) return std::unexpected { JSException::take( runtime->sharedContext() ) };
+
+		auto element_e { arguments.setElement( static_cast< std::uint32_t >( index ), argument ) };
+
+		if ( !element_e.has_value() ) return std::unexpected { std::move( element_e.error() ) };
 	}
 
-	runtime->defineProperty( global, "scriptArgs", arguments );
+	return global.defineProperty( "scriptArgs", arguments );
 }
 
 std::string readScript( const char* filename )
@@ -212,38 +237,40 @@ folly::coro::Task< int > startRuns(
 	const unsigned runs )
 {
 	auto* context { runtime->context() };
-	JSReturn exports { runtime, JS_GetModuleNamespace( context, module ) };
+	JSValueHandle exports { runtime, JS_GetModuleNamespace( context, module ) };
 
 	if ( exports.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( context ) };
-		reportError( context, error.m_value );
+		JSValueHandle error { runtime, JS_GetException( context ) };
+		reportError( context, error.get() );
 		co_return EXIT_FAILURE;
 	}
 
-	const auto entry { exports.getProperty( "default" ) };
+	auto entry_e { JSObject::fromValue( std::move( exports ) )
+	                   .and_then( []( JSObject module_exports ) { return module_exports.getProperty( "default" ); } )
+	                   .and_then( JSFunc::fromValue ) };
 
-	if ( !entry.isFunction() )
+	if ( !entry_e.has_value() )
 	{
 		std::fputs( "--runs requires the module to export a default function\n", stderr );
 		co_return EXIT_FAILURE;
 	}
 
-	std::vector< JSReturn > promises;
+	const auto& entry { *entry_e };
+	std::vector< std::optional< JSPromise > > promises;
 
 	for ( unsigned index { 0 }; index < runs; ++index )
 	{
 		JSValue argument { JS_NewInt64( context, index ) };
-		JSReturn promise { runtime, JS_Call( context, entry.m_value, JS_UNDEFINED, 1, &argument ) };
+		auto result_e { entry.call( 1, &argument ) };
 
-		if ( promise.isException() )
+		if ( !result_e.has_value() )
 		{
-			JSReturn error { runtime, JS_GetException( context ) };
-			reportError( context, error.m_value );
+			reportError( context, result_e.error().value().get() );
 			co_return EXIT_FAILURE;
 		}
 
-		promises.push_back( std::move( promise ) );
+		promises.push_back( JSPromise::tryFromValue( std::move( *result_e ) ) );
 	}
 
 	runtime->drainJobs();
@@ -254,7 +281,11 @@ folly::coro::Task< int > startRuns(
 
 	for ( std::size_t index { 0 }; index < promises.size(); ++index )
 	{
-		if ( JS_PromiseState( context, promises[ index ].m_value ) != JS_PROMISE_PENDING ) continue;
+		const auto& promise { promises[ index ] };
+
+		if ( !promise ) continue;
+
+		if ( promise->state() != JS_PROMISE_PENDING ) continue;
 
 		std::fprintf( stderr, "Run %zu is still awaiting a promise, but no jobs remain\n", index );
 		status = EXIT_FAILURE;
@@ -266,8 +297,14 @@ folly::coro::Task< int > startRuns(
 folly::coro::Task< int > evaluate( std::shared_ptr< IDHANJSRuntime > runtime, const ScriptOptions options )
 {
 	const auto source { readScript( options.filename ) };
-	installHost( runtime, options.argc, options.argv );
-	installGlobalMethods< ^^globals >( runtime );
+	auto installed_e { installHost( runtime, options.argc, options.argv )
+	                       .and_then( [ &runtime ] { return installGlobalMethods< ^^globals >( runtime ); } ) };
+
+	if ( !installed_e.has_value() )
+	{
+		runtime->reportJobError( installed_e.error() );
+		co_return EXIT_FAILURE;
+	}
 
 	auto* context { runtime->context() };
 	const int flags { options.module ? JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY : JS_EVAL_TYPE_GLOBAL };
@@ -275,18 +312,18 @@ folly::coro::Task< int > evaluate( std::shared_ptr< IDHANJSRuntime > runtime, co
 
 	if ( JS_IsException( compiled ) )
 	{
-		JSReturn error { runtime, JS_GetException( context ) };
-		reportError( context, error.m_value );
+		JSValueHandle error { runtime, JS_GetException( context ) };
+		reportError( context, error.get() );
 		co_return EXIT_FAILURE;
 	}
 
 	auto* module { options.module ? static_cast< JSModuleDef* >( JS_VALUE_GET_PTR( compiled ) ) : nullptr };
-	JSReturn result { runtime, options.module ? JS_EvalFunction( context, compiled ) : compiled };
+	JSValueHandle result { runtime, options.module ? JS_EvalFunction( context, compiled ) : compiled };
 
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( context ) };
-		reportError( context, error.m_value );
+		JSValueHandle error { runtime, JS_GetException( context ) };
+		reportError( context, error.get() );
 		co_return EXIT_FAILURE;
 	}
 
@@ -294,7 +331,9 @@ folly::coro::Task< int > evaluate( std::shared_ptr< IDHANJSRuntime > runtime, co
 	co_await runtime->waitIdle();
 	runtime->enter();
 
-	if ( options.module && JS_PromiseState( context, result.m_value ) == JS_PROMISE_PENDING )
+	auto promise { options.module ? JSPromise::tryFromValue( std::move( result ) ) : std::nullopt };
+
+	if ( promise && promise->state() == JS_PROMISE_PENDING )
 	{
 		std::fputs( "Module is still awaiting a promise, but no jobs remain\n", stderr );
 		co_return EXIT_FAILURE;
@@ -334,7 +373,7 @@ folly::coro::Task< int > runScript( std::shared_ptr< IDHANJSRuntime > runtime, c
 	for ( const auto& rejection : rejections.values )
 	{
 		std::fputs( "Unhandled promise rejection: ", stderr );
-		reportError( runtime->context(), rejection.second.m_value );
+		reportError( runtime->context(), rejection.second.get() );
 	}
 
 	if ( rejections.tracking_failed )
@@ -355,7 +394,15 @@ int run( const ScriptOptions& options )
 	folly::CPUThreadPoolExecutor pool { 4 };
 	auto work { folly::getKeepAliveToken( pool ) };
 	auto js { folly::SerialExecutor::create( work ) };
-	auto runtime { installBindings( std::make_shared< IDHANJSRuntime >( JSExecutors { js, work } ) ) };
+	auto runtime_e { installBindings( std::make_shared< IDHANJSRuntime >( JSExecutors { js, work } ) ) };
+
+	if ( !runtime_e.has_value() )
+	{
+		std::fprintf( stderr, "%s\n", runtime_e.error().describe().c_str() );
+		return EXIT_FAILURE;
+	}
+
+	auto& runtime { *runtime_e };
 
 	return folly::coro::blockingWait( folly::coro::co_withExecutor( js, runScript( runtime, options ) ) );
 }

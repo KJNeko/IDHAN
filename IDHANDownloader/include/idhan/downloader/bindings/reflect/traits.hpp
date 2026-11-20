@@ -12,7 +12,6 @@
 
 #include "GetSet.hpp"
 #include "Method.hpp"
-#include "RawMethod.hpp"
 #include "helpers.hpp"
 
 namespace idhan::js
@@ -38,9 +37,7 @@ consteval bool hasBindingAnnotation( const std::meta::info member )
 
 	if ( !std::meta::annotations_of_with_type( member, ^^Setter ).empty() ) return true;
 
-	if ( !std::meta::annotations_of_with_type( member, ^^Method ).empty() ) return true;
-
-	return !std::meta::annotations_of_with_type( member, ^^RawMethod ).empty();
+	return !std::meta::annotations_of_with_type( member, ^^Method ).empty();
 }
 
 //! A non-template class with at least one annotated member is wrapped as a JS object.
@@ -93,7 +90,7 @@ consteval std::string_view bindingClassProblem( const std::meta::info type )
 		return std::define_static_string(
 			name
 		    + " is only declared, not defined, at this point. Binding it as a JS object needs the full "
-		      "class definition, with at least one Getter, Setter, Method or RawMethod member." );
+		      "class definition, with at least one Getter, Setter or Method member." );
 	}
 
 	if ( std::meta::has_template_arguments( clean ) )
@@ -105,7 +102,7 @@ consteval std::string_view bindingClassProblem( const std::meta::info type )
 	if ( !isBindingClass( clean ) )
 	{
 		return std::define_static_string(
-			name + " has no Getter, Setter, Method or RawMethod members, so it is not a bound JS class." );
+			name + " has no Getter, Setter or Method members, so it is not a bound JS class." );
 	}
 
 	return {};

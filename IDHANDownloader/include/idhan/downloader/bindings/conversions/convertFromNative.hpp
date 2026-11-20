@@ -4,6 +4,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <meta>
 #include <optional>
@@ -15,7 +16,7 @@
 
 #include "convertFromJS.hpp"
 #include "fgl/defines.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/bindings/reflect/traits.hpp"
@@ -30,7 +31,7 @@ JSValue convertFromNative( JSContext* ctx, T&& value );
 template < typename T >
 JSValue convertArrayFromNative( JSContext* ctx, T&& values )
 {
-	JSReturn array { ctx, JS_NewArray( ctx ) };
+	JSValueHandle array { ctx, JS_NewArray( ctx ) };
 
 	if ( array.isException() ) return array.release();
 
@@ -42,7 +43,7 @@ JSValue convertArrayFromNative( JSContext* ctx, T&& values )
 
 		if ( JS_IsException( converted ) ) return converted;
 
-		if ( JS_SetPropertyUint32( ctx, array.m_value, index++, converted ) < 0 ) return JS_EXCEPTION;
+		if ( JS_SetPropertyUint32( ctx, array.get(), index++, converted ) < 0 ) return JS_EXCEPTION;
 	}
 
 	return array.release();
@@ -54,7 +55,40 @@ JSValue convertFromNative( JSContext* ctx, T&& value )
 {
 	using CleanT = std::remove_cvref_t< T >;
 
-	if constexpr ( isSpecializationOf( ^^CleanT, ^^std::optional ) )
+	if constexpr ( isSpecializationOf( ^^CleanT, ^^std::expected ) )
+	{
+		static_assert( std::same_as< typename CleanT::error_type, JSException > );
+
+		if ( !value.has_value() ) return std::move( value.error() ).raise( ctx );
+
+		if constexpr ( std::is_void_v< typename CleanT::value_type > )
+		{
+			return JS_UNDEFINED;
+		}
+		else
+		{
+			return convertFromNative( ctx, *std::forward< T >( value ) );
+		}
+	}
+	else if constexpr ( std::derived_from< CleanT, JSValueHandle > )
+	{
+		if ( !value.context() ) return JS_ThrowTypeError( ctx, "JavaScript return value has no context" );
+
+		if ( JS_GetRuntime( ctx ) != JS_GetRuntime( value.context().get() ) )
+		{
+			return JS_ThrowTypeError( ctx, "JavaScript return value belongs to another runtime" );
+		}
+
+		if constexpr ( std::is_rvalue_reference_v< T&& > && !std::is_const_v< std::remove_reference_t< T > > )
+		{
+			return value.release();
+		}
+		else
+		{
+			return value.dupValue();
+		}
+	}
+	else if constexpr ( isSpecializationOf( ^^CleanT, ^^std::optional ) )
 	{
 		if ( !value ) return JS_NULL;
 

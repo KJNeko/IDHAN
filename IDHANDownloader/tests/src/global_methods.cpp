@@ -7,7 +7,7 @@
 #include <string_view>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/handles/JSReturn.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 
 namespace idhan::downloader::tests::global_functions
@@ -53,14 +53,14 @@ namespace idhan::downloader::tests
 void checkGlobalScript( std::string_view source )
 {
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	js::installGlobalMethods< ^^global_functions >( runtime );
-	idhan::js::JSReturn result {
+	idhan::js::requireJS( js::installGlobalMethods< ^^global_functions >( runtime ) );
+	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), source.data(), source.size(), "<global-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 	if ( result.isException() )
 	{
-		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
-		FAIL() << error.toString();
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
 	}
 }
 

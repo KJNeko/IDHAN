@@ -15,10 +15,14 @@ namespace idhan::js
 
 // Register annotated free functions declared directly in the reflected namespace.
 template < std::meta::info scope >
-void installGlobalMethods( const std::shared_ptr< IDHANJSRuntime >& runtime )
+std::expected< void, JSException > installGlobalMethods( const std::shared_ptr< IDHANJSRuntime >& runtime )
 {
 	static_assert( std::meta::is_namespace( scope ), "Global methods must be installed from a namespace" );
-	auto global { runtime->getGlobalObject() };
+	auto global_e { JSObject::global( runtime->sharedContext() ) };
+
+	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
+
+	auto& global { *global_e };
 
 	template for ( constexpr auto member : getPublicMembers( scope ) )
 	{
@@ -31,27 +35,52 @@ void installGlobalMethods( const std::shared_ptr< IDHANJSRuntime >& runtime )
 			static_assert( std::meta::is_function( member ), "globalMethod must annotate a function" );
 			constexpr auto method { std::meta::extract< globalMethod >( annotation ) };
 			constexpr auto required_count { requiredArgumentCount( member ) };
-			runtime->defineMethod(
-				global, method.m_name, invokeMethod< void, member >, static_cast< int >( required_count ) );
+			auto method_e {
+				global.defineMethod( method.m_name, invokeMethod< void, member >, static_cast< int >( required_count ) )
+			};
+
+			if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
 		}
 	}
+
+	return {};
 }
 
 template < typename T >
-void installClassBindings(
+std::expected< void, JSException > installClassBindings(
 	const std::shared_ptr< IDHANJSRuntime >& runtime,
 	JSCFunction* constructor_callback = allocJSObject< T >,
 	int constructor_length = static_cast< int >( constructorLength< T >() ) )
 {
 	static_assert( std::is_class_v< T >, "Class bindings must be installed from a class" );
 	const auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
-	const auto class_id { registerBindingClass< T >( runtime, class_name ) };
+	auto class_id_e { registerBindingClass< T >( runtime, class_name ) };
 
-	auto prototype { runtime->newObject() };
-	auto constructor { runtime->createConstructor( class_name, constructor_callback, constructor_length ) };
+	if ( !class_id_e.has_value() ) return std::unexpected { std::move( class_id_e.error() ) };
 
-	installPrototypeBindings< T >( runtime, prototype, constructor );
-	exposeBindingConstructor( runtime, class_id, class_name, constructor, prototype );
+	const auto& class_id { *class_id_e };
+
+	auto prototype_e { JSObject::create( runtime->sharedContext() ) };
+
+	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
+
+	auto& prototype { *prototype_e };
+	auto constructor_e {
+		JSFunc::createConstructor( runtime->sharedContext(), class_name, constructor_callback, constructor_length )
+	};
+
+	if ( !constructor_e.has_value() ) return std::unexpected { std::move( constructor_e.error() ) };
+
+	auto& constructor { *constructor_e };
+
+	auto bindings_e { installPrototypeBindings< T >( prototype, &constructor ) };
+
+	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
+	auto exposed_e { exposeBindingConstructor( runtime, class_id, class_name, constructor, prototype ) };
+
+	if ( !exposed_e.has_value() ) return std::unexpected { std::move( exposed_e.error() ) };
+
+	return {};
 }
 
 } // namespace idhan::js

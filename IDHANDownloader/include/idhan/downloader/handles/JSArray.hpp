@@ -1,22 +1,22 @@
-
 #pragma once
 
-#include <memory>
+#include <cstdint>
 
-#include "JSReturn.hpp"
-#include "quickjs.h"
+#include "JSObject.hpp"
 
 namespace idhan::js
 {
 
-class IDHANJSRuntime;
-
-class JSArray : public JSReturn
+class JSArray : public JSObject
 {
+	explicit JSArray( JSValueHandle value );
+
   public:
 
-	JSArray() = delete;
-	explicit JSArray( const std::shared_ptr< IDHANJSRuntime >& shared );
+	[[nodiscard]] static std::expected< JSArray, JSException > fromValue( JSValueHandle value );
+	[[nodiscard]] static std::expected< JSArray, JSException > create( const std::shared_ptr< JSContext >& context );
+	[[nodiscard]] std::expected< JSValueHandle, JSException > getElement( std::uint32_t index ) const;
+	std::expected< void, JSException > setElement( std::uint32_t index, const JSValueHandle& value ) const;
 };
 
 } // namespace idhan::js

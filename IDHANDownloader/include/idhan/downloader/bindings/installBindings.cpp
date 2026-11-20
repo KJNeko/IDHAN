@@ -13,14 +13,22 @@
 namespace idhan::js
 {
 
-std::shared_ptr< IDHANJSRuntime > installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
+std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
 {
-	installClassBindings< Headers >( ctx );
+	auto headers_e { installClassBindings< Headers >( ctx ) };
+
+	if ( !headers_e.has_value() ) return std::unexpected { std::move( headers_e.error() ) };
 
 	// ada bindings
-	installClassBindings< URL >( ctx );
-	installURLSearchParamsBindings( ctx );
-	fetch::installBindings( ctx );
+	auto url_e { installClassBindings< URL >( ctx ) };
+
+	if ( !url_e.has_value() ) return std::unexpected { std::move( url_e.error() ) };
+	auto params_e { installURLSearchParamsBindings( ctx ) };
+
+	if ( !params_e.has_value() ) return std::unexpected { std::move( params_e.error() ) };
+	auto fetch_e { fetch::installBindings( ctx ) };
+
+	if ( !fetch_e.has_value() ) return std::unexpected { std::move( fetch_e.error() ) };
 
 	return ctx;
 }
