@@ -12,7 +12,7 @@ namespace idhan::downloader::tests
 
 TEST( DownloaderURLBindings, ConstructsAndNormalizesAbsoluteURL )
 {
-	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	idhan::js::installBindings( runtime );
 
 	constexpr std::string_view script { R"JS(
@@ -25,13 +25,13 @@ TEST( DownloaderURLBindings, ConstructsAndNormalizesAbsoluteURL )
         url.toString();
     )JS" };
 
-	JSReturn result {
+	idhan::js::JSReturn result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-binding-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
 		FAIL() << error.toString();
 	}
 
@@ -54,17 +54,17 @@ TEST_P( DownloaderURLBaseBindings, ResolvesAgainstBase )
 	const auto& test { GetParam() };
 	SCOPED_TRACE( test.script );
 
-	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	idhan::js::installBindings( runtime );
 
 	const std::string_view script { test.script };
-	JSReturn result {
+	idhan::js::JSReturn result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-base-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
 		FAIL() << error.toString();
 	}
 
@@ -101,7 +101,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST( DownloaderURLBindings, RejectsInvalidBaseWithTypeError )
 {
-	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	idhan::js::installBindings( runtime );
 
 	constexpr std::string_view script { R"JS(
@@ -121,13 +121,13 @@ TEST( DownloaderURLBindings, RejectsInvalidBaseWithTypeError )
         expectTypeError("https://example.com/image.png", "not a URL");
     )JS" };
 
-	JSReturn result {
+	idhan::js::JSReturn result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-base-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
 		FAIL() << error.toString();
 	}
 }

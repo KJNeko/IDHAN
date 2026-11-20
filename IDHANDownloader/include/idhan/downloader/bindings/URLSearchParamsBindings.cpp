@@ -15,6 +15,7 @@
 #include "conversions/convertFromJS.hpp"
 #include "conversions/convertFromNative.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
+#include "idhan/downloader/JSFunc.hpp"
 #include "idhan/downloader/JSReturn.hpp"
 #include "reflect/BindingHandle.hpp"
 #include "reflect/callback.hpp"
@@ -38,13 +39,11 @@ class ScopedJSAtom
 
 	~ScopedJSAtom() { JS_FreeAtom( m_context, m_atom ); }
 
-	JSAtom get() const { return m_atom; }
+	[[nodiscard]] JSAtom get() const { return m_atom; }
 
 	JSAtom release() { return std::exchange( m_atom, JS_ATOM_NULL ); }
 };
 
-// Stored in a context-owned class prototype, not in a global map. This keeps
-// the intrinsic iterator symbol stable if scripts replace the global Symbol.
 struct SearchParamsBindingData
 {
 	JSRuntime* runtime;
@@ -62,15 +61,12 @@ enum class IteratorKind
 
 struct SearchParamsIterator
 {
-	JSRuntime* runtime;
-	JSValue owner;
+	JSReturn owner;
 	std::size_t position {};
 	IteratorKind kind { IteratorKind::Keys };
 	bool exhausted { false };
 
-	~SearchParamsIterator() { JS_FreeValueRT( runtime, owner ); }
-
-	void markJSValues( JSRuntime* rt, JS_MarkFunc* mark ) const { JS_MarkValue( rt, owner, mark ); }
+	void markJSValues( JSRuntime* rt, JS_MarkFunc* mark ) const { JS_MarkValue( rt, owner.m_value, mark ); }
 
 	[[= RawMethod( "next", 0 )]] static JSValue next(
 		JSContext* ctx,
@@ -81,170 +77,168 @@ struct SearchParamsIterator
 
 class SearchParamsInputIterator
 {
-	JSContext* m_context;
-	JSReturn m_iterator;
-	JSReturn m_next;
+	JSMethod m_next;
+
+	explicit SearchParamsInputIterator( JSMethod next ) : m_next( std::move( next ) ) {}
 
   public:
 
-	SearchParamsInputIterator( JSContext* ctx, JSValue iterator, JSValue next ) :
-	  m_context( ctx ),
-	  m_iterator( ctx, iterator ),
-	  m_next( ctx, next )
-	{}
-
 	SearchParamsInputIterator( SearchParamsInputIterator&& ) = default;
 
-	static std::expected< SearchParamsInputIterator, JSValue > open(
-		JSContext* ctx,
-		JSValueConst value,
-		JSValueConst method )
+	static std::expected< SearchParamsInputIterator, JSReturn > open( const JSMethod& method )
 	{
-		if ( !JS_IsFunction( ctx, method ) )
+		const auto runtime { method.m_this_handle.runtime() };
+		JSReturn iterator { method.call() };
+
+		if ( iterator.isException() ) return std::unexpected( runtime->propogateException() );
+
+		if ( !iterator.isObject() )
 		{
-			return std::unexpected( JS_ThrowTypeError( ctx, "Iterator method must be callable" ) );
+			return std::unexpected( runtime->createTypeError( "Iterator must be an object" ) );
 		}
 
-		JSReturn iterator { ctx, JS_Call( ctx, method, value, 0, nullptr ) };
+		JSReturn next { runtime->wrap( JS_GetPropertyStr( runtime->context(), iterator.m_value, "next" ) ) };
 
-		if ( JS_IsException( iterator.m_value ) ) return std::unexpected( JS_EXCEPTION );
+		if ( next.isException() ) return std::unexpected( runtime->propogateException() );
 
-		if ( !JS_IsObject( iterator.m_value ) )
+		if ( !next.isFunction() )
 		{
-			return std::unexpected( JS_ThrowTypeError( ctx, "Iterator must be an object" ) );
+			return std::unexpected( runtime->createTypeError( "Iterator next must be callable" ) );
 		}
 
-		JSReturn next { ctx, JS_GetPropertyStr( ctx, iterator.m_value, "next" ) };
-
-		if ( JS_IsException( next.m_value ) ) return std::unexpected( JS_EXCEPTION );
-
-		if ( !JS_IsFunction( ctx, next.m_value ) )
-		{
-			return std::unexpected( JS_ThrowTypeError( ctx, "Iterator next must be callable" ) );
-		}
-
-		return SearchParamsInputIterator { ctx, iterator.release(), next.release() };
+		return SearchParamsInputIterator { JSMethod { std::move( iterator ), std::move( next ) } };
 	}
 
-	std::expected< std::optional< JSReturn >, JSValue > next()
+	std::expected< std::optional< JSReturn >, JSReturn > next()
 	{
-		JSReturn result { m_context, JS_Call( m_context, m_next.m_value, m_iterator.m_value, 0, nullptr ) };
+		const auto runtime { m_next.m_handle.runtime() };
+		JSReturn result { m_next.call() };
 
-		if ( JS_IsException( result.m_value ) ) return std::unexpected( JS_EXCEPTION );
+		if ( result.isException() ) return std::unexpected( runtime->propogateException() );
 
-		if ( !JS_IsObject( result.m_value ) )
+		if ( !result.isObject() )
 		{
-			return std::unexpected( JS_ThrowTypeError( m_context, "Iterator result must be an object" ) );
+			return std::unexpected( runtime->createTypeError( "Iterator result must be an object" ) );
 		}
 
-		JSReturn done { m_context, JS_GetPropertyStr( m_context, result.m_value, "done" ) };
+		JSReturn done { runtime->wrap( JS_GetPropertyStr( runtime->context(), result.m_value, "done" ) ) };
 
-		if ( JS_IsException( done.m_value ) ) return std::unexpected( JS_EXCEPTION );
+		if ( done.isException() ) return std::unexpected( runtime->propogateException() );
 
-		if ( JS_ToBool( m_context, done.m_value ) ) return std::optional< JSReturn > {};
+		if ( done.toBool() ) return std::optional< JSReturn > {};
 
-		JSReturn value { m_context, JS_GetPropertyStr( m_context, result.m_value, "value" ) };
+		JSReturn value { runtime->wrap( JS_GetPropertyStr( runtime->context(), result.m_value, "value" ) ) };
 
-		if ( JS_IsException( value.m_value ) ) return std::unexpected( JS_EXCEPTION );
+		if ( value.isException() ) return std::unexpected( runtime->propogateException() );
 
 		return std::optional< JSReturn > { std::move( value ) };
 	}
 
 	void closeOnFailure()
 	{
-		JSReturn original { m_context, JS_GetException( m_context ) };
-		JSReturn method { m_context, JS_GetPropertyStr( m_context, m_iterator.m_value, "return" ) };
+		const auto runtime { m_next.m_handle.runtime() };
+		JSReturn original { runtime->getException() };
+		JSReturn method {
+			runtime->wrap( JS_GetPropertyStr( runtime->context(), m_next.m_this_handle.m_value, "return" ) )
+		};
 
-		if ( JS_IsException( method.m_value ) )
+		if ( method.isException() )
 		{
-			JS_FreeValue( m_context, JS_GetException( m_context ) );
+			const JSReturn ignored { runtime->getException() };
 		}
-		else if ( JS_IsFunction( m_context, method.m_value ) )
+		else if ( method.isFunction() )
 		{
-			JSReturn result { m_context, JS_Call( m_context, method.m_value, m_iterator.m_value, 0, nullptr ) };
+			const JSMethod return_method { runtime->wrap( m_next.m_this_handle.dupValue() ), std::move( method ) };
+			JSReturn result { return_method.call() };
 
-			if ( JS_IsException( result.m_value ) ) JS_FreeValue( m_context, JS_GetException( m_context ) );
+			if ( result.isException() )
+			{
+				const JSReturn ignored { runtime->getException() };
+			}
 		}
 
-		JS_Throw( m_context, original.release() );
+		runtime->throwException( std::move( original ) );
 	}
 };
 
-std::expected< std::vector< std::string >, JSValue > readSearchParamsPair(
-	JSContext* ctx,
-	JSValueConst value,
-	JSAtom iterator_atom )
+std::expected< std::vector< std::string >, JSReturn > readSearchParamsPair( JSReturn value, JSAtom iterator_atom )
 {
-	if ( !JS_IsObject( value ) )
+	const auto runtime { value.runtime() };
+
+	if ( !value.isObject() )
 	{
-		return std::unexpected( JS_ThrowTypeError( ctx, "URLSearchParams entries must be iterable objects" ) );
+		return std::unexpected( runtime->createTypeError( "URLSearchParams entries must be iterable objects" ) );
 	}
 
-	JSReturn method { ctx, JS_GetProperty( ctx, value, iterator_atom ) };
+	JSReturn method { runtime->wrap( JS_GetProperty( runtime->context(), value.m_value, iterator_atom ) ) };
 
-	if ( JS_IsException( method.m_value ) ) return std::unexpected( JS_EXCEPTION );
+	if ( method.isException() ) return std::unexpected( runtime->propogateException() );
 
-	auto iterator_e { SearchParamsInputIterator::open( ctx, value, method.m_value ) };
+	if ( !method.isFunction() )
+	{
+		return std::unexpected( runtime->createTypeError( "Iterator method must be callable" ) );
+	}
 
-	if ( !iterator_e.has_value() ) return std::unexpected( JS_EXCEPTION );
+	auto iterator_e { SearchParamsInputIterator::open( JSMethod { std::move( value ), std::move( method ) } ) };
 
-	auto& iterator { iterator_e.value() };
+	if ( !iterator_e.has_value() ) return std::unexpected( std::move( iterator_e.error() ) );
+
+	auto& iterator { *iterator_e };
 	std::vector< std::string > result;
 
 	while ( true )
 	{
 		auto step_e { iterator.next() };
 
-		if ( !step_e.has_value() ) return std::unexpected( JS_EXCEPTION );
+		if ( !step_e.has_value() ) return std::unexpected( std::move( step_e.error() ) );
 
-		auto& step { step_e.value() };
+		auto& step { *step_e };
 
 		if ( !step.has_value() ) return result;
 
-		auto text_e { convertFromJS< std::string >( ctx, step.value().m_value ) };
+		auto text_e { convertFromJS< std::string >( runtime->context(), step.value().m_value ) };
 
 		if ( !text_e.has_value() )
 		{
 			iterator.closeOnFailure();
-			return std::unexpected( JS_EXCEPTION );
+			return std::unexpected( runtime->propogateException() );
 		}
 
 		result.push_back( std::move( text_e.value() ) );
 	}
 }
 
-std::expected< ada::url_search_params, JSValue > readSearchParamsSequence(
-	JSContext* ctx,
-	JSValueConst value,
-	JSValueConst method,
+std::expected< ada::url_search_params, JSReturn > readSearchParamsSequence(
+	const JSMethod& iterator_method,
 	JSAtom iterator_atom )
 {
-	auto iterator_e { SearchParamsInputIterator::open( ctx, value, method ) };
+	const auto runtime { iterator_method.m_handle.runtime() };
+	auto iterator_e { SearchParamsInputIterator::open( iterator_method ) };
 
-	if ( !iterator_e.has_value() ) return std::unexpected( JS_EXCEPTION );
+	if ( !iterator_e.has_value() ) return std::unexpected( std::move( iterator_e.error() ) );
 
-	auto& iterator { iterator_e.value() };
+	auto& iterator { *iterator_e };
 	std::vector< std::vector< std::string > > pairs;
 
 	while ( true )
 	{
 		auto step_e { iterator.next() };
 
-		if ( !step_e.has_value() ) return std::unexpected( JS_EXCEPTION );
+		if ( !step_e.has_value() ) return std::unexpected( std::move( step_e.error() ) );
 
-		auto& step { step_e.value() };
+		auto& step { *step_e };
 
 		if ( !step.has_value() ) break;
 
-		auto pair_e { readSearchParamsPair( ctx, step.value().m_value, iterator_atom ) };
+		auto pair_e { readSearchParamsPair( std::move( step.value() ), iterator_atom ) };
 
 		if ( !pair_e.has_value() )
 		{
 			iterator.closeOnFailure();
-			return std::unexpected( JS_EXCEPTION );
+			return std::unexpected( runtime->propogateException() );
 		}
 
-		pairs.push_back( std::move( pair_e.value() ) );
+		pairs.push_back( std::move( *pair_e ) );
 	}
 
 	ada::url_search_params result;
@@ -254,7 +248,7 @@ std::expected< ada::url_search_params, JSValue > readSearchParamsSequence(
 	{
 		if ( pair.size() != 2 )
 		{
-			return std::unexpected( JS_ThrowTypeError( ctx, "URLSearchParams entries must contain two values" ) );
+			return std::unexpected( runtime->createTypeError( "URLSearchParams entries must contain two values" ) );
 		}
 
 		result.append( pair[ 0 ], pair[ 1 ] );
@@ -272,15 +266,15 @@ struct SearchParamsOwnKeys
 	~SearchParamsOwnKeys() { JS_FreePropertyEnum( context, properties, count ); }
 };
 
-std::expected< ada::url_search_params, JSValue > readSearchParamsRecord( JSContext* ctx, JSValueConst value )
+std::expected< ada::url_search_params, JSReturn > readSearchParamsRecord( const JSReturn& value )
 {
+	const auto runtime { value.runtime() };
+	JSContext* ctx { runtime->context() };
 	SearchParamsOwnKeys keys { .context = ctx };
+	const int key_flags { JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK };
+	const int key_status { JS_GetOwnPropertyNames( ctx, &keys.properties, &keys.count, value.m_value, key_flags ) };
 
-	if ( JS_GetOwnPropertyNames( ctx, &keys.properties, &keys.count, value, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK )
-	     < 0 )
-	{
-		return std::unexpected( JS_EXCEPTION );
-	}
+	if ( key_status < 0 ) return std::unexpected( runtime->propogateException() );
 
 	ada::url_search_params result;
 
@@ -288,34 +282,34 @@ std::expected< ada::url_search_params, JSValue > readSearchParamsRecord( JSConte
 	{
 		const auto atom { keys.properties[ index ].atom };
 		JSPropertyDescriptor descriptor {};
-		const auto exists { JS_GetOwnProperty( ctx, &descriptor, value, atom ) };
+		const auto exists { JS_GetOwnProperty( ctx, &descriptor, value.m_value, atom ) };
 
-		if ( exists < 0 ) return std::unexpected( JS_EXCEPTION );
+		if ( exists < 0 ) return std::unexpected( runtime->propogateException() );
 
 		if ( exists == 0 ) continue;
 
+		const JSReturn descriptor_value { runtime->wrap( descriptor.value ) };
+		const JSReturn descriptor_getter { runtime->wrap( descriptor.getter ) };
+		const JSReturn descriptor_setter { runtime->wrap( descriptor.setter ) };
 		const bool enumerable { ( descriptor.flags & JS_PROP_ENUMERABLE ) != 0 };
-		JS_FreeValue( ctx, descriptor.value );
-		JS_FreeValue( ctx, descriptor.getter );
-		JS_FreeValue( ctx, descriptor.setter );
 
 		if ( !enumerable ) continue;
 
-		JSReturn key { ctx, JS_AtomToValue( ctx, atom ) };
+		JSReturn key { runtime->wrap( JS_AtomToValue( ctx, atom ) ) };
 
-		if ( JS_IsException( key.m_value ) ) return std::unexpected( JS_EXCEPTION );
+		if ( key.isException() ) return std::unexpected( runtime->propogateException() );
 
 		auto name_e { convertFromJS< std::string >( ctx, key.m_value ) };
 
-		if ( !name_e.has_value() ) return std::unexpected( JS_EXCEPTION );
+		if ( !name_e.has_value() ) return std::unexpected( runtime->propogateException() );
 
-		JSReturn entry { ctx, JS_GetProperty( ctx, value, atom ) };
+		JSReturn entry { runtime->wrap( JS_GetProperty( ctx, value.m_value, atom ) ) };
 
-		if ( JS_IsException( entry.m_value ) ) return std::unexpected( JS_EXCEPTION );
+		if ( entry.isException() ) return std::unexpected( runtime->propogateException() );
 
 		auto text_e { convertFromJS< std::string >( ctx, entry.m_value ) };
 
-		if ( !text_e.has_value() ) return std::unexpected( JS_EXCEPTION );
+		if ( !text_e.has_value() ) return std::unexpected( runtime->propogateException() );
 
 		result.set( name_e.value(), text_e.value() );
 	}
@@ -325,35 +319,54 @@ std::expected< ada::url_search_params, JSValue > readSearchParamsRecord( JSConte
 
 JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc, JSValueConst* args )
 {
+	const auto runtime { IDHANJSRuntime::fromContext( ctx ) };
 	auto instance { std::make_unique< URLSearchParams >() };
+	const bool has_init { argc > 0 && !JS_IsUndefined( args[ 0 ] ) };
 
-	if ( argc > 0 && !JS_IsUndefined( args[ 0 ] ) )
+	if ( has_init )
 	{
-		if ( JS_IsObject( args[ 0 ] ) )
-		{
-			JSReturn binding { ctx, JS_GetClassProto( ctx, BindingClassID< SearchParamsBindingData >::class_id ) };
+		JSReturn init { runtime->wrap( JS_DupValue( ctx, args[ 0 ] ) ) };
 
-			if ( JS_IsException( binding.m_value ) ) return JS_EXCEPTION;
+		if ( init.isObject() )
+		{
+			const auto class_id { BindingClassID< SearchParamsBindingData >::class_id.load() };
+			JSReturn binding { runtime->wrap( JS_GetClassProto( ctx, class_id ) ) };
+
+			if ( binding.isException() ) return JS_EXCEPTION;
 
 			const auto* data { bindingInstance< SearchParamsBindingData >( ctx, binding.m_value ) };
 
 			if ( data == nullptr ) return JS_EXCEPTION;
 
-			JSReturn method { ctx, JS_GetProperty( ctx, args[ 0 ], data->iterator ) };
+			JSReturn method { runtime->wrap( JS_GetProperty( ctx, init.m_value, data->iterator ) ) };
 
-			if ( JS_IsException( method.m_value ) ) return JS_EXCEPTION;
+			if ( method.isException() ) return JS_EXCEPTION;
 
-			auto params_e { JS_IsUndefined( method.m_value ) || JS_IsNull( method.m_value ) ?
-			                    readSearchParamsRecord( ctx, args[ 0 ] ) :
-			                    readSearchParamsSequence( ctx, args[ 0 ], method.m_value, data->iterator ) };
+			const bool is_record { method.isUndefined() || method.isNull() };
 
-			if ( !params_e.has_value() ) return JS_EXCEPTION;
+			if ( is_record )
+			{
+				auto params_e { readSearchParamsRecord( init ) };
 
-			instance->list() = std::move( params_e.value() );
+				if ( !params_e.has_value() ) return JS_EXCEPTION;
+
+				instance->list() = std::move( *params_e );
+			}
+			else
+			{
+				if ( !method.isFunction() ) return JS_ThrowTypeError( ctx, "Iterator method must be callable" );
+
+				const JSMethod iterator_method { std::move( init ), std::move( method ) };
+				auto params_e { readSearchParamsSequence( iterator_method, data->iterator ) };
+
+				if ( !params_e.has_value() ) return JS_EXCEPTION;
+
+				instance->list() = std::move( *params_e );
+			}
 		}
 		else
 		{
-			auto text_e { convertFromJS< std::string >( ctx, args[ 0 ] ) };
+			auto text_e { convertFromJS< std::string >( ctx, init.m_value ) };
 
 			if ( !text_e.has_value() ) return JS_EXCEPTION;
 
@@ -361,9 +374,9 @@ JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc
 		}
 	}
 
-	JSReturn prototype { ctx, JS_GetPropertyStr( ctx, new_target, "prototype" ) };
+	JSReturn prototype { runtime->wrap( JS_GetPropertyStr( ctx, new_target, "prototype" ) ) };
 
-	if ( JS_IsException( prototype.m_value ) ) return JS_EXCEPTION;
+	if ( prototype.isException() ) return JS_EXCEPTION;
 
 	std::shared_ptr< URLSearchParams > params { std::move( instance ) };
 
@@ -403,25 +416,31 @@ JSValue SearchParamsMethods::forEach( JSContext* ctx, JSValueConst value, int ar
 
 	if ( params == nullptr ) return JS_EXCEPTION;
 
-	if ( argc < 1 || !JS_IsFunction( ctx, args[ 0 ] ) ) return JS_ThrowTypeError( ctx, "forEach requires a callback" );
+	if ( argc < 1 ) return JS_ThrowTypeError( ctx, "forEach requires a callback" );
 
+	if ( !JS_IsFunction( ctx, args[ 0 ] ) ) return JS_ThrowTypeError( ctx, "forEach requires a callback" );
+
+	const auto runtime { IDHANJSRuntime::fromContext( ctx ) };
 	const JSValueConst receiver { argc > 1 ? args[ 1 ] : JS_UNDEFINED };
+	const JSMethod callback {
+		runtime->wrap( JS_DupValue( ctx, receiver ) ), runtime->wrap( JS_DupValue( ctx, args[ 0 ] ) )
+	};
 
 	for ( std::size_t index {}; index < params->size(); ++index )
 	{
 		const auto pair { params->list()[ index ] };
-		JSReturn name { ctx, JS_NewStringLen( ctx, pair.first.data(), pair.first.size() ) };
+		JSReturn name { runtime->wrap( JS_NewStringLen( ctx, pair.first.data(), pair.first.size() ) ) };
 
-		if ( JS_IsException( name.m_value ) ) return JS_EXCEPTION;
+		if ( name.isException() ) return JS_EXCEPTION;
 
-		JSReturn text { ctx, JS_NewStringLen( ctx, pair.second.data(), pair.second.size() ) };
+		JSReturn text { runtime->wrap( JS_NewStringLen( ctx, pair.second.data(), pair.second.size() ) ) };
 
-		if ( JS_IsException( text.m_value ) ) return JS_EXCEPTION;
+		if ( text.isException() ) return JS_EXCEPTION;
 
 		JSValue arguments[] { text.m_value, name.m_value, value };
-		JSReturn result { ctx, JS_Call( ctx, args[ 0 ], receiver, 3, arguments ) };
+		JSReturn result { callback.call( 3, arguments ) };
 
-		if ( JS_IsException( result.m_value ) ) return JS_EXCEPTION;
+		if ( result.isException() ) return JS_EXCEPTION;
 	}
 
 	return JS_UNDEFINED;
@@ -432,9 +451,9 @@ JSValue createSearchParamsIterator( JSContext* ctx, JSValueConst value, int, JSV
 {
 	if ( bindingInstance< URLSearchParams >( ctx, value ) == nullptr ) return JS_EXCEPTION;
 
+	const auto runtime { IDHANJSRuntime::fromContext( ctx ) };
 	auto iterator { std::make_shared< SearchParamsIterator >() };
-	iterator->runtime = JS_GetRuntime( ctx );
-	iterator->owner = JS_DupValue( ctx, value );
+	iterator->owner = runtime->wrap( JS_DupValue( ctx, value ) );
 	iterator->kind = kind;
 
 	return wrapNativeObject< SearchParamsIterator >( ctx, std::move( iterator ) );
@@ -461,15 +480,16 @@ JSValue SearchParamsIterator::next( JSContext* ctx, JSValueConst value, int, JSV
 
 	if ( iterator == nullptr ) return JS_EXCEPTION;
 
-	auto* params { bindingInstance< URLSearchParams >( ctx, iterator->owner ) };
+	auto* params { bindingInstance< URLSearchParams >( ctx, iterator->owner.m_value ) };
 
 	if ( params == nullptr ) return JS_EXCEPTION;
 
+	const auto runtime { IDHANJSRuntime::fromContext( ctx ) };
 	const bool done { iterator->exhausted || iterator->position >= params->size() };
 	iterator->exhausted = done;
-	JSReturn result { ctx, JS_NewObject( ctx ) };
+	JSReturn result { runtime->wrap( JS_NewObject( ctx ) ) };
 
-	if ( JS_IsException( result.m_value ) ) return JS_EXCEPTION;
+	if ( result.isException() ) return JS_EXCEPTION;
 
 	if ( JS_SetPropertyStr( ctx, result.m_value, "done", JS_NewBool( ctx, done ) ) < 0 ) return JS_EXCEPTION;
 
@@ -481,13 +501,13 @@ JSValue SearchParamsIterator::next( JSContext* ctx, JSValueConst value, int, JSV
 	}
 
 	const auto pair { params->list()[ iterator->position++ ] };
-	JSReturn name { ctx, JS_NewStringLen( ctx, pair.first.data(), pair.first.size() ) };
+	JSReturn name { runtime->wrap( JS_NewStringLen( ctx, pair.first.data(), pair.first.size() ) ) };
 
-	if ( JS_IsException( name.m_value ) ) return JS_EXCEPTION;
+	if ( name.isException() ) return JS_EXCEPTION;
 
-	JSReturn text { ctx, JS_NewStringLen( ctx, pair.second.data(), pair.second.size() ) };
+	JSReturn text { runtime->wrap( JS_NewStringLen( ctx, pair.second.data(), pair.second.size() ) ) };
 
-	if ( JS_IsException( text.m_value ) ) return JS_EXCEPTION;
+	if ( text.isException() ) return JS_EXCEPTION;
 
 	if ( iterator->kind == IteratorKind::Keys )
 	{
@@ -499,9 +519,9 @@ JSValue SearchParamsIterator::next( JSContext* ctx, JSValueConst value, int, JSV
 	}
 	else
 	{
-		JSReturn entry { ctx, JS_NewArray( ctx ) };
+		JSReturn entry { runtime->wrap( JS_NewArray( ctx ) ) };
 
-		if ( JS_IsException( entry.m_value ) ) return JS_EXCEPTION;
+		if ( entry.isException() ) return JS_EXCEPTION;
 
 		if ( JS_SetPropertyUint32( ctx, entry.m_value, 0, name.release() ) < 0 ) return JS_EXCEPTION;
 

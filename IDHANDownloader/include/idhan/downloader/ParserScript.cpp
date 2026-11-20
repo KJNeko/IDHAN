@@ -13,7 +13,8 @@ std::shared_ptr< ParserInstance > CompiledScript::createInstance()
 	return std::shared_ptr< ParserInstance >( new ParserInstance( shared_from_this() ) );
 }
 
-std::shared_ptr< CompiledScript > ParserScript::compileModule( const std::shared_ptr< IDHANJSRuntime >& ctx ) const
+std::shared_ptr< CompiledScript > ParserScript::compileModule( const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx )
+	const
 {
 	auto value { this->eval( ctx, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY ) };
 
@@ -31,11 +32,11 @@ std::shared_ptr< CompiledScript > ParserScript::compileModule( const std::shared
 	return compiled;
 }
 
-JSReturn ParserScript::eval( const std::shared_ptr< IDHANJSRuntime >& ctx, int eval_type ) const
+idhan::js::JSReturn ParserScript::eval( const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx, int eval_type ) const
 {
 	const auto result { JS_Eval( ctx->context(), m_script.c_str(), m_script.size(), m_filename.c_str(), eval_type ) };
 
-	JSReturn ret { ctx, result };
+	idhan::js::JSReturn ret { ctx, result };
 	return ret;
 }
 
@@ -43,7 +44,7 @@ ParserScript::ParserScript( std::string file_name, std::string script ) :
   m_filename( std::move( file_name ) ),
   m_script( std::move( script ) )
 {
-	std::shared_ptr< IDHANJSRuntime > runtime { std::make_shared< IDHANJSRuntime >() };
+	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	m_compiled = this->compileModule( runtime );
 
 	spdlog::info(

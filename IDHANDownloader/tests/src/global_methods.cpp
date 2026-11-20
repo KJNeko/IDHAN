@@ -52,14 +52,14 @@ namespace idhan::downloader::tests
 
 void checkGlobalScript( std::string_view source )
 {
-	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	js::installGlobalMethods< ^^global_functions >( runtime );
-	JSReturn result {
+	idhan::js::JSReturn result {
 		runtime, JS_Eval( runtime->context(), source.data(), source.size(), "<global-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
 		FAIL() << error.toString();
 	}
 }

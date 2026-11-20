@@ -29,7 +29,7 @@ void markBinding( JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark )
 
 	if ( handle == nullptr ) return;
 
-	for ( const JSValue cached : handle->m_cached ) JS_MarkValue( runtime, cached, mark );
+	for ( const auto& cached : handle->m_cached ) JS_MarkValue( runtime, cached.m_value, mark );
 
 	if constexpr ( requires( const T& instance ) { instance.markJSValues( runtime, mark ); } )
 	{
@@ -38,15 +38,9 @@ void markBinding( JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark )
 }
 
 template < typename T >
-void deallocJSObject( JSRuntime* runtime, JSValue value ) noexcept
+void deallocJSObject( JSRuntime*, JSValue value ) noexcept
 {
-	auto* handle { bindingHandle< T >( value ) };
-
-	if ( handle == nullptr ) return;
-
-	for ( JSValue& cached : handle->m_cached ) JS_FreeValueRT( runtime, std::exchange( cached, JS_UNINITIALIZED ) );
-
-	delete handle;
+	delete bindingHandle< T >( value );
 }
 
 template < typename T, std::meta::info constructor, std::size_t ParamIndex = 0, typename... Converted >

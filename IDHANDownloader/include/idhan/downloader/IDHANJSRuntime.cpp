@@ -1,9 +1,68 @@
 #include "IDHANJSRuntime.hpp"
 
+#include <folly/coro/BlockingWait.h>
+#include <spdlog/spdlog.h>
+
 #include <new>
 #include <stdexcept>
+#include <utility>
 
 #include "JSReturn.hpp"
+#include "bindings/promise/PendingPromise.hpp"
+
+namespace idhan::js
+{
+
+static void logJobError( JSContext* context, JSValueConst error )
+{
+	const char* message { JS_ToCString( context, error ) };
+	spdlog::error( "Uncaught exception in a JavaScript job: {}", message ? message : "<unprintable>" );
+	JS_FreeCString( context, message );
+}
+
+folly::coro::Task<> IDHANJSRuntime::runPending( folly::coro::Task<> task )
+{
+	const auto result { co_await folly::coro::co_awaitTry( std::move( task ) ) };
+
+	if ( result.hasException() )
+	{
+		spdlog::error( "Native call failed outside of JS runtime: {}", result.exception().what() );
+	}
+
+	--m_pending_count;
+
+	if ( m_pending_count == 0 ) m_idle.post();
+}
+
+JSReturn IDHANJSRuntime::checkedResult( JSValue value, const char* message )
+{
+	if ( JS_IsException( value ) )
+	{
+		throw std::runtime_error( message );
+	}
+
+	return { shared_from_this(), value };
+}
+
+void IDHANJSRuntime::defineAccessor(
+	const JSReturn& object,
+	const char* name,
+	JSValueConst getter,
+	JSValueConst setter,
+	int accessor_flag )
+{
+	const auto atom { JS_NewAtom( context(), name ) };
+
+	if ( atom == JS_ATOM_NULL ) throw std::runtime_error( "Failed to create JS accessor atom" );
+
+	const int flags {
+		accessor_flag | JS_PROP_HAS_ENUMERABLE | JS_PROP_ENUMERABLE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE
+	};
+	const auto result { JS_DefineProperty( context(), object.m_value, atom, JS_UNDEFINED, getter, setter, flags ) };
+	JS_FreeAtom( context(), atom );
+
+	if ( result <= 0 ) throw std::runtime_error( "Failed to define JS accessor" );
+}
 
 IDHANJSRuntime::IDHANJSRuntime() : m_runtime( JS_NewRuntime() )
 {
@@ -20,17 +79,89 @@ IDHANJSRuntime::IDHANJSRuntime() : m_runtime( JS_NewRuntime() )
 	}
 
 	JS_SetContextOpaque( m_context.get(), this );
+	m_job_error_handler = logJobError;
+}
+
+IDHANJSRuntime::IDHANJSRuntime( JSExecutors executors ) : IDHANJSRuntime()
+{
+	m_executors.emplace( std::move( executors ) );
+}
+
+IDHANJSRuntime::~IDHANJSRuntime()
+{
+	if ( m_pending_started && !m_pending_joined ) folly::coro::blockingWait( m_pending.cancelAndJoinAsync() );
 }
 
 std::shared_ptr< IDHANJSRuntime > IDHANJSRuntime::fromContext( JSContext* context )
 {
-	if ( context == nullptr ) return {};
+	auto* opaque { JS_GetContextOpaque( context ) };
 
-	auto* owner { static_cast< IDHANJSRuntime* >( JS_GetContextOpaque( context ) ) };
+	if ( !opaque ) throw std::runtime_error( "Failed to get context opaque" );
 
-	if ( owner == nullptr ) return {};
+	return static_cast< IDHANJSRuntime* >( opaque )->shared_from_this();
+}
 
-	return owner->weak_from_this().lock();
+bool IDHANJSRuntime::isAsync() const noexcept
+{
+	return m_executors.has_value();
+}
+
+const JSExecutors& IDHANJSRuntime::executors() const
+{
+	if ( !m_executors.has_value() ) throw std::logic_error( "This JS runtime was created without executors" );
+
+	return m_executors.value();
+}
+
+void IDHANJSRuntime::enter() const noexcept
+{
+	JS_UpdateStackTop( m_runtime.get() );
+}
+
+void IDHANJSRuntime::schedule( folly::coro::Task<> task )
+{
+	if ( m_pending_joined ) throw std::logic_error( "This JS runtime has shut down" );
+
+	auto pending { folly::coro::co_withExecutor( executors().js, runPending( std::move( task ) ) ) };
+
+	++m_pending_count;
+	m_pending_started = true;
+	m_pending.add( std::move( pending ) );
+}
+
+void IDHANJSRuntime::drainJobs()
+{
+	while ( JS_IsJobPending( m_runtime.get() ) )
+	{
+		JSContext* job_context { nullptr };
+
+		if ( JS_ExecutePendingJob( m_runtime.get(), &job_context ) >= 0 ) continue;
+
+		const JSReturn error { job_context, JS_GetException( job_context ) };
+		m_job_error_handler( job_context, error.m_value );
+	}
+}
+
+void IDHANJSRuntime::setJobErrorHandler( JSJobErrorHandler handler )
+{
+	m_job_error_handler = handler ? std::move( handler ) : JSJobErrorHandler { logJobError };
+}
+
+folly::coro::Task<> IDHANJSRuntime::waitIdle()
+{
+	while ( m_pending_count > 0 )
+	{
+		m_idle.reset();
+		co_await m_idle;
+	}
+}
+
+folly::coro::Task<> IDHANJSRuntime::shutdown()
+{
+	if ( m_pending_joined ) co_return;
+
+	m_pending_joined = true;
+	co_await m_pending.cancelAndJoinAsync();
 }
 
 JSContext* IDHANJSRuntime::context() const noexcept
@@ -41,16 +172,6 @@ JSContext* IDHANJSRuntime::context() const noexcept
 JSRuntime* IDHANJSRuntime::runtime() const noexcept
 {
 	return m_runtime.get();
-}
-
-JSReturn IDHANJSRuntime::checkedResult( JSValue value, const char* message )
-{
-	if ( JS_IsException( value ) )
-	{
-		throw std::runtime_error( message );
-	}
-
-	return { shared_from_this(), value };
 }
 
 JSReturn IDHANJSRuntime::newObject()
@@ -73,6 +194,11 @@ JSReturn IDHANJSRuntime::newObjectProtoClass( JSValueConst prototype, JSClassID 
 {
 	return checkedResult(
 		JS_NewObjectProtoClass( context(), prototype, class_id ), "Failed to create JS class object" );
+}
+
+JSReturn IDHANJSRuntime::createUndefined() const
+{
+	return { context(), JS_UNDEFINED };
 }
 
 void IDHANJSRuntime::setOpaque( const JSReturn& object, void* opaque ) const
@@ -142,26 +268,6 @@ void IDHANJSRuntime::defineTag( const JSReturn& object, JSAtom tag_atom, const c
 	defineProperty( object, tag_atom, text, JS_PROP_CONFIGURABLE );
 }
 
-void IDHANJSRuntime::defineAccessor(
-	const JSReturn& object,
-	const char* name,
-	JSValueConst getter,
-	JSValueConst setter,
-	int accessor_flag )
-{
-	const auto atom { JS_NewAtom( context(), name ) };
-
-	if ( atom == JS_ATOM_NULL ) throw std::runtime_error( "Failed to create JS accessor atom" );
-
-	const int flags {
-		accessor_flag | JS_PROP_HAS_ENUMERABLE | JS_PROP_ENUMERABLE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE
-	};
-	const auto result { JS_DefineProperty( context(), object.m_value, atom, JS_UNDEFINED, getter, setter, flags ) };
-	JS_FreeAtom( context(), atom );
-
-	if ( result <= 0 ) throw std::runtime_error( "Failed to define JS accessor" );
-}
-
 void IDHANJSRuntime::defineGetter( const JSReturn& object, const char* name, const JSReturn& getter )
 {
 	defineAccessor( object, name, getter.m_value, JS_UNDEFINED, JS_PROP_HAS_GET );
@@ -181,6 +287,63 @@ JSReturn IDHANJSRuntime::call(
 	return checkedResult(
 		JS_Call( context(), function.m_value, receiver.m_value, argument_count, arguments ),
 		"Failed to call JS function" );
+}
+
+std::tuple< JSReturn, PendingPromise > IDHANJSRuntime::createPromise()
+{
+	// func 0 is resolve, func 1 is reject
+	JSValue funcs[ 2 ];
+	JSReturn promise { shared_from_this(), JS_NewPromiseCapability( context(), funcs ) };
+
+	PendingPromise pending_promise { wrap( funcs[ 0 ] ), wrap( funcs[ 1 ] ) };
+
+	return std::make_tuple( std::move( promise ), std::move( pending_promise ) );
+}
+
+JSReturn IDHANJSRuntime::propogateException()
+{
+	return wrap( JS_EXCEPTION );
+}
+
+JSReturn IDHANJSRuntime::wrap( JSValue js_value )
+{
+	return JSReturn { shared_from_this(), js_value };
+}
+
+JSReturn IDHANJSRuntime::createTypeError( const std::string_view str )
+{
+	return wrap( JS_ThrowTypeError( context(), str.data() ) );
+}
+
+JSReturn IDHANJSRuntime::getException()
+{
+	return wrap( JS_GetException( context() ) );
+}
+
+JSReturn IDHANJSRuntime::throwException( JSReturn value )
+{
+	return wrap( JS_Throw( context(), value.release() ) );
+}
+
+JSReturn IDHANJSRuntime::throwNativeException( const std::exception_ptr& exception )
+{
+	try
+	{
+		std::rethrow_exception( exception );
+	}
+	catch ( std::exception& e )
+	{
+		return throwInternalException( e.what() );
+	}
+	catch ( ... )
+	{
+		return throwInternalException( "Unknown Exception" );
+	}
+}
+
+JSReturn IDHANJSRuntime::throwInternalException( const char* what )
+{
+	return wrap( JS_ThrowInternalError( context(), what ) );
 }
 
 JSReturn IDHANJSRuntime::createIteratorPrototype( JSAtom iterator_atom )
@@ -243,3 +406,5 @@ void IDHANJSRuntime::setConstructor( const JSReturn& constructor, const JSReturn
 		throw std::runtime_error( "Failed to link JS constructor and prototype" );
 	}
 }
+
+} // namespace idhan::js

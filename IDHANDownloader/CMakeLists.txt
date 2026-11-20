@@ -16,6 +16,7 @@ target_link_libraries(
 		IDHANDownloader
 		PUBLIC IDHANQuickJS ada::ada Jsoncpp_lib simdjson::simdjson Folly::folly_executors_cpu_thread_pool_executor
 		Folly::folly_io_async_async_base Folly::folly_coro_task Folly::folly_coro_baton Folly::folly_coro_async_scope Folly::folly_coro_mutex
+		Folly::folly_coro_blocking_wait Folly::folly_executors_sequenced_executor
 		PRIVATE IDHAN lexbor_static spdlog::spdlog CURL::libcurl OpenSSL::Crypto)
 target_include_directories(IDHANDownloader SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/dependencies/ada/include)
 
@@ -26,7 +27,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ParserAssets.cmake)
 
 if (BUILD_IDHAN_QUICKJS_TESTER)
 	AddFGLExecutable(IDHANQuickJSTester ${CMAKE_CURRENT_SOURCE_DIR}/quickjs-tester)
-	target_link_libraries(IDHANQuickJSTester PRIVATE IDHANDownloader)
+	target_link_libraries(IDHANQuickJSTester PRIVATE IDHANDownloader Folly::folly_executors_serial_executor Folly::folly_coro_sleep spdlog::spdlog)
 	add_custom_target(IDHANQuickJSTesterAssets
 			COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:IDHANQuickJSTester>"
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different

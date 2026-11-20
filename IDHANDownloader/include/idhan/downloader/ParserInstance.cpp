@@ -7,6 +7,9 @@
 
 #include "bindings/installBindings.hpp"
 
+namespace idhan::js
+{
+
 std::string JSModule::errorMessage( const char* operation, const JSReturn& exception ) const
 {
 	std::string message { std::string( operation ) + " [" + m_filename + "]: " };
@@ -43,23 +46,25 @@ std::string JSModule::errorMessage( const char* operation, const JSReturn& excep
 void JSModule::resolveImports() const
 {
 	spdlog::trace( "Resolving imports for {}", m_filename );
-	if ( JS_ResolveModule( m_module.m_ctx->context(), m_module.m_value ) < 0 )
+	if ( JS_ResolveModule( m_module.runtime()->context(), m_module.m_value ) < 0 )
 	{
 		throw std::runtime_error( errorMessage(
-			"Failed to resolve module", JSReturn { m_module.m_ctx, JS_GetException( m_module.m_ctx->context() ) } ) );
+			"Failed to resolve module",
+			JSReturn { m_module.m_ctx, JS_GetException( m_module.runtime()->context() ) } ) );
 	}
 }
 
 void JSModule::evaluate() const
 {
 	spdlog::trace( "Evaluating module {}", m_filename );
-	auto* ctx { m_module.m_ctx->context() };
+	auto* ctx { m_module.runtime()->context() };
 	JSReturn evaluation { m_module.m_ctx, JS_EvalFunction( ctx, JS_DupValue( ctx, m_module.m_value ) ) };
 
 	if ( evaluation.isException() )
 	{
 		throw std::runtime_error( errorMessage(
-			"Failed to evaluate module", JSReturn { m_module.m_ctx, JS_GetException( m_module.m_ctx->context() ) } ) );
+			"Failed to evaluate module",
+			JSReturn { m_module.m_ctx, JS_GetException( m_module.runtime()->context() ) } ) );
 	}
 
 	const auto state { JS_PromiseState( ctx, evaluation.m_value ) };
@@ -79,7 +84,7 @@ void JSModule::evaluate() const
 void JSModule::loadNamespace()
 {
 	spdlog::trace( "Loading module namespace for {}", m_filename );
-	auto* ctx { m_module.m_ctx->context() };
+	auto* ctx { m_module.runtime()->context() };
 	auto* definition { static_cast< JSModuleDef* >( JS_VALUE_GET_PTR( m_module.m_value ) ) };
 	m_namespace = JSReturn { m_module.m_ctx, JS_GetModuleNamespace( ctx, definition ) };
 
@@ -87,7 +92,7 @@ void JSModule::loadNamespace()
 	{
 		throw std::runtime_error( errorMessage(
 			"Failed to get module namespace",
-			JSReturn { m_module.m_ctx, JS_GetException( m_module.m_ctx->context() ) } ) );
+			JSReturn { m_module.m_ctx, JS_GetException( m_module.runtime()->context() ) } ) );
 	}
 }
 
@@ -125,25 +130,28 @@ JSReturn JSModule::getExport( const char* name ) const
 
 JSReturn JSModule::findExport( const char* name ) const
 {
-	JSReturn value { m_module.m_ctx, JS_GetPropertyStr( m_module.m_ctx->context(), m_namespace.m_value, name ) };
+	JSReturn value { m_module.m_ctx, JS_GetPropertyStr( m_module.runtime()->context(), m_namespace.m_value, name ) };
 
 	if ( value.isException() )
 	{
 		throw std::runtime_error( errorMessage(
 			"Failed to read module export",
-			JSReturn { m_module.m_ctx, JS_GetException( m_module.m_ctx->context() ) } ) );
+			JSReturn { m_module.m_ctx, JS_GetException( m_module.runtime()->context() ) } ) );
 	}
 
 	return value;
 }
 
-JSReturn ParserInstance::loadBytecode() const
+} // namespace idhan::js
+
+idhan::js::JSReturn ParserInstance::loadBytecode() const
 {
 	spdlog::trace( "Loading parser bytecode for {}", m_script->filename() );
 	const auto bytecode { m_script->bytecode() };
 
-	JSReturn ret { m_runtime,
-	               JS_ReadObject( m_runtime->context(), bytecode.data(), bytecode.size(), JS_READ_OBJ_BYTECODE ) };
+	idhan::js::JSReturn ret {
+		m_runtime, JS_ReadObject( m_runtime->context(), bytecode.data(), bytecode.size(), JS_READ_OBJ_BYTECODE )
+	};
 
 	if ( ret.isException() )
 	{
@@ -155,7 +163,7 @@ JSReturn ParserInstance::loadBytecode() const
 
 ParserInstance::ParserInstance( const std::shared_ptr< CompiledScript >& script ) :
   m_script( script ),
-  m_runtime( idhan::js::installBindings( std::make_shared< IDHANJSRuntime >() ) ),
+  m_runtime( idhan::js::installBindings( std::make_shared< idhan::js::IDHANJSRuntime >() ) ),
   m_module( loadBytecode(), m_script->filename() )
 {}
 
@@ -180,7 +188,7 @@ ParserManifest ParserInstance::manifest()
 		throw std::runtime_error( "Parser manifest must be an object" );
 	}
 
-	JSReturn json { metadata.stringifyJson() };
+	idhan::js::JSReturn json { metadata.stringifyJson() };
 
 	if ( json.isException() || !json.isString() )
 	{

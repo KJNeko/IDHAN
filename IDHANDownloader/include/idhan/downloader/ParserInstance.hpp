@@ -7,6 +7,9 @@
 #include "ParserScript.hpp"
 #include "manifest/ParserManifest.hpp"
 
+namespace idhan::js
+{
+
 class JSModule
 {
 	JSReturn m_module;
@@ -27,13 +30,15 @@ class JSModule
 	[[nodiscard]] JSReturn findExport( const char* name ) const;
 };
 
+} // namespace idhan::js
+
 class ParserInstance
 {
 	std::shared_ptr< CompiledScript > m_script {};
-	std::shared_ptr< IDHANJSRuntime > m_runtime;
-	JSModule m_module;
+	std::shared_ptr< idhan::js::IDHANJSRuntime > m_runtime;
+	idhan::js::JSModule m_module;
 
-	[[nodiscard]] JSReturn loadBytecode() const;
+	[[nodiscard]] idhan::js::JSReturn loadBytecode() const;
 
 	explicit ParserInstance( const std::shared_ptr< CompiledScript >& script );
 

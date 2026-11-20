@@ -26,7 +26,7 @@ TEST_P( DownloaderURLFeatures, ImplementsStandardBehavior )
 	const auto& test { GetParam() };
 	SCOPED_TRACE( test.script );
 
-	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	idhan::js::installBindings( runtime );
 
 	std::string script { R"JS(
@@ -54,13 +54,13 @@ TEST_P( DownloaderURLFeatures, ImplementsStandardBehavior )
     )JS" };
 	script += test.script;
 
-	JSReturn result {
+	idhan::js::JSReturn result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-feature-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
 		FAIL() << error.toString();
 	}
 }
@@ -579,7 +579,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST( DownloaderURLBindings, CollectsURLSearchParamsAndIteratorCycles )
 {
-	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	idhan::js::installBindings( runtime );
 	constexpr std::string_view script { R"JS(
         (() => {
@@ -595,7 +595,7 @@ TEST( DownloaderURLBindings, CollectsURLSearchParamsAndIteratorCycles )
 
 	// Warm any lazy intrinsic allocations before comparing the live object counts.
 	{
-		JSReturn result {
+		idhan::js::JSReturn result {
 			runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};
 		ASSERT_FALSE( result.isException() );
@@ -606,7 +606,7 @@ TEST( DownloaderURLBindings, CollectsURLSearchParamsAndIteratorCycles )
 	JS_ComputeMemoryUsage( runtime->runtime(), &before );
 
 	{
-		JSReturn result {
+		idhan::js::JSReturn result {
 			runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<url-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};
 		ASSERT_FALSE( result.isException() );

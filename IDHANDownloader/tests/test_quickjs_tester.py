@@ -2,9 +2,17 @@
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
+
+# The spdlog prefix on each console line, e.g. "[2026-11-18 14:03:27.512] [info] [thread 12345] ".
+LOG_PREFIX = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] \[\w+\] \[thread \d+\] ", re.MULTILINE)
+
+
+def console_text(output):
+    return LOG_PREFIX.sub("", output)
 
 
 class QuickJSTesterTests(unittest.TestCase):
@@ -30,7 +38,7 @@ class QuickJSTesterTests(unittest.TestCase):
                         params.getAll("a").join(","), scriptArgs[1]);
         ''', "hello", "two words")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "hello quickjs one,two two words\n")
+        self.assertEqual(console_text(result.stdout), "hello quickjs one,two two words\n")
 
     def test_console_streams_and_string_conversion(self):
         result = self.run_script('''
@@ -40,8 +48,8 @@ class QuickJSTesterTests(unittest.TestCase):
             print("a\\u0000b");
         ''')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "hello 42 null undefined object\ninfo\ndebug\na\0b\n")
-        self.assertEqual(result.stderr, "warn\nerror\n")
+        self.assertEqual(console_text(result.stdout), "hello 42 null undefined object\ninfo\ndebug\na\0b\n")
+        self.assertEqual(console_text(result.stderr), "warn\nerror\n")
 
     def test_promise_jobs_drain_and_late_handler_is_accepted(self):
         result = self.run_script('''
@@ -50,7 +58,7 @@ class QuickJSTesterTests(unittest.TestCase):
             Promise.resolve().then(() => Promise.resolve().then(() => print("done")));
         ''')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "caught\ndone\n")
+        self.assertEqual(console_text(result.stdout), "caught\ndone\n")
 
     def test_module_top_level_await(self):
         for options in ({"module": True}, {"suffix": ".mjs"}):
@@ -60,7 +68,7 @@ class QuickJSTesterTests(unittest.TestCase):
                     print(feature);
                 ''', **options)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "ready\n")
+                self.assertEqual(console_text(result.stdout), "ready\n")
 
     def test_unfinished_module_fails(self):
         result = self.run_script("await new Promise(() => {});", module=True)

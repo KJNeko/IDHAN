@@ -1,28 +1,8 @@
-console.log('TEST!');
+// IDHANQuickJSTester --runs 5 test.js
+export default async function run(index) {
+    console.log(`run ${index}: started`);
 
+    const seconds = await sleepRandom();
 
-const url = new URL("https://example.com");
-url.searchParams = new URLSearchParams();
-
-const response = await fetch("https://example.com");
-
-if (!response.ok) {
-    throw new Error('Fuck');
+    console.log(`run ${index}: resumed after ${seconds}s`);
 }
-
-const html = await response.text();
-
-console.log(html);
-
-
-
-
-
-
-
-
-
-
-
-
-

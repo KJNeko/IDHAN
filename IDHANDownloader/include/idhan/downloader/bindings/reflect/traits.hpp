@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include <folly/coro/Task.h>
+
 #include "GetSet.hpp"
 #include "Method.hpp"
 #include "RawMethod.hpp"
@@ -55,6 +57,21 @@ consteval bool isBindingClass( const std::meta::info type )
 	for ( const auto member : getPublicMembers( clean ) )
 	{
 		if ( hasBindingAnnotation( member ) ) return true;
+	}
+
+	return false;
+}
+
+consteval bool isCoroutineType( const std::meta::info type )
+{
+	return isSpecializationOf( type, ^^folly::coro::Task );
+}
+
+consteval bool hasReferenceParameter( const std::meta::info function )
+{
+	for ( const auto parameter : std::meta::parameters_of( function ) )
+	{
+		if ( std::meta::is_reference_type( std::meta::type_of( parameter ) ) ) return true;
 	}
 
 	return false;

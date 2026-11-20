@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "BindingClassID.hpp"
+#include "idhan/downloader/JSReturn.hpp"
 #include "quickjs.h"
 #include "traits.hpp"
 
@@ -14,17 +15,14 @@ namespace idhan::js
 {
 
 //! Opaque payload of every bound JS object. The wrapper shares ownership of the native instance and owns
-//! one counted reference per cached object member, released by the wrapper's finalizer.
+//! one reference per cached object member, released when the wrapper is finalized.
 template < typename T >
 struct BindingHandle
 {
 	std::shared_ptr< T > m_instance;
-	std::array< JSValue, cachedMembers( ^^T ).size() > m_cached;
+	std::array< JSReturn, cachedMembers( ^^T ).size() > m_cached {};
 
-	explicit BindingHandle( std::shared_ptr< T > instance ) : m_instance( std::move( instance ) )
-	{
-		m_cached.fill( JS_UNINITIALIZED );
-	}
+	explicit BindingHandle( std::shared_ptr< T > instance ) : m_instance( std::move( instance ) ) {}
 };
 
 template < typename T >
@@ -99,11 +97,9 @@ JSValue wrapNativeObject( JSContext* ctx, std::shared_ptr< T > instance )
 		return JS_ThrowInternalError( ctx, "%s is not installed in this runtime", bindingClassName< T >() );
 	}
 
-	JSValue prototype { JS_GetClassProto( ctx, BindingClassID< T >::class_id.load() ) };
-	JSValue object { wrapNativeObject< T >( ctx, std::move( instance ), prototype ) };
-	JS_FreeValue( ctx, prototype );
+	const JSReturn prototype { ctx, JS_GetClassProto( ctx, BindingClassID< T >::class_id.load() ) };
 
-	return object;
+	return wrapNativeObject< T >( ctx, std::move( instance ), prototype.m_value );
 }
 
 } // namespace idhan::js

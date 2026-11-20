@@ -1,4 +1,6 @@
 #pragma once
+#include <folly/coro/Task.h>
+
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +15,8 @@
 
 #include "convertFromJS.hpp"
 #include "fgl/defines.hpp"
+#include "idhan/downloader/JSReturn.hpp"
+#include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/bindings/reflect/traits.hpp"
 #include "quickjs.h"
@@ -26,9 +30,9 @@ JSValue convertFromNative( JSContext* ctx, T&& value );
 template < typename T >
 JSValue convertArrayFromNative( JSContext* ctx, T&& values )
 {
-	JSValue array { JS_NewArray( ctx ) };
+	JSReturn array { ctx, JS_NewArray( ctx ) };
 
-	if ( JS_IsException( array ) ) return array;
+	if ( array.isException() ) return array.release();
 
 	std::uint32_t index {};
 
@@ -36,20 +40,12 @@ JSValue convertArrayFromNative( JSContext* ctx, T&& values )
 	{
 		JSValue converted { convertFromNative( ctx, std::forward_like< T >( element ) ) };
 
-		if ( JS_IsException( converted ) )
-		{
-			JS_FreeValue( ctx, array );
-			return converted;
-		}
+		if ( JS_IsException( converted ) ) return converted;
 
-		if ( JS_SetPropertyUint32( ctx, array, index++, converted ) < 0 )
-		{
-			JS_FreeValue( ctx, array );
-			return JS_EXCEPTION;
-		}
+		if ( JS_SetPropertyUint32( ctx, array.m_value, index++, converted ) < 0 ) return JS_EXCEPTION;
 	}
 
-	return array;
+	return array.release();
 }
 
 //! Dispatches on the cleaned type, so lvalues, rvalues and const values share one conversion.
@@ -76,6 +72,10 @@ JSValue convertFromNative( JSContext* ctx, T&& value )
 	else if constexpr ( isSpecializationOf( ^^CleanT, ^^std::vector ) )
 	{
 		return convertArrayFromNative( ctx, std::forward< T >( value ) );
+	}
+	else if constexpr ( isCoroutineType( ^^CleanT ) )
+	{
+		return startPromise( ctx, std::forward< T >( value ), {} );
 	}
 	else if constexpr ( std::same_as< CleanT, bool > )
 	{

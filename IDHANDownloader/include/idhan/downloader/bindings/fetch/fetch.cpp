@@ -32,7 +32,7 @@ struct Response
 void installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
 {
 	installGlobalMethods< ^^::idhan::js::fetch >( ctx );
-	installClassBindings< Response >( ctx );
+	// TODO: install Response once ResponseBody is defined and its constructor is no longer reflected.
 }
 
 } // namespace idhan::js::fetch

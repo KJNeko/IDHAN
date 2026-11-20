@@ -50,16 +50,16 @@ namespace idhan::downloader::tests
 
 void checkBindingScript( std::string_view script )
 {
-	auto runtime = std::make_shared< IDHANJSRuntime >();
+	auto runtime = std::make_shared< idhan::js::IDHANJSRuntime >();
 	idhan::js::installBindings( runtime );
 
-	JSReturn result {
+	idhan::js::JSReturn result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<binding-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
 
 		FAIL() << error.toString();
 	}
@@ -228,9 +228,9 @@ TEST( DownloaderBindings, SearchParamsReflectedIteratorSetup )
     )JS" );
 }
 
-std::shared_ptr< IDHANJSRuntime > createObjectRuntime()
+std::shared_ptr< idhan::js::IDHANJSRuntime > createObjectRuntime()
 {
-	auto runtime { std::make_shared< IDHANJSRuntime >() };
+	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	js::installClassBindings< objects::BindingChild >( runtime );
 	js::installClassBindings< objects::BindingParent >( runtime );
 	js::installClassBindings< objects::BindingHiddenOwner >( runtime );
@@ -242,13 +242,13 @@ void checkObjectScript( std::string_view script )
 {
 	auto runtime { createObjectRuntime() };
 
-	JSReturn result {
+	idhan::js::JSReturn result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<object-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
 	{
-		JSReturn error { runtime, JS_GetException( runtime->context() ) };
+		idhan::js::JSReturn error { runtime, JS_GetException( runtime->context() ) };
 
 		FAIL() << error.toString();
 	}
@@ -395,7 +395,7 @@ TEST( DownloaderBindings, CollectsObjectMemberCycles )
 
 	// Warm any lazy intrinsic allocations before comparing the live object counts.
 	{
-		JSReturn result {
+		idhan::js::JSReturn result {
 			runtime,
 			JS_Eval( runtime->context(), script.data(), script.size(), "<object-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};
@@ -407,7 +407,7 @@ TEST( DownloaderBindings, CollectsObjectMemberCycles )
 	JS_ComputeMemoryUsage( runtime->runtime(), &before );
 
 	{
-		JSReturn result {
+		idhan::js::JSReturn result {
 			runtime,
 			JS_Eval( runtime->context(), script.data(), script.size(), "<object-gc-test>", JS_EVAL_TYPE_GLOBAL )
 		};

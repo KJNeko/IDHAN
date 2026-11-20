@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <meta>
 #include <type_traits>
 #include <utility>
@@ -33,7 +34,7 @@ auto callNative( T* instance, Arguments&&... arguments )
 template < typename T, std::meta::info member, std::size_t ParamIndex = 0, typename... Converted >
 JSValue invokeMethodConverted(
 	JSContext* ctx,
-	T* instance,
+	const std::shared_ptr< T >& instance,
 	int argument_count,
 	JSValueConst* arguments,
 	Converted&&... converted )
@@ -50,12 +51,22 @@ JSValue invokeMethodConverted(
 	{
 		if constexpr ( return_type == ^^void )
 		{
-			callNative< member >( instance, std::forward< Converted >( converted )... );
+			callNative< member >( instance.get(), std::forward< Converted >( converted )... );
 			return JS_UNDEFINED;
+		}
+		else if constexpr ( isCoroutineType( return_type ) )
+		{
+			static_assert(
+				!hasReferenceParameter( member ),
+				"Bound coroutines must take parameters by value; references would dangle once the call returns" );
+
+			auto ret { callNative< member >( instance.get(), std::forward< Converted >( converted )... ) };
+
+			return startPromise( ctx, std::move( ret ), std::shared_ptr< const void > { instance } );
 		}
 		else
 		{
-			auto ret { callNative< member >( instance, std::forward< Converted >( converted )... ) };
+			auto ret { callNative< member >( instance.get(), std::forward< Converted >( converted )... ) };
 
 			return convertFromNative( ctx, std::move( ret ) );
 		}
@@ -85,16 +96,18 @@ JSValue invokeMethodConverted(
 template < typename T, std::meta::info member >
 JSValue invokeMethodUnchecked( JSContext* ctx, JSValueConst this_value, int argument_count, JSValueConst* arguments )
 {
-	T* instance { nullptr };
-
 	if constexpr ( std::meta::is_class_member( member ) && !std::meta::is_static_member( member ) )
 	{
-		instance = bindingInstance< T >( ctx, this_value );
+		auto* handle { bindingHandle< T >( ctx, this_value ) };
 
-		if ( instance == nullptr ) return JS_EXCEPTION;
+		if ( handle == nullptr ) return JS_EXCEPTION;
+
+		return invokeMethodConverted< T, member >( ctx, handle->m_instance, argument_count, arguments );
 	}
-
-	return invokeMethodConverted< T, member >( ctx, instance, argument_count, arguments );
+	else
+	{
+		return invokeMethodConverted< T, member >( ctx, std::shared_ptr< T > {}, argument_count, arguments );
+	}
 }
 
 template < typename T, std::meta::info member >
@@ -120,27 +133,27 @@ JSValue getCachedMember( JSContext* ctx, BindingHandle< T >& handle )
 	static_assert( index < cachedMembers( ^^T ).size(), "Member is not a cached object member" );
 	using Object = typename std::remove_cvref_t< typename[:std::meta::type_of( member ):] >::element_type;
 
-	JSValue& cached { handle.m_cached[ index ] };
+	JSReturn& cached { handle.m_cached[ index ] };
 	const auto& native { handle.m_instance.get()->[:member:] };
 
 	if ( !native )
 	{
-		JS_FreeValue( ctx, std::exchange( cached, JS_UNINITIALIZED ) );
+		cached = JSReturn {};
 		return JS_NULL;
 	}
 
-	const auto* cached_handle { bindingHandle< Object >( cached ) };
+	const auto* cached_handle { bindingHandle< Object >( cached.m_value ) };
 	const bool is_current { cached_handle != nullptr && cached_handle->m_instance == native };
 
-	if ( is_current ) return JS_DupValue( ctx, cached );
+	if ( is_current ) return cached.dupValue();
 
-	JSValue object { wrapNativeObject< Object >( ctx, native ) };
+	JSReturn object { ctx, wrapNativeObject< Object >( ctx, native ) };
 
-	if ( JS_IsException( object ) ) return object;
+	if ( object.isException() ) return object.release();
 
-	JS_FreeValue( ctx, std::exchange( cached, object ) );
+	cached = std::move( object );
 
-	return JS_DupValue( ctx, object );
+	return cached.dupValue();
 }
 
 template < typename T, std::meta::info member >
@@ -156,8 +169,7 @@ JSValue setCachedMember( JSContext* ctx, BindingHandle< T >& handle, JSValueCons
 
 	handle.m_instance.get()->[:member:] = std::move( native_e.value() );
 
-	const JSValue replacement { JS_IsNull( value ) ? JS_UNINITIALIZED : JS_DupValue( ctx, value ) };
-	JS_FreeValue( ctx, std::exchange( handle.m_cached[ index ], replacement ) );
+	handle.m_cached[ index ] = JS_IsNull( value ) ? JSReturn {} : JSReturn { ctx, JS_DupValue( ctx, value ) };
 
 	return JS_UNDEFINED;
 }

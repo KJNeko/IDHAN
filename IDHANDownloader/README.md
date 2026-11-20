@@ -23,14 +23,25 @@ Promise.resolve().then(() => print("Promise jobs run too"));
 
 Trailing arguments are available in `scriptArgs` (excluding the script filename).
 `print()` and `console.log/info/debug()` write to stdout; `console.warn/error()`
-write to stderr. Values use JavaScript string conversion.
+write to stderr. Values use JavaScript string conversion. Each line goes through
+spdlog with a timestamp, level and thread prefix, and is flushed immediately.
 
 Files run as global scripts unless `--module` is supplied or their name ends in
 `.mjs`. Modules support exports and top-level `await` on promises resolved by
-the QuickJS job queue. The runner drains that queue before exiting and reports
-exceptions, unhandled promise rejections, and unfinished module initialization
-with a nonzero exit status. It provides no module loader, timers, network APIs,
-or QuickJS `std`/`os` modules.
+the QuickJS job queue. The runner waits until every pending native call has
+settled and reports exceptions, unhandled promise rejections, and unfinished
+module initialization with a nonzero exit status. It provides no module loader,
+network APIs, or QuickJS `std`/`os` modules.
+
+`--runs <count>` evaluates the file as a module and then calls its default
+export `count` times, passing the run index, before waiting for all of them.
+The runner also installs `sleepRandom()`, a native coroutine that sleeps for
+0 to 10 seconds and resolves with the number of seconds slept, so concurrent
+runs can be observed resuming in completion order:
+
+```sh
+build/debug/bin/IDHANQuickJSTester --runs 5 quickjs-tester/test.js
+```
 
 ## Reflected global methods
 
@@ -58,7 +69,13 @@ void install( const std::shared_ptr< IDHANJSRuntime >& runtime )
 JavaScript can then call `greet("world")`. Only annotated functions declared
 directly in that namespace are exposed. Conversion, required argument counts,
 trailing optional arguments, and exception handling use the same dispatcher as
-reflected class methods. Task-to-promise conversion is not implemented yet.
+reflected class methods.
+
+Functions and methods may return `idhan::runtime::Task<T>`. The call returns a
+promise immediately; the task runs on the runtime's work executor and the
+promise settles on its js executor, so the runtime must be created with
+`JSExecutors`. Coroutine bindings must take their parameters by value, and a
+method's receiver stays alive until its promise settles.
 
 The same header provides `installClassBindings<T>(runtime)` to register a native
 class, install its annotated members on its prototype or constructor, and expose

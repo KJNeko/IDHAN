@@ -1,17 +1,21 @@
 #include "JSReturn.hpp"
 
+#include <spdlog/spdlog.h>
+
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 #include "IDHANJSRuntime.hpp"
 
+namespace idhan::js
+{
 class JSStringBuffer
 {
 	JSContext* m_context;
 	const char* m_buffer;
 
-  public:
+public:
 
 	JSStringBuffer( JSContext* context, const char* buffer ) : m_context { context }, m_buffer { buffer } {}
 
@@ -26,29 +30,16 @@ class JSStringBuffer
 	[[nodiscard]] const char* get() const { return m_buffer; }
 };
 
-JSReturn::JSReturn( std::shared_ptr< IDHANJSRuntime > ctx ) : m_ctx( std::move( ctx ) )
+JSReturn::JSReturn( const std::weak_ptr< IDHANJSRuntime >& ctx ) : m_ctx( ctx )
 {}
 
-JSReturn::JSReturn( std::shared_ptr< IDHANJSRuntime > ctx, const JSValue value ) :
-  m_ctx( std::move( ctx ) ),
-  m_value( value )
+JSReturn::JSReturn( const std::weak_ptr< IDHANJSRuntime >& ctx, const JSValue value ) : m_ctx( ctx ), m_value( value )
 {}
 
-JSReturn::JSReturn( JSContext* context, const JSValue value ) : m_ctx( IDHANJSRuntime::fromContext( context ) )
-{
-	if ( !m_ctx )
-	{
-		if ( context != nullptr ) JS_FreeValue( context, value );
+JSReturn::JSReturn( JSReturn&& other ) noexcept : m_ctx( std::move( other.m_ctx ) ), m_value( other.release() )
+{}
 
-		throw std::invalid_argument( "JSReturn requires a context owned by a shared IDHANJSRuntime" );
-	}
-
-	m_value = value;
-}
-
-JSReturn::JSReturn( JSReturn&& other ) noexcept :
-  m_ctx( std::move( other.m_ctx ) ),
-  m_value( std::exchange( other.m_value, JS_UNDEFINED ) )
+JSReturn::JSReturn( JSContext* ctx, JSValue value ) : m_ctx( IDHANJSRuntime::fromContext( ctx ) ), m_value( value )
 {}
 
 JSReturn& JSReturn::operator=( JSReturn&& other ) noexcept
@@ -58,14 +49,16 @@ JSReturn& JSReturn::operator=( JSReturn&& other ) noexcept
 		return *this;
 	}
 
-	if ( !JS_IsUndefined( m_value ) )
-	{
-		JS_FreeValue( m_ctx->context(), m_value );
-	}
+	freeValue();
 
 	m_ctx = std::move( other.m_ctx );
-	m_value = std::exchange( other.m_value, JS_UNDEFINED );
+	m_value = other.release();
 	return *this;
+}
+
+bool JSReturn::isBool() const
+{
+	return JS_IsBool( m_value );
 }
 
 bool JSReturn::isException() const
@@ -95,12 +88,7 @@ bool JSReturn::isString() const
 
 bool JSReturn::isArray() const
 {
-	if ( !m_ctx )
-	{
-		throw std::runtime_error( "Array check requires a JavaScript context" );
-	}
-
-	const auto result { JS_IsArray( m_ctx->context(), m_value ) };
+	const auto result { JS_IsArray( runtime()->context(), m_value ) };
 	if ( result < 0 )
 	{
 		throw std::runtime_error( "Failed to check JavaScript array" );
@@ -111,32 +99,18 @@ bool JSReturn::isArray() const
 
 bool JSReturn::isFunction() const
 {
-	if ( !m_ctx )
-	{
-		throw std::runtime_error( "Function check requires a JavaScript context" );
-	}
-
-	return JS_IsFunction( m_ctx->context(), m_value );
+	return JS_IsFunction( runtime()->context(), m_value );
 }
 
 JSReturn JSReturn::stringifyJson() const
 {
-	if ( !m_ctx )
-	{
-		throw std::runtime_error( "JSON serialization requires a JavaScript context" );
-	}
-
-	return JSReturn { m_ctx, JS_JSONStringify( m_ctx->context(), m_value, JS_UNDEFINED, JS_UNDEFINED ) };
+	return JSReturn { m_ctx, JS_JSONStringify( runtime()->context(), m_value, JS_UNDEFINED, JS_UNDEFINED ) };
 }
 
 std::string JSReturn::toString() const
 {
-	if ( !m_ctx )
-	{
-		throw std::runtime_error( "String conversion requires a JavaScript context" );
-	}
-
-	auto* ctx { m_ctx->context() };
+	const auto owner { runtime() };
+	auto* ctx { owner->context() };
 	std::size_t size {};
 	JSStringBuffer buffer { ctx, JS_ToCStringLen( ctx, &size, m_value ) };
 
@@ -148,19 +122,19 @@ std::string JSReturn::toString() const
 	return std::string { buffer.get(), size };
 }
 
+bool JSReturn::toBool()
+{
+	return JS_ToBool( m_ctx->context(), m_value );
+}
+
 JSReturn JSReturn::getProperty( const char* name ) const
 {
-	if ( !m_ctx )
-	{
-		throw std::runtime_error( "Property access requires a JavaScript context" );
-	}
-
 	if ( name == nullptr )
 	{
 		throw std::invalid_argument( "Property name must not be null" );
 	}
 
-	JSReturn property { m_ctx, JS_GetPropertyStr( m_ctx->context(), m_value, name ) };
+	JSReturn property { m_ctx, JS_GetPropertyStr( runtime()->context(), m_value, name ) };
 
 	if ( property.isException() )
 	{
@@ -172,20 +146,44 @@ JSReturn JSReturn::getProperty( const char* name ) const
 
 int JSReturn::setProperty( const char* name, const JSReturn& value ) const
 {
-	return JS_SetPropertyStr( m_ctx->context(), m_value, name, value.dupValue() );
+	return JS_SetPropertyStr( runtime()->context(), m_value, name, value.dupValue() );
+}
+
+std::shared_ptr< IDHANJSRuntime > JSReturn::runtime() const
+{
+	return m_ctx;
 }
 
 JSValue JSReturn::dupValue() const
 {
-	return JS_DupValue( m_ctx->context(), m_value );
+	return JS_DupValue( runtime()->context(), m_value );
 }
 
 JSValue JSReturn::release() noexcept
 {
-	return std::exchange( m_value, JS_UNDEFINED );
+	return exchange( JS_UNDEFINED );
+}
+
+JSValue JSReturn::exchange( const JSValue value ) noexcept
+{
+	return std::exchange( m_value, value );
+}
+
+void JSReturn::freeValue() noexcept
+{
+	if ( JS_IsUndefined( m_value ) ) return;
+
+	if ( !m_ctx )
+	{
+		throw std::runtime_error( "Context was dead before JSValue could be freed" );
+	}
+
+	JS_FreeValue( m_ctx->context(), m_value );
 }
 
 JSReturn::~JSReturn()
 {
-	if ( !JS_IsUndefined( m_value ) ) JS_FreeValue( m_ctx->context(), m_value );
+	freeValue();
 }
+
+} // namespace idhan::js

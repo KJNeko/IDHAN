@@ -46,9 +46,11 @@ class ParserScript
 	std::string m_script {};
 	std::shared_ptr< CompiledScript > m_compiled {};
 
-	[[nodiscard]] std::shared_ptr< CompiledScript > compileModule( const std::shared_ptr< IDHANJSRuntime >& ctx ) const;
+	[[nodiscard]] std::shared_ptr< CompiledScript > compileModule(
+		const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx ) const;
 
-	[[nodiscard]] JSReturn eval( const std::shared_ptr< IDHANJSRuntime >& ctx, int eval_type ) const;
+	[[nodiscard]] idhan::js::JSReturn eval( const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx, int eval_type )
+		const;
 
   public:
 

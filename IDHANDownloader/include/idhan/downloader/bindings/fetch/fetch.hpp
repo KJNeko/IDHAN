@@ -1,7 +1,10 @@
 #pragma once
 #include <memory>
 
+namespace idhan::js
+{
 class IDHANJSRuntime;
+}
 
 namespace idhan::js::fetch
 {
