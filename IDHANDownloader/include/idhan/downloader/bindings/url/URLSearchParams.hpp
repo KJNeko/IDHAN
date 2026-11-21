@@ -33,7 +33,9 @@ class URLSearchParams : public std::enable_shared_from_this< URLSearchParams >
 	ada::url_search_params& list();
 	[[nodiscard]] const ada::url_search_params& list() const;
 
-	[[= idhan::js::Getter( "size" )]] std::size_t size() const { return list().size(); }
+	// sizeJS must be used for the binding since std::uint64_t binds to bigint
+	uint64_t size() const;
+	[[= idhan::js::Getter( "size" )]] double sizeJS() const;
 
 	[[= idhan::js::Method( "append" )]] void append( const std::string& name, const std::string& value );
 	[[= idhan::js::Method( "delete" )]] void remove(

@@ -2,6 +2,13 @@
 
 #include <utility>
 
+void URLSearchParams::updateURL()
+{
+	if ( !m_url ) return;
+
+	m_url->url.set_search( m_url->params.to_string() );
+}
+
 std::unique_ptr< URLSearchParams > URLSearchParams::linked( std::shared_ptr< idhan::js::URLState > state )
 {
 	auto result { std::make_unique< URLSearchParams >() };
@@ -19,11 +26,22 @@ const ada::url_search_params& URLSearchParams::list() const
 	return m_url ? m_url->params : m_detached;
 }
 
-void URLSearchParams::updateURL()
+uint64_t URLSearchParams::size() const
 {
-	if ( !m_url ) return;
+	return list().size();
+}
 
-	m_url->url.set_search( m_url->params.to_string() );
+bool isJSNumberOverflow( const std::uint64_t count )
+{
+	// JS number has 53 bits of integer precision.
+	return std::bit_width( count ) - std::countr_zero( count ) > 53;
+}
+
+double URLSearchParams::sizeJS() const
+{
+	if ( isJSNumberOverflow( list().size() ) ) throw std::overflow_error( "URLSearchParams::sizeJS" );
+
+	return static_cast< double >( list().size() );
 }
 
 void URLSearchParams::append( const std::string& name, const std::string& value )
