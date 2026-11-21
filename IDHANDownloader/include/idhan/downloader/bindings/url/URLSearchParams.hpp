@@ -2,6 +2,7 @@
 
 #include <ada.h>
 #include <cstddef>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -10,8 +11,14 @@
 #include "../reflect/GetSet.hpp"
 #include "../reflect/Method.hpp"
 #include "URLState.hpp"
+#include "idhan/downloader/handles/JSFunc.hpp"
 
-class URLSearchParams
+namespace idhan::js
+{
+struct SearchParamsIterator;
+}
+
+class URLSearchParams : public std::enable_shared_from_this< URLSearchParams >
 {
 	std::shared_ptr< idhan::js::URLState > m_url;
 	ada::url_search_params m_detached;
@@ -24,7 +31,7 @@ class URLSearchParams
 
 	static std::unique_ptr< URLSearchParams > linked( std::shared_ptr< idhan::js::URLState > state );
 	ada::url_search_params& list();
-	const ada::url_search_params& list() const;
+	[[nodiscard]] const ada::url_search_params& list() const;
 
 	[[= idhan::js::Getter( "size" )]] std::size_t size() const { return list().size(); }
 
@@ -39,4 +46,13 @@ class URLSearchParams
 	[[= idhan::js::Method( "sort" )]] void sort();
 
 	[[= idhan::js::Method( "toString" )]] std::string toString() const { return list().to_string(); }
+
+	[[= idhan::js::Method( "forEach" )]] std::expected< void, idhan::js::JSException > forEach(
+		const idhan::js::JSObject& receiver,
+		idhan::js::JSFunc callback,
+		std::optional< idhan::js::JSValueHandle > this_arg ) const;
+
+	[[= idhan::js::Method( "keys" )]] std::shared_ptr< idhan::js::SearchParamsIterator > keys() const;
+	[[= idhan::js::Method( "values" )]] std::shared_ptr< idhan::js::SearchParamsIterator > values() const;
+	[[= idhan::js::Method( "entries" )]] std::shared_ptr< idhan::js::SearchParamsIterator > entries() const;
 };
