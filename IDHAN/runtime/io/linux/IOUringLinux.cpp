@@ -464,10 +464,14 @@ static WriteAwaiter prepareWrite(
 	return uring.sendWrite( sqe, executor );
 }
 
-static OpAwaiter prepareUnlink( IOUringLinux& uring, const std::filesystem::path& path, folly::Executor* executor )
+static OpAwaiter prepareUnlink(
+	IOUringLinux& uring,
+	const std::filesystem::path& path,
+	const int flags,
+	folly::Executor* executor )
 {
 	io_uring_sqe sqe {};
-	io_uring_prep_unlinkat( &sqe, AT_FDCWD, path.c_str(), 0 );
+	io_uring_prep_unlinkat( &sqe, AT_FDCWD, path.c_str(), flags );
 	return uring.sendOp( sqe, executor );
 }
 
@@ -512,10 +516,14 @@ static OpAwaiter prepareRename(
 	return uring.sendOp( sqe, executor );
 }
 
-static OpAwaiter prepareMkdir( IOUringLinux& uring, const std::filesystem::path& path, folly::Executor* executor )
+static OpAwaiter prepareMkdir(
+	IOUringLinux& uring,
+	const std::filesystem::path& path,
+	const unsigned int mode,
+	folly::Executor* executor )
 {
 	io_uring_sqe sqe {};
-	io_uring_prep_mkdirat( &sqe, AT_FDCWD, path.c_str(), 0777 );
+	io_uring_prep_mkdirat( &sqe, AT_FDCWD, path.c_str(), static_cast< mode_t >( mode ) );
 	return uring.sendOp( sqe, executor );
 }
 
@@ -598,7 +606,17 @@ runtime::Task< void > IOUringLinux::write(
 	}
 }
 
-runtime::Task< int > IOUringLinux::removeFile( const std::filesystem::path path )
+runtime::Task< int > IOUringLinux::removeFile( std::filesystem::path path )
+{
+	return removePath( std::move( path ), 0 );
+}
+
+runtime::Task< int > IOUringLinux::removeDirectory( std::filesystem::path path )
+{
+	return removePath( std::move( path ), AT_REMOVEDIR );
+}
+
+runtime::Task< int > IOUringLinux::removePath( const std::filesystem::path path, const int flags )
 {
 	spdlog::trace( "unlink {}", path.native() );
 
@@ -606,13 +624,13 @@ runtime::Task< int > IOUringLinux::removeFile( const std::filesystem::path path 
 	{
 		auto* executor { co_await folly::coro::co_current_executor };
 
-		const auto result { co_await prepareUnlink( *this, path, executor ) };
+		const auto result { co_await prepareUnlink( *this, path, flags, executor ) };
 		if ( !opUnsupported( result ) ) co_return traceOp( result, "unlinkat", path.native() );
 
-		spdlog::trace( "unlinkat unsupported, falling back to unlink for {}", path.native() );
+		spdlog::trace( "unlinkat unsupported, falling back to blocking unlinkat for {}", path.native() );
 	}
 
-	co_return traceOp( unlink( path.c_str() ) == 0 ? 0 : -errno, "unlink", path.native() );
+	co_return traceOp( unlinkat( AT_FDCWD, path.c_str(), flags ) == 0 ? 0 : -errno, "unlinkat", path.native() );
 }
 
 runtime::Task< int > IOUringLinux::openFile(
@@ -692,11 +710,24 @@ runtime::Task< int > IOUringLinux::renameFile( const std::filesystem::path from,
 	co_return result;
 }
 
+runtime::Task< int > IOUringLinux::createDirectory( const std::filesystem::path path, const unsigned int mode )
+{
+	if ( m_iouring_setup )
+	{
+		auto* executor { co_await folly::coro::co_current_executor };
+		const int result { co_await prepareMkdir( *this, path, mode, executor ) };
+		if ( !opUnsupported( result ) ) co_return traceOp( result, "mkdirat", path.native() );
+
+		spdlog::trace( "mkdirat unsupported, falling back to mkdir for {}", path.native() );
+	}
+
+	const int result { mkdir( path.c_str(), static_cast< mode_t >( mode ) ) == 0 ? 0 : -errno };
+	co_return traceOp( result, "mkdir", path.native() );
+}
+
 runtime::Task< int > IOUringLinux::createDirectories( const std::filesystem::path path )
 {
 	spdlog::trace( "create directories {}", path.native() );
-
-	folly::Executor* executor { m_iouring_setup ? co_await folly::coro::co_current_executor : nullptr };
 
 	std::filesystem::path prefix {};
 
@@ -706,23 +737,7 @@ runtime::Task< int > IOUringLinux::createDirectories( const std::filesystem::pat
 
 		if ( prefix == path.root_path() ) continue;
 
-		int result { 0 };
-
-		if ( m_iouring_setup )
-		{
-			result = traceOp( co_await prepareMkdir( *this, prefix, executor ), "mkdirat", prefix.native() );
-
-			if ( opUnsupported( result ) )
-			{
-				spdlog::trace( "mkdirat unsupported, falling back to mkdir for {}", prefix.native() );
-				result = traceOp( mkdir( prefix.c_str(), 0777 ) == 0 ? 0 : -errno, "mkdir", prefix.native() );
-			}
-		}
-		else
-		{
-			result = traceOp( mkdir( prefix.c_str(), 0777 ) == 0 ? 0 : -errno, "mkdir", prefix.native() );
-		}
-
+		const int result { co_await createDirectory( prefix, 0777 ) };
 		if ( result != 0 && result != -EEXIST )
 		{
 			spdlog::trace( "create directories {} aborted at {}", path.native(), prefix.native() );

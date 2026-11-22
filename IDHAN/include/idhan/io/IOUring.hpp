@@ -31,6 +31,7 @@ class IOUring
 		std::size_t offset ) = 0;
 
 	virtual runtime::Task< int > removeFile( std::filesystem::path path ) = 0;
+	virtual runtime::Task< int > removeDirectory( std::filesystem::path path ) = 0;
 
 	//! openat(2). Returns the new descriptor, or a negative errno.
 	virtual runtime::Task< int > openFile( std::filesystem::path path, int flags, unsigned int mode ) = 0;
@@ -43,6 +44,8 @@ class IOUring
 
 	//! renameat(2). Atomic, and requires both paths to be on the same filesystem.
 	virtual runtime::Task< int > renameFile( std::filesystem::path from, std::filesystem::path to ) = 0;
+
+	virtual runtime::Task< int > createDirectory( std::filesystem::path path, unsigned int mode ) = 0;
 
 	//! mkdirat(2) per missing component, like create_directories. -EEXIST is treated as success.
 	virtual runtime::Task< int > createDirectories( std::filesystem::path path ) = 0;
