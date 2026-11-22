@@ -90,34 +90,6 @@ def test_search_records(benchmark, api_client, pytestconfig, searchable_record, 
                        warmup_rounds=1)
 
 
-@pytest.mark.parametrize("path,status", [("/download_sessions", 201), ("/subscription_groups", 201)])
-@pytest.mark.benchmark(group="resource-creation")
-def test_create_resource(benchmark, api_client, pytestconfig, path, status):
-    payload = None
-    response = None
-
-    def setup():
-        nonlocal payload
-        payload = {"name": f"benchmark_{uuid4().hex}"}
-        if path == "/subscription_groups":
-            payload["enabled"] = False
-
-    def request():
-        nonlocal response
-        response = api_client.post(path, json=payload)
-
-    def validate_and_cleanup():
-        created = json_response(response, status)
-        try:
-            assert created["name"] == payload["name"]
-            assert created["id"] > 0
-        finally:
-            json_response(api_client.delete(f"{path}/{created['id']}"))
-
-    benchmark.pedantic(request, setup=setup, teardown=validate_and_cleanup,
-                       rounds=pytestconfig.getoption("--api-benchmark-rounds"), warmup_rounds=1)
-
-
 @pytest.mark.benchmark(group="file-import")
 def test_import_file(benchmark, api_client, pytestconfig, writable_cluster):
     from api_test_helpers import make_test_png

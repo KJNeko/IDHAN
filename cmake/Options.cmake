@@ -4,6 +4,11 @@ option(BUILD_IDHAN_DOCS "Builds the API and source docs" ON)
 option(BUILD_IDHAN_SERVER "Builds the server" ON)
 option(BUILD_IDHAN_DOWNLOADER "Builds the downloader runtime" ON)
 
+set(IDHAN_DOWNLOAD_BUFFER_BYTES "32768" CACHE STRING "Downloader transfer buffer size in bytes")
+if (NOT IDHAN_DOWNLOAD_BUFFER_BYTES MATCHES "^[1-9][0-9]*$")
+	message(FATAL_ERROR "IDHAN_DOWNLOAD_BUFFER_BYTES must be a positive decimal integer")
+endif ()
+
 option(IDHAN_DOWNLOADER_BUILD_TESTS "Build the downloader GoogleTest suites" ON)
 
 option(BUILD_IDHAN_TESTS "Builds the GoogleTest C++ suites" OFF)

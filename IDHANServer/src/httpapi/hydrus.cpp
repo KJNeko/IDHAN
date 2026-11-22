@@ -21,8 +21,6 @@
 #include "apiAuth.hpp"
 #include "apiVersion.hpp"
 #include "db/fileInfo.hpp"
-#include "downloadSessions.hpp"
-#include "hyapi/constants/UrlTypes.hpp"
 #include "hyapi/constants/header-names.hpp"
 #include "hyapi/constants/hydrus_version.hpp"
 #include "hyapi/services/Services.hpp"
@@ -38,7 +36,6 @@
 #include "thumbnail.hpp"
 #include "urls/UrlDomain.hpp"
 #include "urls/UrlNormalization.hpp"
-#include "IDHANDownloader/urls/UrlNormalization.hpp"
 
 namespace idhan::httpapi
 {
@@ -797,28 +794,6 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 	co_return http::Response::json( 200, folly::IOBuf::copyBuffer( std::string_view { "{}" } ) );
 }
 
-static http::HTTPTask< http::JsonResult< HydrusAddedUrlResponse > > addUrl(
-	db::DBContext& db,
-	http::JsonBody< HydrusAddUrlBody > body )
-{
-	const auto& url { body.value.url };
-	if ( url.empty() || url.size() > 8192 ) co_return http::Response::error( 400, "url must be 1 to 8192 characters" );
-
-	const auto parsed_e { downloader::parseUrl( url ) };
-	if ( !parsed_e.has_value() ) co_return http::Response::error( 400, parsed_e.error() );
-
-	const auto protocol { parsed_e.value().get_protocol() };
-	if ( protocol != "http:" && protocol != "https:" )
-		co_return http::Response::error( 400, "URL must use HTTP or HTTPS" );
-
-	auto submitted { co_await submitUrlSession(
-		db, http::JsonBody< SubmitUrlSessionBody > { { .name = {}, .url = url, .options = {} } } ) };
-	auto* error { std::get_if< http::Response >( &submitted ) };
-	if ( error ) co_return std::move( *error );
-
-	co_return http::JsonResponse< HydrusAddedUrlResponse > { { "URL queued for download", url } };
-}
-
 static http::HTTPTask< http::JsonResult< HydrusUrlFilesResponse > > getUrlFiles(
 	db::DBContext& db,
 	http::Query< HydrusUrlInfoQuery > parameters )
@@ -844,40 +819,6 @@ static http::HTTPTask< http::JsonResult< HydrusUrlFilesResponse > > getUrlFiles(
 		response.url_file_statuses.push_back( { 2, hash.hex(), "Already in the database" } );
 	}
 	co_return http::JsonResponse< HydrusUrlFilesResponse > { std::move( response ) };
-}
-
-static http::HTTPTask< http::Response > getUrlInfo(
-	[[maybe_unused]] db::DBContext& db,
-	http::Query< HydrusUrlInfoQuery > parameters )
-{
-	if ( !parameters.value.url || ( parameters.value.url )->empty() )
-		co_return http::Response::error( 400, "Must provide url parameter" );
-
-	const auto& url_str { *parameters.value.url };
-	const auto normalized_e { co_await helpers::normalizeUrl( url_str ) };
-	if ( !normalized_e.has_value() )
-	{
-		const auto& error { normalized_e.error() };
-		co_return http::Response::error( helpers::httpStatus( error ), error.message );
-	}
-
-	simdjson::builder::string_builder builder;
-	builder.start_object();
-	builder.append_key_value( "request_url", url_str );
-	builder.append_comma();
-	builder.append_key_value( "normalised_url", normalized_e.value() );
-	builder.append_comma();
-	builder.append_key_value( "url_type", static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_UNKNOWN ) );
-	builder.append_comma();
-	builder.append_key_value(
-		"url_type_string", std::string { hyapi::urlTypeString( hydrus::gen_constants::URL_TYPE_UNKNOWN ) } );
-	builder.append_comma();
-	builder.append_key_value( "match_name", "unknown url" );
-	builder.append_comma();
-	builder.append_key_value( "can_parse", false );
-	builder.append_comma();
-	builder.append_key_value( "cannot_parse_reason", "unknown url class" );
-	co_return hyResponse( builder );
 }
 
 [[nodiscard]] static http::HTTPTask< std::expected< RecordID, http::Response > > resolveHydrusFileID(
@@ -1002,10 +943,8 @@ std::vector< http::RouteDefinition > hydrusRoutes( db::DBContext& db )
 	add.template operator()< &unsupported >( proxygen::HTTPMethod::GET, "/hyapi/get_files/file_path", true );
 	add.template operator()< &unsupported >( proxygen::HTTPMethod::GET, "/hyapi/get_files/thumbnail_path", true );
 
-	add.template operator()< &addUrl >( proxygen::HTTPMethod::POST, "/hyapi/add_urls/add_url", true );
 	add.template operator()< &getUrlFiles >( proxygen::HTTPMethod::GET, "/hyapi/add_urls/get_url_files", true );
 	add.template operator()< &associateUrl >( proxygen::HTTPMethod::POST, "/hyapi/add_urls/associate_url", true );
-	add.template operator()< &getUrlInfo >( proxygen::HTTPMethod::GET, "/hyapi/add_urls/get_url_info", true );
 
 	add.template operator()< &searchTags >( proxygen::HTTPMethod::GET, "/hyapi/add_tags/search_tags", true );
 	add.template

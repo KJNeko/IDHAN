@@ -69,25 +69,22 @@ benchmark every supported area. **Tag Benchmarks** selects the tag benchmark fil
 `--api-benchmark-rounds=10` sets rounds for all benchmarks; the earlier
 `--tag-benchmark-rounds` spelling remains an alias.
 
-| Area                 | Current functional coverage                                                                                                                                   |
-|----------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| System               | Health, authentication verification in the auth-disabled test stack, bandwidth, database stats, MIME registry, job listing/status, metadata-rescan completion |
-| Contract             | OpenAPI local references, operation IDs, response declarations, required path parameters, invalid IDs and malformed JSON                                      |
-| Records              | Single/batch creation, duplicate hashes, hash lookup, invalid hashes, notes, URLs                                                                             |
-| Files                | Unique generated PNG import, duplicate import, exact download bytes/SHA256, metadata/info, WebP thumbnails, fixture file deletion                             |
-| Tags                 | Creation/normalization/batches, lookup, autocomplete, concurrency, parent/alias relationships and cycle rejection                                             |
-| Record tags          | Add/remove, stored versus resolved tags, inheritance/aliases, domain filtering, eventual usage counts                                                         |
-| Search               | GET/POST tag/domain filters, IDs/hashes, offset, negative pagination validation                                                                               |
-| Record relationships | Duplicate, alternative and unrelated creation, reciprocal lookup and clearing                                                                                 |
-| Clusters             | Writable disposable cluster creation, listing, info, name/ratio modification, fixture removal                                                                 |
-| Hydrus               | Version/instance identity, services, client info, pages, popups, options                                                                                      |
-| Downloader           | Configuration/registry reads, empty session creation/list/detail/errors/records/deletion                                                                      |
-| Subscriptions        | Disabled group/subscription creation, listing, updates and deletion                                                                                           |
+| Area                 | Current functional coverage                                                                                                                        |
+|----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| System               | Health, authentication verification in the auth-disabled test stack, database stats, MIME registry, job listing/status, metadata-rescan completion |
+| Contract             | OpenAPI local references, operation IDs, response declarations, required path parameters, invalid IDs and malformed JSON                           |
+| Records              | Single/batch creation, duplicate hashes, hash lookup, invalid hashes, notes, URLs                                                                  |
+| Files                | Unique generated PNG import, duplicate import, exact download bytes/SHA256, metadata/info, WebP thumbnails, fixture file deletion                  |
+| Tags                 | Creation/normalization/batches, lookup, autocomplete, concurrency, parent/alias relationships and cycle rejection                                  |
+| Record tags          | Add/remove, stored versus resolved tags, inheritance/aliases, domain filtering, eventual usage counts                                              |
+| Search               | GET/POST tag/domain filters, IDs/hashes, offset, negative pagination validation                                                                    |
+| Record relationships | Duplicate, alternative and unrelated creation, reciprocal lookup and clearing                                                                      |
+| Clusters             | Writable disposable cluster creation, listing, info, name/ratio modification, fixture removal                                                      |
+| Hydrus               | Version/instance identity, services, client info, pages, popups, options                                                                           |
 
 The tests need a disposable server: they create records and tags and register a
 writable cluster beneath `/media`. Hash-only records/tags cannot be deleted via
-the API and remain until a full stack restart. Imported files, temporary domains,
-subscription groups/subscriptions, and sessions are cleaned up by fixtures.
+the API and remain until a full stack restart. Fixtures clean up imported files and temporary domains.
 File tests generate a tiny valid PNG with fresh pixels using Python's standard
 library; no external sample assets or network downloads are needed.
 Tag usage counts are accumulated by a background job every 60 seconds. The count
@@ -95,16 +92,14 @@ test can take around two minutes, polling for each expected update with a
 75-second deadline. Benchmark timings exclude these background-maintenance waits.
 
 The additional benchmark groups measure read endpoints, record batch creation (1/10/100/1,000 records), reads of
-imported records, GET/POST search, and creation
-of empty download sessions and disabled subscription groups. Request generation
+imported records, and GET/POST search. Request generation
 and validation are outside their timers. These are small-fixture HTTP benchmarks;
 large search corpora, large file transfers, and sustained concurrent load still
 need dedicated datasets.
 
 Coverage is expanding; this is not complete behavioral coverage of every route.
 Still needed: auth-enabled permissions, full Hydrus compatibility, job failure
-and cancellation, streamed events, rate limiting under load, parser upload,
-actual downloader runs against a local HTTP fixture, embedding models/search,
+and cancellation, streamed events, embedding models/search,
 thumbnail variants, maintenance workflows, and broader metadata/media formats.
 The OpenAPI checks inspect the entire native contract but do not replace those
 endpoint-specific tests.
@@ -122,8 +117,8 @@ The Compose runtime network is `internal`, preventing the server and downloader
 from accessing external services. Fixed-destination TCP relays publish only the
 local API and PostgreSQL ports; the application containers have no external
 network attachment. Image builds and initial image pulls may download dependencies.
-Subscriptions are created disabled; URL-association tests store loopback URLs and
-do not fetch them. Future downloader tests must run local fake upstream services
+URL-association tests store loopback URLs without fetching them. Future downloader tests must run local fake upstream
+services
 on the isolated Compose network, rather than using real websites. These controls
 do not identify other applications listening on loopback: use the dedicated test
 stack, not a development or production server exposed locally.

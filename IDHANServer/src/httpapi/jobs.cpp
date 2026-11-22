@@ -18,7 +18,6 @@
 
 #include "IDHANTypes.hpp"
 #include "apiAuth.hpp"
-#include "downloader/DownloadSessionManager.hpp"
 #include "fileMetadata.hpp"
 #include "idValidation.hpp"
 #include "idhan/db/DBContext.hpp"
@@ -28,6 +27,7 @@
 #include "jobs/UrlDeduplicationProgress.hpp"
 #include "jsonBody.hpp"
 #include "logging/log.hpp"
+#include "urls/UrlNormalization.hpp"
 
 namespace idhan::httpapi
 {
@@ -528,9 +528,6 @@ static runtime::Task< Json::Value > deduplicateUrls(
 	if ( active.exchange( true ) ) throw std::runtime_error( "URL deduplication is already running" );
 
 	const auto release { folly::makeGuard( [] { active.store( false ); } ) };
-	auto& downloader { downloader::downloadSessionManager() };
-	const auto initialized_e { co_await downloader.normalizeUrls( {} ) };
-	if ( !initialized_e.has_value() ) throw std::runtime_error( initialized_e.error() );
 
 	// Bound the scan to IDs present at startup; later imports are handled by a later run.
 	const auto last{
@@ -583,28 +580,20 @@ static runtime::Task< Json::Value > deduplicateUrls(
 		};
 		if ( rows.empty() ) break;
 
-		std::vector< std::string > urls {};
-		urls.reserve( rows.size() );
-		for ( const auto& [ id, url, type ] : rows ) urls.push_back( url );
-		auto normalized_e { co_await downloader.normalizeUrls( std::move( urls ) ) };
-		if ( !normalized_e.has_value() ) throw std::runtime_error( normalized_e.error() );
-
-		auto& normalized { normalized_e.value() };
-		std::size_t index {};
 		for ( const auto& [ id, url, type ] : rows )
 		{
-			auto& target_e { normalized[ index++ ] };
+			auto target_e { helpers::normalizeUrlSync( url ) };
 			cursor = id;
 			++total;
 			// Invalid legacy URLs stay as stored; new ones are rejected before reaching the table.
 			if ( !target_e.has_value() )
 			{
-				log::warn( "URL normalization: keeping url_id {} unchanged: {}", id, target_e.error() );
+				log::warn( "URL normalization: keeping url_id {} unchanged: {}", id, target_e.error().message );
 				++invalid;
 				continue;
 			}
 
-			auto& target { target_e.value().url };
+			auto& target { target_e.value() };
 			// Already normalized rows cannot collide with each other (urls.url is UNIQUE).
 			// Find their canonical spelling by its URL index when processing changed rows.
 			if ( target == url ) continue;

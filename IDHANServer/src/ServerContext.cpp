@@ -2,8 +2,6 @@
 #include "jobs/JobContext.hpp"
 #include "maintenance/HashMaintenance.hpp"
 #include "maintenance/TagCountMaintenance.hpp"
-#include "maintenance/BandwidthMaintenance.hpp"
-#include "maintenance/SubscriptionMaintenance.hpp"
 #include "maintenance/ModuleMaintenance.hpp"
 #include "config/consumeFlag.hpp"
 
@@ -21,7 +19,6 @@
 #include <filesystem>
 #include <fstream>
 #include <paths.hpp>
-#include <ranges>
 
 #include "ConnectionArguments.hpp"
 #include "NET_CONSTANTS.hpp"
@@ -29,20 +26,12 @@
 #include "idhan/SHA256.hpp"
 #include "db/ManagementConnection.hpp"
 #include "events/ServerEvents.hpp"
-#include "downloader/DownloadSessionManager.hpp"
-#include "downloader/GeneratorSession.hpp"
-#include "downloader/SessionUrlIds.hpp"
-#include "downloader/downloaderEvents.hpp"
-#include "db/subscriptions.hpp"
 #include "embeddings/embeddings.hpp"
 #include "filesystem/ThumbnailCache.hpp"
 #include "idhan/io/IOUring.hpp"
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
-#include "httpapi/downloadSessions.hpp"
 #include "httpapi/events.hpp"
-#include "httpapi/downloaderSecrets.hpp"
-#include "httpapi/downloaderHosts.hpp"
 #include "httpapi/embeddings.hpp"
 #include "httpapi/fileMetadata.hpp"
 #include "httpapi/generateApiKey.hpp"
@@ -53,7 +42,6 @@
 #include "httpapi/info.hpp"
 #include "httpapi/jobs.hpp"
 #include "httpapi/maintenance.hpp"
-#include "httpapi/rateLimit.hpp"
 #include "httpapi/recordFile.hpp"
 #include "httpapi/records.hpp"
 #include "httpapi/relationships.hpp"
@@ -196,55 +184,6 @@ void setupTempPath()
 	}
 }
 
-static runtime::Task<> resumeDownloads( db::DBContext& db )
-{
-	auto& downloads { downloader::downloadSessionManager() };
-	const auto pending { co_await downloads.resumable( db ) };
-	if ( pending.empty() ) co_return;
-
-	log::info( "Resuming {} interrupted download(s)", pending.size() );
-	for ( const auto& root : pending )
-	{
-		auto scheduled_e {
-			co_await downloads.submit( root.url_id, root.session_id, root.url, root.settings, std::nullopt, true )
-		};
-		if ( scheduled_e.has_value() ) continue;
-
-		co_await downloads.markUnresumable( root, std::move( scheduled_e.error() ), db );
-	}
-}
-
-static runtime::Task<> prepareDownloads( db::DBContext& db )
-{
-	co_await downloader::SessionUrlIds::instance().load( db );
-	co_await db::queueInterruptedSubscriptions( db );
-	const auto subscription_sessions { co_await downloader::subscriptionSessionIds( db ) };
-	for ( const auto id : subscription_sessions ) downloader::events::setSubscriptionSession( id, true );
-	log::info( "Checking downloader parsers before accepting API requests" );
-	try
-	{
-		const auto prepared_e { co_await downloader::downloadSessionManager().prepareParsers() };
-		if ( !prepared_e.has_value() )
-		{
-			log::error( "Downloader startup preparation failed: {}", prepared_e.error() );
-		}
-		else
-		{
-			const auto& report { prepared_e.value() };
-			const auto failures {
-				std::ranges::count_if( report, []( const auto& parser ) { return parser.error.has_value(); } )
-			};
-			log::info( "Downloader parser checks finished: {} checked, {} failed", report.size(), failures );
-		}
-	}
-	catch ( const std::exception& exception )
-	{
-		log::error( "Downloader startup preparation failed: {}", exception.what() );
-	}
-
-	co_await resumeDownloads( db );
-}
-
 void ServerContext::startReplacementStack()
 {
 	log::trace( "Starting replacement HTTP/DB stack (prep only, no routes yet)" );
@@ -280,7 +219,6 @@ void ServerContext::startReplacementStack()
 		{
 			co_await m_clusters->reloadClusters( *m_db_context, recreate_markers );
 			co_await embeddings::registerEmbeddingModels( *m_db_context );
-			co_await prepareDownloads( *m_db_context );
 
 			const auto key_count { co_await auth::keyCount( *m_db_context ) };
 			if ( key_count == 0 )
@@ -292,7 +230,6 @@ void ServerContext::startReplacementStack()
 	m_module_maintenance = std::make_unique< maintenance::ModuleMaintenance >( *m_module_loader );
 	m_hash_maintenance = std::make_unique< maintenance::HashMaintenance >( *m_db_context, db_executor );
 	m_tag_count_maintenance = std::make_unique< maintenance::TagCountMaintenance >( *m_db_context, db_executor );
-	m_subscription_maintenance = std::make_unique< maintenance::SubscriptionMaintenance >( *m_db_context, db_executor );
 
 	http::HTTPConfig http_config { http::HTTPConfig::defaults() };
 	http_config.ipv4_listen = config::get< std::string >( "host", "ipv4_listen", "127.0.0.1" );
@@ -385,15 +322,9 @@ ServerContext::~ServerContext()
 	server::events().shutdown();
 	if ( m_http_server != nullptr ) m_http_server->stop();
 
-	m_subscription_maintenance.reset();
 	m_tag_count_maintenance.reset();
 	m_hash_maintenance.reset();
 	m_module_maintenance.reset();
-	if ( m_db_executor != nullptr )
-		folly::coro::co_withExecutor( m_db_executor.get(), downloader::downloadSessionManager().shutdown() )
-			.start()
-			.get();
-	m_bandwidth_maintenance.reset();
 	// Must match the key setupTempPath() created the directory under.
 	const auto upload_path { config::getSilentDefault< std::string >( "server", "temp_path", "/tmp/idhan" ) };
 	std::filesystem::remove_all( upload_path );

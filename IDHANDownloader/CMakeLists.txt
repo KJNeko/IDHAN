@@ -3,13 +3,10 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake")
 AddFGLLibrary(
 		IDHANDownloader
 		STATIC
-		${CMAKE_CURRENT_SOURCE_DIR}/src
+		${CMAKE_CURRENT_SOURCE_DIR}/include
 		${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-file(GLOB_RECURSE IDHAN_DOWNLOADER_INCLUDE_SOURCES CONFIGURE_DEPENDS
-		${CMAKE_CURRENT_SOURCE_DIR}/include/**.cpp)
-
-target_sources(IDHANDownloader PRIVATE ${IDHAN_DOWNLOADER_INCLUDE_SOURCES})
+target_compile_definitions(IDHANDownloader PRIVATE IDHAN_DOWNLOAD_BUFFER_BYTES=${IDHAN_DOWNLOAD_BUFFER_BYTES})
 target_link_libraries(IDHANDownloader PUBLIC libFGL)
 
 target_link_libraries(
@@ -39,14 +36,7 @@ endif ()
 
 if (BUILD_IDHAN_DOWNLOADER_TESTER)
 	AddFGLExecutable(IDHANDownloaderScriptTester ${CMAKE_CURRENT_SOURCE_DIR}/tester)
-	target_include_directories(IDHANDownloaderScriptTester PRIVATE ${CMAKE_SOURCE_DIR}/IDHANServer/src)
-	if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-		target_link_libraries(IDHANDownloaderScriptTester PRIVATE uring)
-	endif ()
-	target_link_libraries(
-			IDHANDownloaderScriptTester
-			PRIVATE IDHAN IDHANRuntime IDHANDownloader OpenSSL::Crypto spdlog::spdlog CURL::libcurl Folly::folly_file)
-	target_include_directories(IDHANDownloaderScriptTester SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/dependencies/ada/include)
+	target_link_libraries(IDHANDownloaderScriptTester PRIVATE IDHANDownloader spdlog::spdlog)
 	add_dependencies(IDHANDownloaderScriptTester IDHANDownloaderAssets)
 endif ()
 

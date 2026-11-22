@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "idhan/runtime/Task.hpp"
@@ -10,25 +11,18 @@
 namespace idhan::helpers
 {
 
-enum class UrlNormalizationFailure
-{
-	//! The URL failed ada's parser or a URL class rule.
-	InvalidUrl,
-	Unavailable,
-};
-
 struct UrlNormalizationError
 {
-	UrlNormalizationFailure failure {};
 	std::string message {};
 };
 
-[[nodiscard]] inline std::uint16_t httpStatus( const UrlNormalizationError& error )
+[[nodiscard]] inline std::uint16_t httpStatus( const UrlNormalizationError& )
 {
-	return error.failure == UrlNormalizationFailure::InvalidUrl ? 400 : 503;
+	return 400;
 }
 
-//! Normalizes every URL through the downloader's URL classes, failing on the first invalid URL.
+[[nodiscard]] std::expected< std::string, UrlNormalizationError > normalizeUrlSync( std::string_view url );
+
 //! URLs stored or looked up in the urls table must come from here.
 [[nodiscard]] runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > normalizeUrls(
 	std::vector< std::string > urls );

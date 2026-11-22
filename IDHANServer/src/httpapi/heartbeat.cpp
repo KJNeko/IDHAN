@@ -1,9 +1,6 @@
 #include "heartbeat.hpp"
 
 #include <chrono>
-#include "downloader/DownloadSessionEventHub.hpp"
-#include "logging/log.hpp"
-#include <utility>
 
 #include "idhan/http/streaming/SSEEventHub.hpp"
 
@@ -21,14 +18,6 @@ void HeartbeatService::run( const std::stop_token stop_token )
 
 		if ( stop_token.stop_requested() ) break;
 
-		try
-		{
-			downloader::DownloadSessionEventHub::instance().flush();
-		}
-		catch ( const std::exception& error )
-		{
-			log::error( "Session event flush failed: {}", error.what() );
-		}
 		const auto now { std::chrono::steady_clock::now() };
 		if ( now >= next_heartbeat )
 		{

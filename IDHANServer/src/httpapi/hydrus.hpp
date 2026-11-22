@@ -42,17 +42,6 @@ struct HydrusUrlInfoQuery
 	http::possiblyMissing< std::string > url;
 };
 
-struct HydrusAddUrlBody
-{
-	std::string url;
-};
-
-struct HydrusAddedUrlResponse
-{
-	std::string human_result_text;
-	std::string normalised_url;
-};
-
 struct HydrusUrlFileStatus
 {
 	std::int32_t status;

@@ -28,8 +28,6 @@ namespace idhan::maintenance
 class HashMaintenance;
 class ModuleMaintenance;
 class TagCountMaintenance;
-class BandwidthMaintenance;
-class SubscriptionMaintenance;
 }
 
 namespace idhan::http
@@ -60,8 +58,6 @@ class ServerContext
 	std::unique_ptr< maintenance::ModuleMaintenance > m_module_maintenance {};
 	std::unique_ptr< maintenance::HashMaintenance > m_hash_maintenance {};
 	std::unique_ptr< maintenance::TagCountMaintenance > m_tag_count_maintenance {};
-	std::unique_ptr< maintenance::BandwidthMaintenance > m_bandwidth_maintenance {};
-	std::unique_ptr< maintenance::SubscriptionMaintenance > m_subscription_maintenance {};
 	std::unique_ptr< httpapi::HeartbeatService > m_heartbeat {};
 
 	std::unique_ptr< http::HTTPServer > m_http_server {};
