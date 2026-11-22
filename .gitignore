@@ -60,3 +60,7 @@ __pycache__/
 
 # Local pytest benchmark results
 .benchmarks/
+
+# Secrets
+IDHANDownloader/secrets.json
+/IDHANDownloader/tester/secrets.json
