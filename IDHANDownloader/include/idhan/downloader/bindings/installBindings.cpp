@@ -4,7 +4,8 @@
 #include <spdlog/spdlog.h>
 
 #include "fetch/fetch.hpp"
-#include "file/File.hpp"
+#include "file/Blob.hpp"
+#include "file/ImportableFile.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "misc/Headers.hpp"
 #include "reflect/install.hpp"
@@ -35,9 +36,9 @@ std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings(
 
 	if ( !blob_e.has_value() ) return std::unexpected { std::move( blob_e.error() ) };
 
-	auto file_e { installClassBindings< File >( ctx ) };
+	auto importable_e { ImportableFile::install( ctx ) };
 
-	if ( !file_e.has_value() ) return std::unexpected { std::move( file_e.error() ) };
+	if ( !importable_e.has_value() ) return std::unexpected { std::move( importable_e.error() ) };
 
 	return ctx;
 }

@@ -4,25 +4,17 @@
 
 - [URL](https://developer.mozilla.org/en-US/docs/Web/API/URL_API)
 - [Fetch](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API)
-- [File](https://developer.mozilla.org/en-US/docs/Web/API/File)
+- [Blob](https://developer.mozilla.org/en-US/docs/Web/API/Blob)
 - [Headers](https://developer.mozilla.org/en-US/docs/Web/API/Headers)
 - [Cache](https://developer.mozilla.org/en-US/docs/Web/API/Cache)
 
+## Custom
+
+- [IDHAN]()
+
 # Changes/Additions/Custom
 
-## Disk-backed files
 
-The native host can give a parser a `File` backed by an open file descriptor.
-The host keeps the file contents stable while the parser uses it.
-Scripts cannot construct a `File` or `Blob` or open a filesystem path. A
-`File` exposes `name`, `lastModified` (Unix time in milliseconds), `type`,
-and `size` (bytes).
-
-`stream()` reads bounded chunks through the runtime I/O backend, using
-io_uring on Linux when available. Each call starts a fresh stream.
-`slice(start, end, type)` returns a `Blob` view of
-the same descriptor and reads only that range. `arrayBuffer()` and `text()`
-load the entire file or slice into memory.
 
 ## Fetch response bodies
 

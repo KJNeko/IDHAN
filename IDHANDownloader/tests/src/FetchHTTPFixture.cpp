@@ -159,6 +159,12 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 		return;
 	}
 
+	if ( path == "/truncated" )
+	{
+		sendBytes( socket, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nx" );
+		return;
+	}
+
 	std::string body {};
 	if ( path == "/small" ) body = "small response";
 	else if ( path == "/json" ) body = R"({"ok":true})";

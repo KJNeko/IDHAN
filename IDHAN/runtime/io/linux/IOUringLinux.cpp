@@ -31,7 +31,7 @@ FileIOUring::FileDescriptor::FileDescriptor( const int fd ) : m_fd( fd )
 
 FileIOUring::FileDescriptor::~FileDescriptor()
 {
-	if ( m_fd > 0 ) ::close( m_fd );
+	if ( m_fd >= 0 ) ::close( m_fd );
 }
 
 FileIOUring::FileDescriptor::FileDescriptor( FileDescriptor&& other ) noexcept : m_fd( std::exchange( other.m_fd, -1 ) )
@@ -41,7 +41,7 @@ FileIOUring::FileDescriptor& FileIOUring::FileDescriptor::operator=( FileDescrip
 {
 	if ( this != &other )
 	{
-		if ( m_fd > 0 ) ::close( m_fd );
+		if ( m_fd >= 0 ) ::close( m_fd );
 		m_fd = other.m_fd;
 		other.m_fd = -1;
 	}
@@ -59,7 +59,7 @@ FileIOUring::FileIOUring( const std::filesystem::path& path, const bool readonly
   m_path( path ),
   m_readonly( readonly )
 {
-	if ( static_cast< int >( m_fd ) <= 0 )
+	if ( static_cast< int >( m_fd ) < 0 )
 		throw std::runtime_error( format_ns::format( "Failed to open file {}", path.string() ) );
 }
 
@@ -69,14 +69,14 @@ FileIOUring::FileIOUring( const int fd, const std::size_t size, const bool reado
   m_path( "<anonymous>" ),
   m_readonly( readonly )
 {
-	if ( static_cast< int >( m_fd ) <= 0 ) throw std::runtime_error( "Adopted an invalid file descriptor" );
+	if ( static_cast< int >( m_fd ) < 0 ) throw std::runtime_error( "Adopted an invalid file descriptor" );
 }
 
 FileIOUring::~FileIOUring() = default;
 
 IOUring::NativeHandle FileIOUring::nativeHandle() const
 {
-	if ( static_cast< int >( m_fd ) <= 0 )
+	if ( static_cast< int >( m_fd ) < 0 )
 		throw std::runtime_error( format_ns::format( "Invalid file descriptor for file {}", m_path.string() ) );
 
 	// Cast via unsigned int to avoid sign-extension of potentially negative (invalid) fds.
@@ -105,7 +105,7 @@ runtime::Task< std::vector< std::byte > > FileIOUring::read( const std::size_t o
 runtime::Task< int > FileIOUring::close()
 {
 	const int descriptor { std::exchange( m_fd.m_fd, -1 ) };
-	if ( descriptor <= 0 ) co_return 0;
+	if ( descriptor < 0 ) co_return 0;
 
 	co_return co_await IOUring::getInstance().closeFile(
 		static_cast< IOUring::NativeHandle >( static_cast< unsigned int >( descriptor ) ) );

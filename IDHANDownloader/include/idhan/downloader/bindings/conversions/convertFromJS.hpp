@@ -51,6 +51,10 @@ std::expected< T, JSException > convertFromJS( JSContext* ctx, JSValueConst valu
 	{
 		return JSFunc::fromValue( JSValueHandle { ctx, JS_DupValue( ctx, value ) } );
 	}
+	else if constexpr ( std::same_as< CleanT, JSValueHandle > )
+	{
+		return JSValueHandle { ctx, JS_DupValue( ctx, value ) };
+	}
 	else if constexpr ( std::same_as< CleanT, std::optional< JSValueHandle > > )
 	{
 		if ( JS_IsUndefined( value ) ) return std::nullopt;

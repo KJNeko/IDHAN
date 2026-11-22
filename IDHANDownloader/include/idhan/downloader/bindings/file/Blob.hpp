@@ -26,11 +26,9 @@ class Blob
 	Blob( std::shared_ptr< const FileIOUring > file, std::size_t offset, std::size_t length, std::string type );
 	std::shared_ptr< fetch::ByteStreamSource > source() const;
 
-  protected:
+  public:
 
 	Blob( FileIOUring file, std::string type );
-
-  public:
 
 	[[= Getter( "size" )]] std::int64_t size() const noexcept { return static_cast< std::int64_t >( m_length ); }
 
@@ -45,8 +43,6 @@ class Blob
 	[[= Method( "stream" )]] std::shared_ptr< fetch::ReadableStream > stream() const;
 	[[= Method( "arrayBuffer" )]] JSValueHandle arrayBuffer( const JSObject& receiver ) const;
 	[[= Method( "text" )]] JSValueHandle text( const JSObject& receiver ) const;
-
-	static std::shared_ptr< Blob > bindingReceiver( JSContext* context, JSValueConst value );
 };
 
 } // namespace idhan::js

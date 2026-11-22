@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "idhan/downloader/bindings/file/WritableStream.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 #include "idhan/downloader/handles/ScopedJSAtom.hpp"
 
@@ -41,7 +42,7 @@ ReadableStream::~ReadableStream()
 
 std::shared_ptr< ReadableStreamDefaultReader > ReadableStream::lock( const bool iterator )
 {
-	if ( m_locked ) throw std::invalid_argument { "Stream is already locked" };
+	if ( locked() ) throw std::invalid_argument { "Stream is already locked" };
 
 	auto reader { std::make_shared< ReadableStreamDefaultReader >( shared_from_this(), iterator ) };
 	m_locked = true;
@@ -70,7 +71,7 @@ std::expected< std::shared_ptr< ReadableStreamDefaultReader >, JSException > Rea
 
 JSValueHandle ReadableStream::cancel( const JSObject& receiver )
 {
-	if ( m_locked ) return rejectStreamPromise( receiver, "Stream is already locked" );
+	if ( locked() ) return rejectStreamPromise( receiver, "Stream is already locked" );
 
 	cancelSource();
 	const auto& context { receiver.context() };
@@ -88,9 +89,16 @@ std::shared_ptr< ReadableStreamIterator > ReadableStream::values()
 	return std::make_shared< ReadableStreamIterator >( lock( true ) );
 }
 
+JSValueHandle ReadableStream::pipeTo( const JSObject& receiver, std::shared_ptr< WritableStream > writer )
+{
+	if ( !writer ) return rejectStreamPromise( receiver, "Expected a WritableStream" );
+
+	return writer->pipeFrom( receiver, *this );
+}
+
 std::shared_ptr< ByteStreamSource > ReadableStream::consume()
 {
-	if ( m_used || m_locked ) return {};
+	if ( m_used || locked() ) return {};
 
 	m_used = true;
 	return std::exchange( m_source, {} );
