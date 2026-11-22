@@ -9,6 +9,7 @@
 #include "misc/Headers.hpp"
 #include "reflect/install.hpp"
 #include "url/URL.hpp"
+#include "url/URLPatternBindings.hpp"
 #include "url/URLSearchParamsBindings.hpp"
 
 namespace idhan::js
@@ -29,6 +30,10 @@ std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings(
 	auto params_e { installURLSearchParamsBindings( ctx ) };
 
 	if ( !params_e.has_value() ) return std::unexpected { std::move( params_e.error() ) };
+	auto pattern_e { installURLPatternBindings( ctx ) };
+
+	if ( !pattern_e.has_value() ) return std::unexpected { std::move( pattern_e.error() ) };
+
 	auto fetch_e { fetch::installBindings( ctx ) };
 
 	if ( !fetch_e.has_value() ) return std::unexpected { std::move( fetch_e.error() ) };

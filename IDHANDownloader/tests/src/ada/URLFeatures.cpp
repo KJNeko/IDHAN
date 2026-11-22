@@ -69,6 +69,29 @@ INSTANTIATE_TEST_SUITE_P(
 	URL,
 	DownloaderURLFeatures,
 	testing::Values(
+		URLFeatureCase { "PatternDictionaryCaptures", R"JS(
+            const pattern = new URLPattern({pathname: "/posts/:id", username: "", password: ""});
+            const url = "https://example.com/posts/123?q=tag#section";
+            const match = pattern.exec(url);
+            equal(match.pathname.input, "/posts/123");
+            equal(match.pathname.groups.id, "123");
+            equal(match.search.input, "q=tag");
+            equal(match.hash.input, "section");
+            arrayEqual(match.inputs, [url]);
+            equal(pattern.pathname, "/posts/:id");
+            equal(pattern.test({pathname: "/posts/123"}), true);
+            equal(pattern.exec("https://example.com/posts/123/extra"), null);
+            throwsTypeError(() => pattern.exec({pathname: "/posts/123"}, "https://example.com/"));
+        )JS" },
+		URLFeatureCase { "PatternStringWithBaseAndOptions", R"JS(
+            const base = "https://example.com/";
+            const pattern = new URLPattern("/posts/:id", base, {ignoreCase: true});
+            const match = pattern.exec("/POSTS/123", base);
+            equal(match.hostname.input, "example.com");
+            equal(match.pathname.groups.id, "123");
+            arrayEqual(match.inputs, ["/POSTS/123", base]);
+            equal(pattern.test("/POSTS/123", base), true);
+        )JS" },
 		URLFeatureCase { "ComponentGetters", R"JS(
             const url = new URL("https://user:pass@EXAMPLE.COM:8080/path?q=1#part");
             const expected = {
