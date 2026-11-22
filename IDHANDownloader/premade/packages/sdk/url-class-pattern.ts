@@ -21,7 +21,7 @@ export class CompiledURLClassPattern {
 	constructor(definition: URLClassPatternDefinition) {
 		const {query, ...init} = definition;
 
-		this.pattern = new URLPattern(init);
+		this.pattern = new URLPattern({...init, username: "", password: ""});
 		this.query = Object.entries(query ?? {}).map(compileQueryRequirement);
 	}
 
@@ -34,6 +34,8 @@ export class CompiledURLClassPattern {
 			return null;
 		}
 
+		url.password = "";
+		url.username = "";
 		const match = this.pattern.exec(url.href);
 
 		if (match === null) {
@@ -43,7 +45,7 @@ export class CompiledURLClassPattern {
 		const parameters: Record<string, string> = Object.create(null);
 
 		const components = [
-			match.protocol, match.username, match.password, match.hostname,
+			match.protocol, match.hostname,
 			match.port, match.pathname, match.search, match.hash
 		];
 

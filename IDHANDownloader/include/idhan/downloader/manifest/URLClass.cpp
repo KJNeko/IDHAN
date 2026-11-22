@@ -3,15 +3,17 @@
 #include <spdlog/spdlog.h>
 
 #include "JsonDecoding.hpp"
+#include "idhan/downloader/URLHostname.hpp"
 
 using namespace idhan::downloader::manifest_json;
 
 std::optional< URLMatch > URLClass::tryMatch( const ada::url_aggregator& url )
 {
+	const auto hostname { idhan::downloader::normalizeHostname( url.get_hostname() ) };
 	bool host_matches {};
 	for ( const auto& host : m_hosts )
 	{
-		if ( host.name == url.get_hostname() )
+		if ( idhan::downloader::normalizeHostname( host.name ) == hostname )
 		{
 			host_matches = true;
 			break;

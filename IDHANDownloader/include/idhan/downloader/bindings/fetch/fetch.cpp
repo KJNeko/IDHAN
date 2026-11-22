@@ -1,38 +1,94 @@
 #include "fetch.hpp"
 
+#include "NetworkContext.hpp"
+
+#include <folly/coro/Task.h>
+
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
 #include "idhan/downloader/bindings/reflect/install.hpp"
-#include "idhan/runtime/Task.hpp"
 
 namespace idhan::js::fetch
 {
 
-class ResponseBody;
+static std::expected< JSPromise, JSException > settle(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	std::expected< JSValueHandle, JSException > value_e )
+{
+	auto promise_e { runtime->createPromise() };
+
+	if ( !promise_e.has_value() ) return std::unexpected { std::move( promise_e.error() ) };
+
+	auto& [ promise, pending ] { *promise_e };
+	auto settled_e {
+		value_e.has_value() ? pending.resolve( std::move( *value_e ) ) : pending.reject( std::move( value_e.error() ) )
+	};
+
+	if ( !settled_e.has_value() ) return std::unexpected { std::move( settled_e.error() ) };
+
+	return std::move( promise );
+}
 
 struct Response
 {
-	[[= Getter( "status" )]] std::uint16_t m_status;
+	[[= Getter( "status" )]] std::uint16_t m_status {};
+	[[= Getter( "statusText" )]] std::string m_status_text;
 	[[= Getter( "url" )]] std::string m_url;
-	std::shared_ptr< ResponseBody > m_body;
+	[[= Getter( "bodyUsed" )]] bool m_body_used {};
+	std::string m_body;
 
-	Response( const std::uint16_t status, const std::string& url, const std::shared_ptr< ResponseBody >& body ) :
-	  m_status( status ),
-	  m_url( url ),
-	  m_body( body )
-	{}
+	explicit Response( std::string url ) : m_url( std::move( url ) ) {}
 
 	[[= Getter( "ok" )]] bool ok() const { return m_status >= 200 && m_status < 300; }
 
-	[[= Getter( "bodyUsed" )]] bool bodyUsed() const { return m_body != nullptr; }
+	[[= Method( "text" )]] std::expected< JSPromise, JSException > text( const JSObject& receiver )
+	{
+		const auto& context { receiver.context() };
+		const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
 
-	[[= Method( "text" )]] runtime::Task< std::string > text();
+		if ( m_body_used )
+		{
+			return settle(
+				runtime, std::unexpected { JSException::typeError( context, "Response body already used" ) } );
+		}
+
+		m_body_used = true;
+		auto body { runtime->wrap( JS_NewStringLen( context.get(), m_body.data(), m_body.size() ) ) };
+
+		if ( body.isException() ) return std::unexpected { JSException::take( context ) };
+
+		return settle( runtime, std::move( body ) );
+	}
 };
 
-// Add the annotated fetch function once Response, RequestInit, and task-to-promise conversion are available.
+[[= globalMethod( "fetch" )]] static folly::coro::Task< std::shared_ptr< Response > > fetchPage( std::string url )
+{
+	auto fetch_ctx { idhan::network::ctx() };
+	auto response_e { co_await fetch_ctx->get( std::move( url ) ) };
+
+	if ( !response_e.has_value() ) throw std::runtime_error { std::move( response_e.error() ) };
+
+	auto& response { response_e.value() };
+	auto result { std::make_shared< Response >( std::move( response.url ) ) };
+	result->m_status = static_cast< std::uint16_t >( response.status );
+	result->m_status_text = std::move( response.status_text );
+	result->m_body = std::move( response.body );
+	co_return result;
+}
 
 std::expected< void, JSException > installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
 {
-	return installGlobalMethods< ^^::idhan::js::fetch >( ctx );
-	// TODO: install Response once ResponseBody is defined and its constructor is no longer reflected.
+	auto response_e { installClassBindings< Response >( ctx ) };
+
+	if ( !response_e.has_value() ) return response_e;
+
+	// auto request_e { installClassBindings< Request >( ctx ) };
+
+	return installGlobalMethods< ^^idhan::js::fetch >( ctx );
 }
 
 } // namespace idhan::js::fetch

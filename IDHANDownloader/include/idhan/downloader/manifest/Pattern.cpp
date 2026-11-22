@@ -13,8 +13,8 @@ static AdaPattern initAdaPattern( const element json )
 	ada::url_pattern_init init {};
 
 	init.protocol = optional< std::string >( json, "protocol" );
-	init.username = optional< std::string >( json, "username" );
-	init.password = optional< std::string >( json, "password" );
+	init.username = std::string {};
+	init.password = std::string {};
 	init.hostname = optional< std::string >( json, "hostname" );
 	init.port = optional< std::string >( json, "port" );
 	init.pathname = optional< std::string >( json, "pathname" );
@@ -112,7 +112,17 @@ std::optional< URLCaptures > SearchPattern::tryMatch( const std::string_view sea
 
 std::optional< URLCaptures > Pattern::tryMatch( const ada::url_aggregator& url )
 {
-	auto match_e { m_ada_pattern.exec( std::string_view { url.get_href() } ) };
+	auto href { url.get_href() };
+	std::optional< ada::url_aggregator > match_url;
+	if ( url.has_credentials() )
+	{
+		auto& sanitized { match_url.emplace( url ) };
+		sanitized.set_password( "" );
+		sanitized.set_username( "" );
+		href = sanitized.get_href();
+	}
+
+	auto match_e { m_ada_pattern.exec( href ) };
 	if ( !match_e.has_value() )
 	{
 		return std::nullopt;
@@ -133,8 +143,6 @@ std::optional< URLCaptures > Pattern::tryMatch( const ada::url_aggregator& url )
 	const auto& result { match.value() };
 	for ( const auto* component :
 	      { &result.protocol,
-	        &result.username,
-	        &result.password,
 	        &result.hostname,
 	        &result.port,
 	        &result.pathname,
