@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -54,9 +55,9 @@ struct NetworkContext::Transfer
 	std::string hostname;
 	Response response;
 	std::unique_ptr< CURL, decltype( &curl_easy_cleanup ) > easy { nullptr, curl_easy_cleanup };
-	folly::coro::Baton done;
-	CURLcode result { CURLE_OK };
-	bool cancelled {};
+	folly::coro::Baton headers_ready;
+	CURLcode header_result { CURLE_OK };
+	bool headers_sent {};
 };
 
 struct NetworkContext::DomainQueue final : folly::AsyncTimeout
@@ -220,12 +221,23 @@ int NetworkContext::updateTimer( CURLM*, long delay_ms, void* data ) noexcept
 
 std::size_t NetworkContext::writeBody( char* bytes, std::size_t size, std::size_t count, void* data ) noexcept
 {
-	auto& response { static_cast< Transfer* >( data )->response };
+	auto& transfer { *static_cast< Transfer* >( data ) };
+	const auto length { size * count };
+	if ( length == 0 ) return 0;
 
 	try
 	{
-		response.body.append( bytes, size * count );
-		return size * count;
+		const auto chunk { std::as_bytes( std::span { bytes, length } ) };
+		switch ( transfer.response.body->push( chunk ) )
+		{
+			case ResponseBody::PushResult::accepted:
+				return length;
+			case ResponseBody::PushResult::full:
+				return CURL_WRITEFUNC_PAUSE;
+			case ResponseBody::PushResult::closed:
+				return 0;
+		}
+		return 0;
 	}
 	catch ( ... )
 	{
@@ -235,17 +247,47 @@ std::size_t NetworkContext::writeBody( char* bytes, std::size_t size, std::size_
 
 std::size_t NetworkContext::writeHeader( char* bytes, std::size_t size, std::size_t count, void* data ) noexcept
 {
+	auto& transfer { *static_cast< Transfer* >( data ) };
 	const std::string_view line { bytes, size * count };
-	if ( !line.starts_with( "HTTP/" ) ) return line.size();
+	if ( transfer.headers_sent ) return line.size();
 
-	const auto version_end { line.find( ' ' ) };
-	if ( version_end == std::string_view::npos ) return line.size();
+	if ( line == "\r\n" || line == "\n" )
+	{
+		const auto info { curl_easy_getinfo( transfer.easy.get(), CURLINFO_RESPONSE_CODE, &transfer.response.status ) };
+		if ( info != CURLE_OK ) return 0;
 
-	const auto status_end { line.find( ' ', version_end + 1 ) };
-	auto& status_text { static_cast< Transfer* >( data )->response.status_text };
+		if ( transfer.response.status >= 200 || transfer.response.status == 101 )
+		{
+			transfer.headers_sent = true;
+			transfer.headers_ready.post();
+		}
+		return line.size();
+	}
 
 	try
 	{
+		if ( !line.starts_with( "HTTP/" ) )
+		{
+			const auto separator { line.find( ':' ) };
+			if ( separator == std::string_view::npos ) return line.size();
+
+			auto value { line.substr( separator + 1 ) };
+			const auto first { value.find_first_not_of( " \t\r\n" ) };
+			if ( first == std::string_view::npos )
+				value = {};
+			else
+				value = value.substr( first, value.find_last_not_of( " \t\r\n" ) - first + 1 );
+
+			transfer.response.headers.emplace_back( line.substr( 0, separator ), value );
+			return line.size();
+		}
+
+		transfer.response.headers.clear();
+		const auto version_end { line.find( ' ' ) };
+		if ( version_end == std::string_view::npos ) return line.size();
+
+		const auto status_end { line.find( ' ', version_end + 1 ) };
+		auto& status_text { transfer.response.status_text };
 		status_text.clear();
 		if ( status_end != std::string_view::npos )
 		{
@@ -273,7 +315,16 @@ CURLcode NetworkContext::configure( Transfer& transfer )
 	result = curl_easy_setopt( easy, CURLOPT_NOSIGNAL, 1L );
 	if ( result != CURLE_OK ) return result;
 
-	result = curl_easy_setopt( easy, CURLOPT_TIMEOUT, 30L );
+	result = curl_easy_setopt( easy, CURLOPT_CONNECTTIMEOUT, 30L );
+	if ( result != CURLE_OK ) return result;
+
+	result = curl_easy_setopt( easy, CURLOPT_LOW_SPEED_LIMIT, 1L );
+	if ( result != CURLE_OK ) return result;
+
+	result = curl_easy_setopt( easy, CURLOPT_LOW_SPEED_TIME, 30L );
+	if ( result != CURLE_OK ) return result;
+
+	result = curl_easy_setopt( easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L );
 	if ( result != CURLE_OK ) return result;
 
 	if ( ( curl_version_info( CURLVERSION_NOW )->features & CURL_VERSION_HTTP2 ) != 0 )
@@ -348,7 +399,6 @@ void NetworkContext::cancel( const std::shared_ptr< Transfer >& transfer )
 {
 	if ( transfer->easy )
 	{
-		transfer->cancelled = true;
 		remove( transfer, CURLE_ABORTED_BY_CALLBACK );
 		return;
 	}
@@ -361,7 +411,6 @@ void NetworkContext::cancel( const std::shared_ptr< Transfer >& transfer )
 	if ( queued == waiting.end() ) return;
 
 	waiting.erase( queued );
-	transfer->cancelled = true;
 	finish( transfer, CURLE_ABORTED_BY_CALLBACK );
 }
 
@@ -402,8 +451,12 @@ void NetworkContext::start( const std::shared_ptr< Transfer >& transfer ) noexce
 void NetworkContext::finish( const std::shared_ptr< Transfer >& transfer, CURLcode result )
 {
 	transfer->easy.reset();
-	transfer->result = result;
-	transfer->done.post();
+	transfer->response.body->finish( result == CURLE_OK ? std::string_view {} : curl_easy_strerror( result ) );
+	if ( !transfer->headers_sent )
+	{
+		transfer->header_result = result == CURLE_OK ? CURLE_WEIRD_SERVER_REPLY : result;
+		transfer->headers_ready.post();
+	}
 }
 
 void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLcode result )
@@ -434,11 +487,7 @@ void NetworkContext::drive( curl_socket_t socket, int events ) noexcept
 		if ( found == m_active.end() ) continue;
 
 		const auto transfer { found->second };
-		auto result { message->data.result };
-		if ( result == CURLE_OK )
-			result = curl_easy_getinfo( message->easy_handle, CURLINFO_RESPONSE_CODE, &transfer->response.status );
-
-		remove( transfer, result );
+		remove( transfer, message->data.result );
 	}
 }
 
@@ -483,22 +532,52 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	if ( hostname.empty() ) co_return std::unexpected { std::string { "Request URL has no hostname" } };
 
 	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
-	loop()->runInEventBaseThreadAlwaysEnqueue( [ this, transfer ] { enqueue( transfer ); } );
-	const folly::CancellationCallback cancellation {
-		token,
-		[ this, transfer ] { loop()->runInEventBaseThreadAlwaysEnqueue( [ this, transfer ] { cancel( transfer ); } ); }
+	const auto context { shared_from_this() };
+	const std::weak_ptr< NetworkContext > weak_context { context };
+	const std::weak_ptr< Transfer > weak_transfer { transfer };
+
+	transfer->response.body->resume = [ weak_context, weak_transfer ]
+	{
+		const auto owner { weak_context.lock() };
+		const auto active { weak_transfer.lock() };
+		if ( !owner || !active ) return;
+
+		owner->loop()->runInEventBaseThreadAlwaysEnqueue(
+			[ self = owner.get(), active ]
+			{
+				if ( !active->easy ) return;
+
+				const auto result { curl_easy_pause( active->easy.get(), CURLPAUSE_CONT ) };
+				if ( result != CURLE_OK ) self->remove( active, result );
+			} );
 	};
 
-	co_await transfer->done;
-
-	if ( transfer->cancelled ) throw folly::OperationCancelled {};
-
-	if ( transfer->result != CURLE_OK )
+	transfer->response.body->abort = [ weak_context, weak_transfer ]
 	{
-		co_return std::unexpected { std::string { curl_easy_strerror( transfer->result ) } };
-	}
+		const auto owner { weak_context.lock() };
+		const auto active { weak_transfer.lock() };
+		if ( !owner || !active ) return;
 
-	co_return std::move( transfer->response );
+		owner->loop()->runInEventBaseThreadAlwaysEnqueue( [ self = owner.get(), active ] { self->cancel( active ); } );
+	};
+
+	loop()->runInEventBaseThreadAlwaysEnqueue( [ this, transfer ] { enqueue( transfer ); } );
+	const folly::CancellationCallback cancellation { token, [ body = transfer->response.body ] { body->cancel(); } };
+	co_await transfer->headers_ready;
+
+	if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
+
+	if ( transfer->header_result != CURLE_OK )
+		co_return std::unexpected { std::string { curl_easy_strerror( transfer->header_result ) } };
+
+	auto& response { transfer->response };
+	co_return Response {
+		.status = response.status,
+		.status_text = std::move( response.status_text ),
+		.url = std::move( response.url ),
+		.headers = std::move( response.headers ),
+		.body = response.body
+	};
 }
 
 NetworkContext::~NetworkContext()

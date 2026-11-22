@@ -1,0 +1,41 @@
+#pragma once
+
+#include <folly/File.h>
+
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace idhan::js::tests
+{
+
+class FetchHTTPFixture
+{
+	std::string_view m_benchmark_data;
+	folly::File m_listener {};
+	std::uint16_t m_port {};
+	std::optional< std::string > m_old_no_proxy {};
+	std::mutex m_gate_mutex {};
+	std::condition_variable_any m_gate {};
+	bool m_released {};
+	std::vector< std::jthread > m_connections {};
+	std::jthread m_acceptor {};
+
+	void acceptConnections( std::stop_token stop );
+	void serve( std::stop_token stop, int socket );
+
+  public:
+
+	explicit FetchHTTPFixture( std::string_view benchmark_data = {} );
+	~FetchHTTPFixture();
+
+	[[nodiscard]] std::string origin() const;
+};
+
+} // namespace idhan::js::tests

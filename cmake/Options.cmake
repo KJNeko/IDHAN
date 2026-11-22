@@ -4,10 +4,14 @@ option(BUILD_IDHAN_DOCS "Builds the API and source docs" ON)
 option(BUILD_IDHAN_SERVER "Builds the server" ON)
 option(BUILD_IDHAN_DOWNLOADER "Builds the downloader runtime" ON)
 
-set(IDHAN_DOWNLOAD_BUFFER_BYTES "32768" CACHE STRING "Downloader transfer buffer size in bytes")
-if (NOT IDHAN_DOWNLOAD_BUFFER_BYTES MATCHES "^[1-9][0-9]*$")
-	message(FATAL_ERROR "IDHAN_DOWNLOAD_BUFFER_BYTES must be a positive decimal integer")
+set(IDHAN_DOWNLOADER_BUFFER_KB "128" CACHE STRING "Downloader per-stream unread queue size in 1024-byte units")
+if (NOT IDHAN_DOWNLOADER_BUFFER_KB MATCHES "^[1-9][0-9]*$")
+	message(FATAL_ERROR "IDHAN_DOWNLOADER_BUFFER_KB must be a positive decimal integer")
 endif ()
+if (IDHAN_DOWNLOADER_BUFFER_KB LESS 16)
+	message(FATAL_ERROR "IDHAN_DOWNLOADER_BUFFER_KB must be at least 16 to hold a libcurl body callback")
+endif ()
+math(EXPR IDHAN_DOWNLOAD_BUFFER_BYTES "${IDHAN_DOWNLOADER_BUFFER_KB} * 1024")
 
 option(IDHAN_DOWNLOADER_BUILD_TESTS "Build the downloader GoogleTest suites" ON)
 

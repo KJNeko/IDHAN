@@ -1,0 +1,181 @@
+#include "FetchHTTPFixture.hpp"
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <format>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+namespace idhan::js::tests
+{
+
+static void checkSocket( const int result, const char* operation )
+{
+	if ( result < 0 ) throw std::system_error( errno, std::generic_category(), operation );
+}
+
+FetchHTTPFixture::FetchHTTPFixture( std::string_view benchmark_data ) : m_benchmark_data( benchmark_data )
+{
+	const int fd { socket( AF_INET, SOCK_STREAM, 0 ) };
+	checkSocket( fd, "Creating fetch fixture listener" );
+	m_listener = folly::File { fd, true };
+	checkSocket( fcntl( fd, F_SETFL, O_NONBLOCK ), "Making fetch fixture listener nonblocking" );
+
+	sockaddr_in address {};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
+	auto* socket_address { reinterpret_cast< sockaddr* >( &address ) };
+	checkSocket( bind( fd, socket_address, sizeof( address ) ), "Binding fetch fixture listener" );
+	checkSocket( listen( fd, 16 ), "Listening on fetch fixture socket" );
+	socklen_t size { sizeof( address ) };
+	checkSocket( getsockname( fd, socket_address, &size ), "Reading fetch fixture port" );
+	m_port = ntohs( address.sin_port );
+
+	const auto* no_proxy { std::getenv( "no_proxy" ) };
+	if ( no_proxy ) m_old_no_proxy = no_proxy;
+
+	m_acceptor = std::jthread { [ this ]( const std::stop_token stop ) { acceptConnections( stop ); } };
+	checkSocket( setenv( "no_proxy", "127.0.0.1", 1 ), "Bypassing proxies for fetch fixture" );
+}
+
+FetchHTTPFixture::~FetchHTTPFixture()
+{
+	m_acceptor.request_stop();
+	m_acceptor.join();
+	m_connections.clear();
+
+	if ( m_old_no_proxy ) setenv( "no_proxy", m_old_no_proxy->c_str(), 1 );
+	else unsetenv( "no_proxy" );
+}
+
+std::string FetchHTTPFixture::origin() const
+{
+	return std::format( "http://127.0.0.1:{}", m_port );
+}
+
+void FetchHTTPFixture::acceptConnections( const std::stop_token stop )
+{
+	pollfd listener { m_listener.fd(), POLLIN, 0 };
+	while ( !stop.stop_requested() )
+	{
+		if ( poll( &listener, 1, 50 ) <= 0 ) continue;
+
+		const int fd { accept( m_listener.fd(), nullptr, nullptr ) };
+		if ( fd < 0 ) continue;
+
+		folly::File connection { fd, true };
+		m_connections.emplace_back(
+			[ this, socket = std::move( connection ) ]( const std::stop_token token ) { serve( token, socket.fd() ); } );
+	}
+}
+
+static bool sendBytes( const int socket, std::string_view bytes )
+{
+	while ( !bytes.empty() )
+	{
+		const auto sent { send( socket, bytes.data(), bytes.size(), MSG_NOSIGNAL ) };
+		if ( sent < 0 && errno == EINTR ) continue;
+
+		if ( sent <= 0 ) return false;
+
+		bytes.remove_prefix( static_cast< std::size_t >( sent ) );
+	}
+	return true;
+}
+
+static void sendBody( const int socket, const std::string_view body )
+{
+	if ( sendBytes( socket, std::format( "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.size() ) ) )
+		sendBytes( socket, body );
+}
+
+void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
+{
+	const timeval timeout { 2, 0 };
+	if ( setsockopt( socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof( timeout ) ) < 0 ) return;
+
+	if ( setsockopt( socket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof( timeout ) ) < 0 ) return;
+
+	std::string request {};
+	while ( !request.contains( "\r\n\r\n" ) )
+	{
+		char buffer[ 1024 ];
+		const auto count { recv( socket, buffer, sizeof( buffer ), 0 ) };
+		if ( count <= 0 ) return;
+
+		request.append( buffer, static_cast< std::size_t >( count ) );
+		if ( request.size() > 8192 ) return;
+	}
+
+	const auto target_end { request.find( ' ', 4 ) };
+	if ( !request.starts_with( "GET " ) ) return;
+
+
+	if ( target_end == std::string::npos ) return;
+
+	const auto path { std::string_view { request }.substr( 4, target_end - 4 ) };
+	if ( path == "/release" )
+	{
+		{
+			const std::lock_guard lock { m_gate_mutex };
+			m_released = true;
+		}
+		m_gate.notify_all();
+		sendBytes( socket, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n" );
+		return;
+	}
+
+	if ( path == "/gated" )
+	{
+		if ( !sendBytes( socket, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nX-Stream-Test: yes\r\nConnection: close\r\n\r\n" ) ) return;
+
+		std::unique_lock lock { m_gate_mutex };
+		const auto released {
+			m_gate.wait_for( lock, stop, std::chrono::seconds { 7 }, [ this ] { return m_released; } )
+		};
+		if ( released ) sendBytes( socket, "live" );
+
+		return;
+	}
+
+	if ( path.starts_with( "/throughput/" ) )
+	{
+		const auto requested { path.substr( std::string_view { "/throughput/" }.size() ) };
+		std::size_t length {};
+		const auto parsed { std::from_chars( requested.data(), requested.data() + requested.size(), length ) };
+		const auto valid_length { parsed.ec == std::errc {} && parsed.ptr == requested.data() + requested.size()
+			                       && length > 0 && length <= m_benchmark_data.size() };
+		if ( valid_length ) sendBody( socket, m_benchmark_data.substr( 0, length ) );
+		else sendBytes( socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" );
+
+		return;
+	}
+
+	std::string body {};
+	if ( path == "/small" ) body = "small response";
+	else if ( path == "/json" ) body = R"({"ok":true})";
+	else if ( path == "/boundary" ) body.assign( IDHAN_DOWNLOAD_BUFFER_BYTES, 'x' );
+	else if ( path == "/large" )
+	{
+		body.resize( IDHAN_DOWNLOAD_BUFFER_BYTES + 150'000 );
+		for ( std::size_t index {}; index < body.size(); ++index )
+			body[ index ] = static_cast< char >( ( index * 31 ^ ( index >> 8 ) ^ ( index >> 16 ) ) & 255 );
+	}
+	else
+	{
+		sendBytes( socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" );
+		return;
+	}
+
+	sendBody( socket, body );
+}
+
+} // namespace idhan::js::tests

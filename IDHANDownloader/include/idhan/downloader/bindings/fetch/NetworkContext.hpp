@@ -9,11 +9,15 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "ResponseBody.hpp"
 
 namespace idhan::network
 {
 
-class NetworkContext
+class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 {
   public:
 
@@ -28,7 +32,8 @@ class NetworkContext
 		long status {};
 		std::string status_text;
 		std::string url;
-		std::string body;
+		std::vector< std::pair< std::string, std::string > > headers {};
+		std::shared_ptr< ResponseBody > body { std::make_shared< ResponseBody >() };
 	};
 
 	NetworkContext();
