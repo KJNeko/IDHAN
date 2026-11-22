@@ -6,7 +6,6 @@
 - [Fetch](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API)
 - [Blob](https://developer.mozilla.org/en-US/docs/Web/API/Blob)
 - [Headers](https://developer.mozilla.org/en-US/docs/Web/API/Headers)
-- [Cache](https://developer.mozilla.org/en-US/docs/Web/API/Cache)
 
 ## Custom
 
@@ -14,24 +13,6 @@
 
 # Changes/Additions/Custom
 
-
-
-## Fetch response bodies
-
-`fetch()` resolves when the response headers arrive. Read `response.body` as a
-forward-only stream of `Uint8Array` chunks. Each read takes all currently queued
-bytes. libcurl pauses receiving when its next chunk would exceed the per-response
-queue limit, which defaults to 32 KiB.
-
-```js
-const response = await fetch(url);
-for await (const bytes of response.body) {
-    await writer.write(bytes);
-}
-```
-
-`response.arrayBuffer()`, `response.text()`, and `response.json()` consume the
-whole body into memory.
 
 ## URL Additions
 
