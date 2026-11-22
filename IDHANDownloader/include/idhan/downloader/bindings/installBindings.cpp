@@ -5,7 +5,6 @@
 
 #include "fetch/fetch.hpp"
 #include "file/Blob.hpp"
-#include "file/ImportableFile.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "misc/Headers.hpp"
 #include "reflect/install.hpp"
@@ -15,7 +14,9 @@
 namespace idhan::js
 {
 
-std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
+std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings(
+	std::shared_ptr< IDHANJSRuntime > ctx,
+	UrlStateLookup lookup )
 {
 	auto headers_e { installClassBindings< Headers >( ctx ) };
 
@@ -36,9 +37,9 @@ std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings(
 
 	if ( !blob_e.has_value() ) return std::unexpected { std::move( blob_e.error() ) };
 
-	auto importable_e { ImportableFile::install( ctx ) };
+	auto api_e { installIDHANApi( ctx, std::move( lookup ) ) };
 
-	if ( !importable_e.has_value() ) return std::unexpected { std::move( importable_e.error() ) };
+	if ( !api_e.has_value() ) return std::unexpected { std::move( api_e.error() ) };
 
 	return ctx;
 }

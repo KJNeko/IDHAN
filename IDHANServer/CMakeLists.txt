@@ -10,7 +10,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif ()
 target_link_libraries(IDHANServer PRIVATE libpqxx::pqxx tomlplusplus::tomlplusplus)
 target_link_libraries(IDHANServer PRIVATE IDHAN ada::ada)
-target_link_libraries(IDHANServer PRIVATE IDHANHttp IDHANDb)
+target_link_libraries(IDHANServer PRIVATE IDHANHttp IDHANDb IDHANDownloader)
 target_link_libraries(IDHANServer PRIVATE IDHANModules IDHANModuleIPC IDHANMigration)
 add_dependencies(IDHANServer IDHANDownloaderAssets)
 

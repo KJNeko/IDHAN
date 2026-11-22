@@ -105,7 +105,9 @@ static JSValue createFileCallback( JSContext* context, JSValueConst, int argc, J
 	return startPromise( context, createFile( std::move( source ) ), {} );
 }
 
-std::expected< void, JSException > ImportableFile::install( const std::shared_ptr< IDHANJSRuntime >& runtime )
+std::expected< void, JSException > ImportableFile::install(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	const JSObject& idhan_namespace )
 {
 	auto writable_e { installClassBindings< WritableStream >( runtime ) };
 	if ( !writable_e.has_value() ) return std::unexpected { std::move( writable_e.error() ) };
@@ -113,18 +115,7 @@ std::expected< void, JSException > ImportableFile::install( const std::shared_pt
 	auto installed_e { installClassBindings< ImportableFile >( runtime ) };
 	if ( !installed_e.has_value() ) return std::unexpected { std::move( installed_e.error() ) };
 
-	auto namespace_e { JSObject::create( runtime->sharedContext() ) };
-	if ( !namespace_e.has_value() ) return std::unexpected { std::move( namespace_e.error() ) };
-
-	const auto& idhan_namespace { *namespace_e };
-	auto method_e { idhan_namespace.defineMethod( "createFile", checkedBindingCallback< createFileCallback >, 0 ) };
-	if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
-
-	auto global_e { JSObject::global( runtime->sharedContext() ) };
-	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
-
-	const auto& global { *global_e };
-	return global.defineProperty( "idhan", idhan_namespace );
+	return idhan_namespace.defineMethod( "createFile", checkedBindingCallback< createFileCallback >, 0 );
 }
 
 } // namespace idhan::js

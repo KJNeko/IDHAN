@@ -10,7 +10,16 @@
 
 std::shared_ptr< ParserInstance > CompiledScript::createInstance()
 {
-	return std::shared_ptr< ParserInstance >( new ParserInstance( shared_from_this() ) );
+	return createInstance( std::make_shared< idhan::js::IDHANJSRuntime >(), {} );
+}
+
+std::shared_ptr< ParserInstance > CompiledScript::createInstance(
+	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
+	idhan::js::UrlStateLookup lookup )
+{
+	return std::shared_ptr< ParserInstance > {
+		new ParserInstance( shared_from_this(), std::move( runtime ), std::move( lookup ) )
+	};
 }
 
 std::expected< std::shared_ptr< CompiledScript >, idhan::js::JSException > ParserScript::compileModule(
@@ -66,7 +75,14 @@ ParserScript::ParserScript( std::string file_name, std::string script ) :
 
 std::shared_ptr< ParserInstance > ParserScript::createInstance() const
 {
-	return this->m_compiled->createInstance();
+	return m_compiled->createInstance();
+}
+
+std::shared_ptr< ParserInstance > ParserScript::createInstance(
+	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
+	idhan::js::UrlStateLookup lookup ) const
+{
+	return m_compiled->createInstance( std::move( runtime ), std::move( lookup ) );
 }
 
 std::shared_ptr< ParserScript > readScript( const std::filesystem::path& path )

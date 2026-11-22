@@ -35,7 +35,10 @@ class ParserInstance
 
 	[[nodiscard]] std::expected< idhan::js::JSValueHandle, idhan::js::JSException > loadBytecode() const;
 
-	explicit ParserInstance( const std::shared_ptr< CompiledScript >& script );
+	ParserInstance(
+		const std::shared_ptr< CompiledScript >& script,
+		std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
+		idhan::js::UrlStateLookup lookup );
 
 	friend class CompiledScript;
 

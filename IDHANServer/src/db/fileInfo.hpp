@@ -16,11 +16,11 @@ class DBContext;
 
 struct UrlRecordLookup
 {
-	bool known_direct {};
-	std::vector< RecordID > record_ids;
+	std::optional< std::string > type {};
+	std::vector< RecordID > stored_record_ids {};
 };
 
-//! Takes a normalized URL and includes every associated record, even if its file is missing.
+//! Takes a normalized URL and includes the records the database marks as stored.
 [[nodiscard]] runtime::Task< UrlRecordLookup > recordsForUrl( DBContext& db, std::string url );
 
 struct RecordFileState

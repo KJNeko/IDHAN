@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "fgl/defines.hpp"
+#include "idhan/downloader/bindings/IDHANApi.hpp"
 #include "idhan/downloader/handles/JSValueHandle.hpp"
 
 class ParserInstance;
@@ -33,6 +34,9 @@ class CompiledScript : public std::enable_shared_from_this< CompiledScript >
 	~CompiledScript() = default;
 
 	std::shared_ptr< ParserInstance > createInstance();
+	std::shared_ptr< ParserInstance > createInstance(
+		std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
+		idhan::js::UrlStateLookup lookup );
 
 	[[nodiscard]] std::string filename() const { return m_filename; }
 
@@ -59,6 +63,9 @@ class ParserScript
 	ParserScript( std::string file_name, std::string script );
 
 	[[nodiscard]] std::shared_ptr< ParserInstance > createInstance() const;
+	[[nodiscard]] std::shared_ptr< ParserInstance > createInstance(
+		std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
+		idhan::js::UrlStateLookup lookup ) const;
 };
 
 std::shared_ptr< ParserScript > readScript( const std::filesystem::path& path );

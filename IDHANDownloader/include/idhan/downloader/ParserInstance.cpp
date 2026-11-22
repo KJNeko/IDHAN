@@ -106,9 +106,12 @@ std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance
 	return ret;
 }
 
-ParserInstance::ParserInstance( const std::shared_ptr< CompiledScript >& script ) :
+ParserInstance::ParserInstance(
+	const std::shared_ptr< CompiledScript >& script,
+	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
+	idhan::js::UrlStateLookup lookup ) :
   m_script( script ),
-  m_runtime( idhan::js::requireJS( idhan::js::installBindings( std::make_shared< idhan::js::IDHANJSRuntime >() ) ) ),
+  m_runtime( idhan::js::requireJS( idhan::js::installBindings( std::move( runtime ), std::move( lookup ) ) ) ),
   m_module( idhan::js::requireJS( loadBytecode().and_then( idhan::js::JSModule::load ) ) )
 {}
 

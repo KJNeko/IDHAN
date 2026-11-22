@@ -46,7 +46,8 @@ runtime::Task< std::expected< std::optional< VerifiedRecordPath >, std::string >
 
 runtime::Task< std::expected< std::optional< VerifiedRecordPath >, std::string > > findPresentRecordFilePath(
 	db::DBContext& db,
-	const RecordID record_id )
+	const RecordID record_id,
+	const MissingRecordPolicy missing )
 {
 	auto resolved { co_await findRecordFilePath( db, record_id ) };
 	if ( !resolved ) co_return std::unexpected( resolved.error() );
@@ -76,7 +77,9 @@ runtime::Task< std::expected< std::optional< VerifiedRecordPath >, std::string >
 	if ( !status_e.has_value() || !std::filesystem::is_regular_file( status_e.value() ) )
 	{
 		(void)co_await location.close();
-		co_await db::detachMissingRecordFile( db, record_id, location.clusterId() );
+		if ( missing == MissingRecordPolicy::detach )
+			co_await db::detachMissingRecordFile( db, record_id, location.clusterId() );
+
 		co_return std::optional< VerifiedRecordPath > {};
 	}
 

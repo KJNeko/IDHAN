@@ -11,6 +11,7 @@ namespace idhan::js
 {
 
 class Blob;
+class JSObject;
 class WritableStream;
 
 class ImportableFile final
@@ -30,7 +31,9 @@ class ImportableFile final
 
 	[[= Method( "finish" )]] std::shared_ptr< Blob > finish();
 
-	static std::expected< void, JSException > install( const std::shared_ptr< IDHANJSRuntime >& runtime );
+	static std::expected< void, JSException > install(
+		const std::shared_ptr< IDHANJSRuntime >& runtime,
+		const JSObject& idhan_namespace );
 };
 
 } // namespace idhan::js
