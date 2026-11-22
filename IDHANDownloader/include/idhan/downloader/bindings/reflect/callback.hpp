@@ -9,6 +9,11 @@
 namespace idhan::js
 {
 
+inline JSValue illegalConstructor( JSContext* context, JSValueConst, int, JSValueConst* )
+{
+	return JS_ThrowTypeError( context, "Illegal constructor" );
+}
+
 //! Throws the JS equivalent of a native exception on ctx and returns JS_EXCEPTION.
 inline JSValue throwNativeException( JSContext* ctx, const std::exception_ptr& error )
 {

@@ -31,9 +31,4 @@ inline JSValueHandle rejectStreamPromise( const JSObject& receiver, const char* 
 	return completeStreamPromise( context, std::unexpected { JSException::typeError( context, message ) } );
 }
 
-inline JSValue illegalStreamConstructor( JSContext* context, JSValueConst, int, JSValueConst* )
-{
-	return JS_ThrowTypeError( context, "Illegal constructor" );
-}
-
 } // namespace idhan::js::fetch

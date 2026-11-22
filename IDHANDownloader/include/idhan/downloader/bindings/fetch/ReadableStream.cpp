@@ -1,7 +1,7 @@
 #include "ReadableStream.hpp"
 
+#include "ByteStreamSource.hpp"
 #include "ReadableStreamDefaultReader.hpp"
-#include "ResponseBody.hpp"
 #include "StreamPromise.hpp"
 
 #include <stdexcept>
@@ -31,7 +31,7 @@ class ReadableStreamIterator
 	}
 };
 
-ReadableStream::ReadableStream( std::shared_ptr< network::ResponseBody > source ) : m_source( std::move( source ) )
+ReadableStream::ReadableStream( std::shared_ptr< ByteStreamSource > source ) : m_source( std::move( source ) )
 {}
 
 ReadableStream::~ReadableStream()
@@ -88,7 +88,7 @@ std::shared_ptr< ReadableStreamIterator > ReadableStream::values()
 	return std::make_shared< ReadableStreamIterator >( lock( true ) );
 }
 
-std::shared_ptr< network::ResponseBody > ReadableStream::consume()
+std::shared_ptr< ByteStreamSource > ReadableStream::consume()
 {
 	if ( m_used || m_locked ) return {};
 
@@ -149,10 +149,10 @@ static std::expected< void, JSException > installStreamIterator(
 
 std::expected< void, JSException > ReadableStream::install( const std::shared_ptr< IDHANJSRuntime >& runtime )
 {
-	auto reader_e { installClassBindings< ReadableStreamDefaultReader >( runtime, illegalStreamConstructor, 0 ) };
+	auto reader_e { installClassBindings< ReadableStreamDefaultReader >( runtime ) };
 	if ( !reader_e.has_value() ) return reader_e;
 
-	auto stream_e { installClassBindings< ReadableStream >( runtime, illegalStreamConstructor, 0 ) };
+	auto stream_e { installClassBindings< ReadableStream >( runtime ) };
 	if ( !stream_e.has_value() ) return stream_e;
 
 	auto symbol_e { asyncIteratorSymbol( runtime ) };

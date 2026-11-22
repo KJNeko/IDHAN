@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <memory>
 #include <meta>
@@ -138,11 +139,23 @@ JSValue invokeMethodUnchecked( JSContext* ctx, JSValueConst this_value, int argu
 {
 	if constexpr ( std::meta::is_class_member( member ) && !std::meta::is_static_member( member ) )
 	{
-		auto* handle { bindingHandle< T >( ctx, this_value ) };
+		if constexpr ( requires {
+						   { T::bindingReceiver( ctx, this_value ) } -> std::same_as< std::shared_ptr< T > >;
+					   } )
+		{
+			auto instance { T::bindingReceiver( ctx, this_value ) };
+			if ( !instance ) return JS_EXCEPTION;
 
-		if ( handle == nullptr ) return JS_EXCEPTION;
+			return invokeMethodWithInstance< T, member >( ctx, this_value, argument_count, arguments, instance );
+		}
+		else
+		{
+			auto* handle { bindingHandle< T >( ctx, this_value ) };
+			if ( handle == nullptr ) return JS_EXCEPTION;
 
-		return invokeMethodWithInstance< T, member >( ctx, this_value, argument_count, arguments, handle->m_instance );
+			return invokeMethodWithInstance< T, member >(
+				ctx, this_value, argument_count, arguments, handle->m_instance );
+		}
 	}
 	else
 	{

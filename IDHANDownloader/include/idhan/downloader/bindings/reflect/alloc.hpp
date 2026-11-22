@@ -67,7 +67,8 @@ std::expected< std::unique_ptr< T >, JSException > allocJSObjectConverted(
 	}
 	else
 	{
-		using Argument = std::remove_cvref_t< typename[:std::meta::type_of( parameters[ ParamIndex ] ):] >;
+		using Parameter = typename[:std::meta::type_of( parameters[ ParamIndex ] ):];
+		using Argument = std::remove_cvref_t< Parameter >;
 
 		const JSValueConst value { ParamIndex < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED };
 		auto argument_e { convertFromJS< Argument >( ctx, value ) };
@@ -77,11 +78,14 @@ std::expected< std::unique_ptr< T >, JSException > allocJSObjectConverted(
 			return std::unexpected { std::move( argument_e.error() ) };
 		}
 
+		auto& argument { *argument_e };
+
 		return allocJSObjectConverted< T, constructor, ParamIndex + 1 >(
 			ctx,
 			argument_count,
 			arguments,
-			std::forward< Converted >( converted )..., std::move( *argument_e ) );
+			std::forward< Converted >( converted )...,
+			std::forward< Parameter >( argument ) );
 	}
 }
 
@@ -89,17 +93,9 @@ template < typename T >
 std::expected< std::unique_ptr< T >, JSException > createFromArgs( JSContext* ctx, int argc, JSValueConst* args )
 {
 	static constexpr auto constructors { getConstructorBindings( ^^T ) };
-	constexpr auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
+	static_assert( !constructors.empty(), "A reflected JavaScript constructor requires a Constructor annotation" );
 
-	if constexpr ( constructors.empty() )
-	{
-		if constexpr ( std::is_default_constructible_v< T > ) return std::make_unique< T >();
-
-		JS_ThrowTypeError( ctx, "No public constructor for %s", class_name );
-
-		return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
-	}
-	else if constexpr ( constructors.size() == 1 )
+	if constexpr ( constructors.size() == 1 )
 	{
 		return allocJSObjectConverted< T, constructors[ 0 ] >( ctx, argc, args );
 	}
@@ -107,6 +103,7 @@ std::expected< std::unique_ptr< T >, JSException > createFromArgs( JSContext* ct
 	{
 		std::optional< std::size_t > selected;
 		std::size_t index {};
+		constexpr auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
 		const auto effective_count { std::min( static_cast< std::size_t >( argc ), maximumArgumentCount( ^^T ) ) };
 
 		template for ( constexpr auto constructor : constructors )

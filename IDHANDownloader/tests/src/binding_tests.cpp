@@ -14,6 +14,10 @@ namespace idhan::downloader::tests::objects
 
 struct BindingChild
 {
+	[[= js::Constructor {}]] BindingChild() = default;
+
+	explicit BindingChild( int count ) : m_count( count ) {}
+
 	[[= js::Getter( "count" )]] int m_count {};
 
 	[[= js::Method( "bump" )]] void bump() { ++m_count; }
@@ -21,6 +25,8 @@ struct BindingChild
 
 struct BindingParent
 {
+	[[= js::Constructor {}]] BindingParent() = default;
+
 	[[= js::Getter( "child" )]][ [= js::Setter( "child" )] ] std::shared_ptr< BindingChild > m_child;
 	[[= js::Getter( "count" )]][ [= js::Setter( "count" )] ] int m_count {};
 
@@ -38,6 +44,8 @@ struct BindingHiddenChild
 
 struct BindingHiddenOwner
 {
+	[[= js::Constructor {}]] BindingHiddenOwner() = default;
+
 	[[= js::Getter( "hidden" )]] std::shared_ptr< BindingHiddenChild > m_hidden {
 		std::make_shared< BindingHiddenChild >()
 	};
@@ -319,6 +327,7 @@ TEST( DownloaderBindings, ObjectMemberSetterSharesAssignedWrapper )
 	script += R"JS(
         const parent = new BindingParent();
         const child = new BindingChild();
+        check(new BindingChild(42).count === 0, "An unannotated constructor accepted JavaScript arguments");
 
         parent.child = child;
         check(parent.child === child, "Assigned wrapper was not returned");

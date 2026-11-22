@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 
+#include "../reflect/Constructor.hpp"
 #include "../reflect/Method.hpp"
 
 namespace idhan::js
@@ -24,6 +25,8 @@ class Headers
 	}
 
   public:
+
+	[[= Constructor {}]] Headers() = default;
 
 	[[= js::Method( "set" )]] void set( const std::string& name, std::string value )
 	{

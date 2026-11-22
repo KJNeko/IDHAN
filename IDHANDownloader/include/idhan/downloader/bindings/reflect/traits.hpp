@@ -59,6 +59,20 @@ consteval bool isBindingClass( const std::meta::info type )
 	return false;
 }
 
+consteval auto getBindingBases( const std::meta::info type )
+{
+	std::vector< std::meta::info > bases;
+
+	for ( const auto base : std::meta::bases_of( type, std::meta::access_context::current() ) )
+	{
+		const auto base_type { std::meta::type_of( base ) };
+
+		if ( isBindingClass( base_type ) ) bases.push_back( base_type );
+	}
+
+	return std::define_static_array( bases );
+}
+
 consteval bool isCoroutineType( const std::meta::info type )
 {
 	return isSpecializationOf( type, ^^folly::coro::Task );

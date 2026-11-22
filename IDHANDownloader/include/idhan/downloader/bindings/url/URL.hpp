@@ -7,6 +7,7 @@
 #include <string_view>
 #include <utility>
 
+#include "../reflect/Constructor.hpp"
 #include "../reflect/GetSet.hpp"
 #include "../reflect/Method.hpp"
 #include "URLSearchParams.hpp"
@@ -23,7 +24,9 @@ class URL
 
   public:
 
-	explicit URL( const std::string& input, const std::optional< std::string >& base = std::nullopt );
+	[[= idhan::js::Constructor {}]] explicit URL(
+		const std::string& input,
+		const std::optional< std::string >& base = std::nullopt );
 	URL( const URL& ) = delete;
 	URL& operator=( const URL& ) = delete;
 	URL( URL&& other ) noexcept;

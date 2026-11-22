@@ -8,14 +8,10 @@
 #include "idhan/downloader/bindings/reflect/Method.hpp"
 #include "idhan/downloader/handles/JSObject.hpp"
 
-namespace idhan::network
-{
-class ResponseBody;
-}
-
 namespace idhan::js::fetch
 {
 
+class ByteStreamSource;
 class ReadableStreamDefaultReader;
 class ReadableStreamIterator;
 
@@ -23,7 +19,7 @@ class ReadableStream : public std::enable_shared_from_this< ReadableStream >
 {
 	friend class ReadableStreamDefaultReader;
 
-	std::shared_ptr< network::ResponseBody > m_source;
+	std::shared_ptr< ByteStreamSource > m_source;
 	std::exception_ptr m_error {};
 	bool m_used {};
 	bool m_locked {};
@@ -32,7 +28,7 @@ class ReadableStream : public std::enable_shared_from_this< ReadableStream >
 
   public:
 
-	explicit ReadableStream( std::shared_ptr< network::ResponseBody > source );
+	explicit ReadableStream( std::shared_ptr< ByteStreamSource > source );
 	~ReadableStream();
 
 	[[= Getter( "locked" )]] bool locked() const noexcept { return m_locked; }
@@ -45,7 +41,7 @@ class ReadableStream : public std::enable_shared_from_this< ReadableStream >
 	[[= Method( "cancel" )]] JSValueHandle cancel( const JSObject& receiver );
 	std::shared_ptr< ReadableStreamIterator > values();
 
-	std::shared_ptr< network::ResponseBody > consume();
+	std::shared_ptr< ByteStreamSource > consume();
 	void cancelSource();
 
 	static std::expected< void, JSException > install( const std::shared_ptr< IDHANJSRuntime >& runtime );

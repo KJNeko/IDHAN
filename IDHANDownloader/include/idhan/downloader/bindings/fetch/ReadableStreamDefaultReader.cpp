@@ -1,7 +1,7 @@
 #include "ReadableStreamDefaultReader.hpp"
 
+#include "ByteStreamSource.hpp"
 #include "ReadableStream.hpp"
-#include "ResponseBody.hpp"
 #include "StreamPromise.hpp"
 
 #include <folly/CancellationToken.h>

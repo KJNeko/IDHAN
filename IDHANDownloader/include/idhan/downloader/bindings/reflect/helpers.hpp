@@ -5,6 +5,8 @@
 #include <optional>
 #include <vector>
 
+#include "Constructor.hpp"
+
 namespace idhan::js
 {
 
@@ -24,6 +26,8 @@ consteval auto getConstructorBindings( const std::meta::info type )
 		if ( std::meta::is_copy_constructor( member ) ) continue;
 
 		if ( std::meta::is_move_constructor( member ) ) continue;
+
+		if ( std::meta::annotations_of_with_type( member, ^^Constructor ).empty() ) continue;
 
 		constructors.push_back( member );
 	}

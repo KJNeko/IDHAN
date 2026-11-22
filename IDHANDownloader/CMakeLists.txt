@@ -14,7 +14,7 @@ target_link_libraries(
 		PUBLIC IDHANQuickJS ada::ada Jsoncpp_lib simdjson::simdjson CURL::libcurl Folly::folly_executors_cpu_thread_pool_executor
 		Folly::folly_io_async_async_base Folly::folly_coro_task Folly::folly_coro_baton Folly::folly_coro_async_scope Folly::folly_coro_mutex
 		Folly::folly_coro_blocking_wait Folly::folly_executors_sequenced_executor Folly::folly_io_async_scoped_event_base_thread
-		PRIVATE IDHAN lexbor_static spdlog::spdlog OpenSSL::Crypto)
+		PRIVATE IDHAN IDHANRuntime lexbor_static spdlog::spdlog OpenSSL::Crypto)
 target_include_directories(IDHANDownloader SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/dependencies/ada/include)
 
 # quickjs-libc is intentionally omitted. It provides the std/os host APIs,

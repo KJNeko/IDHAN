@@ -39,7 +39,7 @@ static JSValue convertFromNative( JSContext* ctx, ResponseJson&& body )
 	return JS_ParseJSON( ctx, body.text.data(), body.text.size(), "<response body>" );
 }
 
-static folly::coro::Task< std::string > readText( std::shared_ptr< network::ResponseBody > source )
+static folly::coro::Task< std::string > readText( std::shared_ptr< ByteStreamSource > source )
 {
 	std::string text {};
 	for ( auto chunk = co_await source->read(); !chunk.empty(); chunk = co_await source->read() )
@@ -48,7 +48,7 @@ static folly::coro::Task< std::string > readText( std::shared_ptr< network::Resp
 	co_return text;
 }
 
-static folly::coro::Task< ResponseBuffer > readBuffer( std::shared_ptr< network::ResponseBody > source )
+static folly::coro::Task< ResponseBuffer > readBuffer( std::shared_ptr< ByteStreamSource > source )
 {
 	auto bytes { co_await source->read() };
 	for ( auto chunk = co_await source->read(); !chunk.empty(); chunk = co_await source->read() )
@@ -57,7 +57,7 @@ static folly::coro::Task< ResponseBuffer > readBuffer( std::shared_ptr< network:
 	co_return ResponseBuffer { std::move( bytes ) };
 }
 
-static folly::coro::Task< ResponseJson > readJson( std::shared_ptr< network::ResponseBody > source )
+static folly::coro::Task< ResponseJson > readJson( std::shared_ptr< ByteStreamSource > source )
 {
 	co_return ResponseJson { co_await readText( std::move( source ) ) };
 }
@@ -79,7 +79,7 @@ struct Response
 	template < typename T >
 	JSValueHandle consume(
 		const JSObject& receiver,
-		folly::coro::Task< T > ( *read )( std::shared_ptr< network::ResponseBody > ) )
+		folly::coro::Task< T > ( *read )( std::shared_ptr< ByteStreamSource > ) )
 	{
 		auto source { m_body->consume() };
 		if ( !source ) return rejectStreamPromise( receiver, "Response body is already used or locked" );
@@ -123,7 +123,7 @@ std::expected< void, JSException > installBindings( std::shared_ptr< IDHANJSRunt
 	auto stream_e { ReadableStream::install( ctx ) };
 	if ( !stream_e.has_value() ) return stream_e;
 
-	auto response_e { installClassBindings< Response >( ctx, illegalStreamConstructor, 0 ) };
+	auto response_e { installClassBindings< Response >( ctx ) };
 	if ( !response_e.has_value() ) return response_e;
 
 	return installGlobalMethods< ^^idhan::js::fetch >( ctx );

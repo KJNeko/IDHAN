@@ -10,10 +10,12 @@
 #include <string_view>
 #include <vector>
 
+#include "ByteStreamSource.hpp"
+
 namespace idhan::network
 {
 
-class ResponseBody
+class ResponseBody : public js::fetch::ByteStreamSource
 {
 	std::mutex m_mutex;
 	folly::coro::Baton m_ready;
@@ -35,9 +37,9 @@ class ResponseBody
 	std::function< void() > abort;
 
 	PushResult push( std::span< const std::byte > bytes );
-	folly::coro::Task< std::vector< std::byte > > read();
+	folly::coro::Task< std::vector< std::byte > > read() override;
 	void finish( std::string_view error = {} );
-	void cancel();
+	void cancel() override;
 };
 
 } // namespace idhan::network

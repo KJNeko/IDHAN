@@ -79,8 +79,11 @@ method's receiver stays alive until its promise settles.
 
 The same header provides `installClassBindings<T>(runtime)` to register a native
 class, install its annotated members on its prototype or constructor, and expose
-its constructor globally. It also accepts a custom constructor callback and
-JavaScript constructor arity as its second and third arguments.
+its constructor globally. Mark each public C++ constructor that JavaScript
+can call with `[[= idhan::js::Constructor {}]]`. By default, classes without an
+annotated constructor can only be instantiated by the host. The installer also
+accepts a custom constructor callback and JavaScript constructor arity as its
+second and third arguments.
 
 ## Library layout
 
