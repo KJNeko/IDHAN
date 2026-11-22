@@ -1,4 +1,4 @@
-import {bindParser} from "../packages/sdk/runtime.js";
+import {bindParser, probeParser, type Invocation, type NativeHost} from "../packages/sdk/runtime.js";
 import {applyOptions, discovery, generator, parser} from "../packages/sdk/decorators.js";
 import type {DiscoveryInput, DiscoveryResult, GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
@@ -187,12 +187,10 @@ export default class HyShare {
 
 		const source = new URL(`/view/${found.hash}`, response.url);
 		const file = new URL(`/file/${found.hash}`, response.url);
-		session.queueImport(
+		const staged = await session.downloadFile(file.href, source.href);
+		await session.import(
+			staged,
 			{
-				request: {
-					url: file.href,
-					referer: source.href
-				},
 				filename: `${found.hash}${found.ext}`,
 				urls: [
 					{
@@ -223,3 +221,7 @@ export default class HyShare {
 }
 
 export const run = bindParser(HyShare);
+
+export function probe(input: Invocation, host: NativeHost) {
+	return probeParser(HyShare, input, host);
+}

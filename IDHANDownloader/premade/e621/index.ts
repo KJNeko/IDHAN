@@ -290,12 +290,10 @@ export default class E621 {
 			}
 		}
 
-		session.queueImport(
+		const staged = await session.downloadFile(file.href, source.href);
+		await session.import(
+			staged,
 			{
-				request: {
-					url: file.href,
-					referer: source.href
-				},
 				filename: v.filename(file),
 				urls: [
 					{

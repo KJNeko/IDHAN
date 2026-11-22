@@ -27,6 +27,12 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 		long total {};
 	};
 
+	struct Request
+	{
+		std::string url;
+		std::vector< std::pair< std::string, std::string > > headers {};
+	};
+
 	struct Response
 	{
 		long status {};
@@ -44,6 +50,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	NetworkContext& operator=( const NetworkContext& ) = delete;
 
 	folly::coro::Task< std::expected< Response, std::string > > get( std::string url );
+	folly::coro::Task< std::expected< Response, std::string > > request( Request request );
 	void shutdown();
 
   private:

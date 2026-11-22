@@ -328,45 +328,50 @@ export default class Pixiv {
 			`creator:${found.author.name}`
 		])];
 
+		const failures: unknown[] = [];
 		for (let page = 0; page < pageCount; ++page) {
 			const file = pageUrl(found.original, page);
-			session.queueImport(
-				{
-					request: {
-						url: file.href,
-						referer: source.href
-					},
-					filename: v.filename(file),
-					urls: [
-						{
-							url: source.href,
-							type: "post"
+			try {
+				const staged = await session.downloadFile(file.href, source.href);
+				await session.import(
+					staged,
+					{
+						filename: v.filename(file),
+						urls: [
+							{
+								url: source.href,
+								type: "post"
+							},
+							{
+								url: file.href,
+								type: "file"
+							}
+						],
+						discoveredUrls: [],
+						tags: {
+							pixiv: tags
 						},
-						{
-							url: file.href,
-							type: "file"
-						}
-					],
-					discoveredUrls: [],
-					tags: {
-						pixiv: tags
-					},
-					metadata: {
-						site: "pixiv",
-						postId: id,
-						page,
-						pageCount,
-						title: found.title,
-						authorId: found.author.id,
-						authorName: found.author.name,
-						authorAccount: found.author.account,
-						uploadedAt: found.uploaded,
-						rating: found.rating,
-						aiType: found.aiType,
-					},
-				}
-			);
+						metadata: {
+							site: "pixiv",
+							postId: id,
+							page,
+							pageCount,
+							title: found.title,
+							authorId: found.author.id,
+							authorName: found.author.name,
+							authorAccount: found.author.account,
+							uploadedAt: found.uploaded,
+							rating: found.rating,
+							aiType: found.aiType,
+						},
+					}
+				);
+			} catch (error) {
+				failures.push(error);
+			}
 		}
+		if (failures.length > 0)
+			throw new AggregateError(failures, `Pixiv page imports failed: ${String(failures[0])}`);
 	}
 }
 

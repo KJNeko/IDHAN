@@ -36,8 +36,17 @@ endif ()
 
 if (BUILD_IDHAN_DOWNLOADER_TESTER)
 	AddFGLExecutable(IDHANDownloaderScriptTester ${CMAKE_CURRENT_SOURCE_DIR}/tester)
-	target_link_libraries(IDHANDownloaderScriptTester PRIVATE IDHANDownloader spdlog::spdlog)
-	add_dependencies(IDHANDownloaderScriptTester IDHANDownloaderAssets)
+	target_compile_definitions(IDHANDownloaderScriptTester PRIVATE IDHAN_DOWNLOADER_PARSER_DIR="${IDHAN_DOWNLOADER_PARSER_DIR}")
+	target_link_libraries(IDHANDownloaderScriptTester PRIVATE IDHANDownloader IDHAN IDHANRuntime
+			Folly::folly_executors_serial_executor Folly::folly_coro_sleep spdlog::spdlog)
+	add_custom_target(IDHANDownloaderScriptTesterSecrets
+			COMMAND ${CMAKE_COMMAND}
+			"-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tester/secrets.json"
+			"-DEXAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/premade/secrets.example.json"
+			"-DDESTINATION=$<TARGET_FILE_DIR:IDHANDownloaderScriptTester>/secrets.json"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageTesterSecrets.cmake"
+			VERBATIM)
+	add_dependencies(IDHANDownloaderScriptTester IDHANDownloaderAssets IDHANDownloaderScriptTesterSecrets)
 endif ()
 
 if (IDHAN_DOWNLOADER_BUILD_TESTS)

@@ -46,34 +46,52 @@ for (const scenario of ['folder', 'single file', 'corrupt file', 'storage failur
         const operations = [];
         const stored = [];
         const failures = [];
+        const before = globalThis.idhan;
+        globalThis.idhan = {
+            async createFile() {
+                const staged = {
+                    writable: {
+                        async write(chunk) {
+                            operations.push('write');
+                            imports.get(staged).push(Buffer.from(chunk));
+                        },
+                        async abort() {
+                            operations.push('abort');
+                            imports.delete(staged);
+                        }
+                    }
+                };
+                operations.push('open');
+                imports.set(staged, []);
+                return staged;
+            }
+        };
+        t.after(() => {
+            globalThis.idhan = before;
+        });
         const host = {
             secrets: () => ({}),
             parserState: () => state,
-            async importDirect(options, chunk) {
-                const {id, operation} = options;
-                operations.push(operation);
-                if (operation === 'open') imports.set(id, {url: options.url, chunks: []});
-                else if (operation === 'write') imports.get(id).chunks.push(Buffer.from(chunk));
-                else if (operation === 'abort') imports.delete(id);
-                else if (operation === 'finish') {
-                    const file = imports.get(id);
-                    if (failures.length === 0) {
-                        const error = scenario === 'storage failure' ? 'disk full'
-                            : `Downloaded file has an unrecognised MIME type: ${file.url}`;
-                        // The native host records the file's import failure before rejecting finish.
-                        failures.push({url: file.url, error});
-                        throw new Error(error);
-                    }
-                    stored.push(Buffer.concat(file.chunks).toString());
-                    imports.delete(id);
-                } else assert.fail(`Unexpected direct import operation: ${operation}`);
+            async import(file, metadata) {
+                operations.push('import');
+                const url = metadata.urls[0].url;
+                if (failures.length === 0) {
+                    const error = scenario === 'storage failure' ? 'disk full'
+                        : `Downloaded file has an unrecognised MIME type: ${url}`;
+                    // The native host records the failure before rejecting import.
+                    failures.push({url, error});
+                    throw new Error(error);
+                }
+                stored.push(Buffer.concat(imports.get(file)).toString());
+                imports.delete(file);
+                return {existing: false};
             }
         };
         const run = parser.run({url, domain: 'https://mega.nz', operation: 'shared', params: {url}, options: {}}, host);
         if (scenario === 'corrupt file') {
             await assert.rejects(run, /MAC verification failed/);
             assert.deepEqual(failures, []);
-            assert.ok(!operations.includes('finish'));
+            assert.ok(!operations.includes('import'));
         } else {
             await run;
             assert.equal(failures.length, 1);

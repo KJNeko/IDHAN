@@ -6,7 +6,8 @@ import {MegaDecryption} from './decryption.js';
 import {applyOptions, generator, option, parser} from '../packages/sdk/decorators.js';
 import type {GeneratorInput, ParserMetadata} from '../packages/sdk/parser.js';
 import {bindParser} from '../packages/sdk/runtime.js';
-import type {DirectImportWriter, DomainContext, Session} from '../packages/sdk/session.js';
+import {createFile} from '../packages/sdk/file-import.js';
+import type {DomainContext, ImportWritable, Session} from '../packages/sdk/session.js';
 import type {BoundURLClass, ParameterDefinitions} from '../packages/sdk/url-class.js';
 
 const parameters = {
@@ -174,7 +175,7 @@ async function downloadChunks(
 	location: DownloadLocation,
 	options: DownloadOptions,
 	decryption: MegaDecryption,
-	writer: DirectImportWriter,
+	writer: ImportWritable,
 	session: Session
 ): Promise<void> {
 	const ranges = chunkRanges(location.size, options.maxChunkSize);
@@ -187,7 +188,10 @@ async function downloadChunks(
 		const ciphertext = await window.shift()!;
 		if (started < ranges.length) window.push(startChunk(file, location, ranges[started++]!, session));
 
-		await writer.write(await decryption.decrypt(ciphertext));
+		const plaintext = await decryption.decrypt(ciphertext);
+		const writeSize = 1024 * 1024;
+		for (let offset = 0; offset < plaintext.length; offset += writeSize)
+			await writer.write(plaintext.subarray(offset, offset + writeSize));
 	}
 }
 
@@ -196,30 +200,26 @@ async function importFile(file: File, source: string, path: string, session: Ses
 	if (!file.key) throw new Error('MEGA file has no decryption key');
 	const decryption = await MegaDecryption.create(file.key);
 	const location = await locateDownload(file);
-	const writer = await session.importDirect({
-		url: source,
-		filename: file.name,
-		urls: [{url: source, type: 'post'}],
-		discoveredUrls: [],
-		tags: {},
-		metadata: {megaPath: path, megaSize: file.size}
-	});
+	const staged = await createFile();
+	const writer = staged.writable;
 	try {
 		await downloadChunks(file, location, options, decryption, writer, session);
 		await decryption.verify();
-		try {
-			await writer.finish();
-		} catch {
-			// The host reports import failures (including unknown MIME types), and the writer discards
-			// the rejected file. Keep processing the remaining folder entries.
-		}
 	} catch (error) {
-		try {
-			await writer.abort();
-		} catch {
-			// Preserve the original download or storage failure.
-		}
+		await writer.abort().catch(() => undefined);
 		throw error;
+	}
+
+	try {
+		await session.import(staged, {
+			filename: file.name,
+			urls: [{url: source, type: 'post'}],
+			discoveredUrls: [],
+			tags: {},
+			metadata: {megaPath: path, megaSize: file.size}
+		});
+	} catch {
+		await writer.abort().catch(() => undefined);
 	}
 }
 

@@ -146,21 +146,19 @@ function mediaOrigin(site: URL, configured: string): URL {
 	return url;
 }
 
-function importFile(
+async function importFile(
 	session: Session,
 	file: File,
 	source: URL,
 	metadata: Record<string, MetadataValue>,
 	configuredOrigin: string,
-): void {
+): Promise<void> {
 	const url = new URL(`/data${file.path}`, mediaOrigin(source, configuredOrigin));
 	url.searchParams.set("f", file.name);
-	session.queueImport(
+	const staged = await session.downloadFile(url.href, source.href);
+	await session.import(
+		staged,
 		{
-			request: {
-				url: url.href,
-				referer: source.href
-			},
 			postedAt: v.postedAt(metadata.published, "published"),
 			filename: file.name,
 			urls: [
@@ -286,30 +284,24 @@ export default class Pawchive {
 			added: found.added,
 		};
 
-		if (found.file !== null) {
-			importFile(
-				session,
-				found.file,
-				source,
-				metadata,
-				this.mediaOrigin
-			);
-		}
-
+		const files: { file: File; metadata: Record<string, MetadataValue> }[] =
+			found.file === null ? [] : [{file: found.file, metadata}];
 		if (this.importAttachments) {
 			for (const [attachment, file] of found.attachments.entries()) {
-				importFile(
-					session,
-					file,
-					source,
-					{
-						...metadata,
-						attachment
-					},
-					this.mediaOrigin
-				);
+				files.push({file, metadata: {...metadata, attachment}});
 			}
 		}
+
+		const failures: unknown[] = [];
+		for (const entry of files) {
+			try {
+				await importFile(session, entry.file, source, entry.metadata, this.mediaOrigin);
+			} catch (error) {
+				failures.push(error);
+			}
+		}
+		if (failures.length > 0)
+			throw new AggregateError(failures, `Pawchive file imports failed: ${String(failures[0])}`);
 	}
 }
 

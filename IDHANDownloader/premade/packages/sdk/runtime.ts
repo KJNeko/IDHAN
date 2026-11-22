@@ -1,7 +1,8 @@
 import type {
-	DirectFileImport,
-	ImportHandle,
-	DirectImportWriter,
+	FileRequest,
+	FileStream,
+	ImportableFile,
+	ImportOutcome,
 	DomainContext,
 	FileImport,
 	MetadataValue,
@@ -9,7 +10,7 @@ import type {
 	RequestOptions,
 	Session
 } from "./session.js";
-import {importDirect} from "./direct-import.js";
+import {downloadFile} from "./file-import.js";
 import type {ParserMetadata} from "./parser.js";
 import {CompiledURLClassPattern} from "./url-class-pattern.js";
 import type {ParameterDefinitions} from "./url-class.js";
@@ -30,9 +31,9 @@ export interface NativeHost {
 
 	delay?(milliseconds: number): Promise<void>;
 
-	queueImport(options: FileImport | { request: { url: string }; requireFile: boolean }): ImportHandle;
+	requestStream(options: FileRequest): Promise<FileStream>;
 
-	importDirect(options: Readonly<Record<string, unknown>>, chunk?: Uint8Array): Promise<void>;
+	import(file: ImportableFile, metadata: FileImport): Promise<ImportOutcome>;
 
 	follow(options: { url: string; tags?: Readonly<Record<string, readonly string[]>> }): unknown;
 }
@@ -165,12 +166,17 @@ class NativeSession implements Session {
 		await this.host.follow(options);
 	}
 
-	importDirect(options: DirectFileImport): Promise<DirectImportWriter> {
-		return importDirect(this.host, options);
+	downloadFile(url: string, referer?: string): Promise<ImportableFile> {
+		const request: FileRequest = {url};
+		if (referer !== undefined) request.referer = referer;
+		if (this.site.authorization !== undefined && new URL(url).origin === this.domain)
+			request.headers = {Authorization: this.site.authorization};
+
+		return downloadFile(request, options => this.host.requestStream(options));
 	}
 
-	queueImport(options: FileImport): ImportHandle {
-		return this.host.queueImport(options);
+	import(file: ImportableFile, metadata: FileImport): Promise<ImportOutcome> {
+		return this.host.import(file, metadata);
 	}
 }
 
@@ -332,7 +338,7 @@ export function bindParser(Parser: ParserConstructor) {
 			}
 		}
 
-		host.queueImport({request: {url: input.url}, requireFile: true});
+		await importUrl(host, input.url);
 	};
 }
 
@@ -359,4 +365,16 @@ export async function probeParser(Parser: ParserConstructor, input: Invocation, 
 	}
 
 	return null;
+}
+
+export async function importUrl(host: NativeHost, source: string): Promise<void> {
+	const url = new URL(source);
+	const file = await downloadFile({url: url.href}, options => host.requestStream(options));
+	await host.import(file, {
+		filename: url.pathname.slice(url.pathname.lastIndexOf("/") + 1) || url.hostname,
+		urls: [{url: url.href, type: "file"}],
+		discoveredUrls: [],
+		tags: {},
+		metadata: {}
+	});
 }

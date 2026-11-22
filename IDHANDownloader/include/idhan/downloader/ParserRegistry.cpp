@@ -77,3 +77,14 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const std::string& url 
 
 	return std::nullopt;
 }
+
+std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts() const
+{
+	std::vector< std::shared_ptr< ParserScript > > scripts;
+	for ( const auto& entry : m_parsers )
+	{
+		if ( entry.manifest && !entry.manifest->m_discoveries.empty() ) scripts.push_back( entry.script );
+	}
+
+	return scripts;
+}

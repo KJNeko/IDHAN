@@ -2,18 +2,10 @@ export interface ImportOutcome {
 	readonly existing: boolean;
 }
 
-export interface ImportHandle {
-	/** Created lazily on first access. Resolves after persistence; repeated reads return the same promise. */
-	readonly importFinished: Promise<ImportOutcome>;
-}
-
-export interface RequestOptions {
-	url: string;
+export interface RequestOptions extends FileRequest {
 	responseType: "text";
 	/** Return HTTP error responses to the caller, including a discovery probe's expected 404. */
 	allowHttpErrors?: boolean;
-	referer?: string;
-	headers?: Readonly<Record<string, string>>;
 }
 
 export type MetadataValue = string | number | boolean | null
@@ -31,10 +23,6 @@ export interface TextResponse {
 export interface FileImport {
 	/** Source post publication time as integer Unix seconds; omit when the site supplies no date. */
 	postedAt?: number | undefined;
-	request: {
-		url: string;
-		referer: string
-	};
 	filename: string;
 	urls: readonly {
 		url: string;
@@ -45,24 +33,24 @@ export interface FileImport {
 	metadata: Readonly<Record<string, MetadataValue>>;
 }
 
-export type ImportBytes = Uint8Array | ArrayBuffer;
-
-/** An IDHAN-managed temporary file. Unfinished writers are discarded on invocation teardown. */
-export interface DirectImportWriter {
-	/** Appends bytes in call order. Keep the supplied buffer unchanged until this promise resolves. */
-	write(data: ImportBytes): Promise<void>;
-
-	/** Finalizes the file and imports its record. Call only after producer integrity checks pass. */
-	finish(): Promise<void>;
-
-	/** Discards partial data. Repeated aborts are harmless. */
+export interface ImportWritable {
+	write(chunk: Uint8Array): Promise<void>;
 	abort(): Promise<void>;
 }
 
-export type DirectFileImport = Omit<FileImport, "request"> & {
-	/** Provenance URL; defaults to the current parser URL. Never treated as a direct file URL. */
-	url?: string;
-};
+export interface ImportableFile {
+	readonly writable: ImportWritable | null;
+}
+
+export interface FileRequest {
+	url: string;
+	referer?: string;
+	headers?: Readonly<Record<string, string>>;
+}
+
+export interface FileStream {
+	pipeTo(destination: ImportWritable): Promise<void>;
+}
 
 /** In-memory JSON cache shared by this parser across site origins, sessions and instances. */
 export interface ParserKeyValueStore {
@@ -106,8 +94,7 @@ export interface Session extends DomainContext {
 		tags?: Readonly<Record<string, readonly string[]>>
 	}): Promise<void>;
 
-	/** Queues immediately without a promise. Read the handle's importFinished property to wait for persistence. */
-	queueImport(options: FileImport): ImportHandle;
+	downloadFile(url: string, referer?: string): Promise<ImportableFile>;
 
-	importDirect(options: DirectFileImport): Promise<DirectImportWriter>;
+	import(file: ImportableFile, metadata: FileImport): Promise<ImportOutcome>;
 }

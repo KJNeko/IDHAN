@@ -87,27 +87,24 @@ subset, not a complete WebCrypto implementation. MEGA file transfers use native
 AES-CTR and AES-CBC for decryption and MAC verification; metadata handling remains
 in MEGAJS. Run `npm run test:mega-crypto` for interoperability tests against MEGAJS.
 
-Parsers open an IDHAN-managed temporary file with
-`const writer = await session.importDirect(metadata)`. Metadata matches `import`
-without `request`; optional `url` defaults to the parser invocation URL and is
-provenance, never a direct download URL. Call `await writer.write(bytes)` to append
-an `ArrayBuffer` or `Uint8Array`, either one chunk at a time or the entire file.
-Writes run in call order and wait for storage. Keep each buffer unchanged until
-its write resolves. `finish()` finalizes the normal record import; `abort()`
-discards the temporary file. Invocation teardown also discards unfinished files.
+Use `await session.downloadFile(url, referer)` for HTTP files. It streams the
+response to an IDHAN-managed temporary file with `pipeTo()`. For bytes produced
+by the parser, open a file with `await idhan.createFile()` and await each write.
+Pass the staged file and its metadata to `session.import()` after any integrity
+checks have passed.
 
 ```ts
-const writer = await session.importDirect({
-	filename: "image.png",
-	urls: [{url: input.url!, type: "post"}],
-	discoveredUrls: [], tags: {}, metadata: {}
-});
+const file = await idhan.createFile();
 try {
-	for await (const chunk of decryptedChunks) await writer.write(chunk);
-	// The producer must complete its integrity checks before finishing the import.
-	await writer.finish();
+	for await (const chunk of decryptedChunks) await file.writable.write(chunk);
+	await verifyIntegrity();
+	await session.import(file, {
+		filename: "image.png",
+		urls: [{url: input.url!, type: "post"}],
+		discoveredUrls: [], tags: {}, metadata: {}
+	});
 } catch (error) {
-	await writer.abort();
+	await file.writable?.abort().catch(() => undefined);
 	throw error;
 }
 ```
@@ -115,5 +112,5 @@ try {
 The `mega` parser uses pinned MEGAJS 1.3.10 to import public shared files and
 folders (including links selecting a file inside a folder). Share URLs must
 include their decryption key. Files are decrypted and integrity-checked by
-MEGAJS, streamed through `importDirect`, and imported with their original names.
+MEGAJS, staged as `ImportableFile` objects, and imported with their original names.
 Folder traversal is sequential; account login and uploads are not supported.

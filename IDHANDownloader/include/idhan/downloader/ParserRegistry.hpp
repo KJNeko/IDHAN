@@ -36,5 +36,6 @@ class ParserRegistry
 
 	explicit ParserRegistry( std::filesystem::path search_dir );
 
+	[[nodiscard]] std::vector< std::shared_ptr< ParserScript > > discoveryScripts() const;
 	std::optional< ParserInfo > tryParseUrl( const std::string& test_url );
 };

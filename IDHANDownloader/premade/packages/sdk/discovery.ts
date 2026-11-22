@@ -1,5 +1,5 @@
 import type {Invocation, NativeHost, ParserConstructor} from "./runtime.js";
-import {bindParser, probeParser} from "./runtime.js";
+import {bindParser, importUrl, probeParser} from "./runtime.js";
 import type {ParserMetadata} from "./parser.js";
 import {SDK_VERSION} from "./version.js";
 
@@ -54,5 +54,5 @@ export async function run(input: Invocation, host: NativeHost): Promise<void> {
 		return;
 	}
 
-	host.queueImport({request: {url: input.url}, requireFile: true});
+	await importUrl(host, input.url);
 }

@@ -44,6 +44,11 @@ class ParserInstance
 
   public:
 
+	[[nodiscard]] std::expected< idhan::js::JSValueHandle, idhan::js::JSException > invoke(
+		const char* entry,
+		const idhan::js::JSObject& input,
+		const idhan::js::JSObject& host ) const;
+	[[nodiscard]] bool hasEntry( const char* entry ) const;
 	[[nodiscard]] ParserManifest manifest();
 	[[nodiscard]] std::vector< URLClass > urlClasses() const;
 	[[nodiscard]] bool hasManifest() const;

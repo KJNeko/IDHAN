@@ -383,6 +383,7 @@ async function importPosts(
 		names
 	);
 
+	const failures: unknown[] = [];
 	for (const post of posts) {
 		const id = String(post.id);
 		const source = postUrl(site, id);
@@ -402,10 +403,6 @@ async function importPosts(
 
 		const options =
 			{
-				request: {
-					url: file.href,
-					referer: source.href
-				},
 				postedAt: postTimestamp(post),
 				filename: file.pathname.slice(file.pathname.lastIndexOf("/") + 1),
 				urls: [
@@ -429,8 +426,15 @@ async function importPosts(
 				},
 			} as const;
 
-		context.queueImport(options);
+		try {
+			const staged = await context.downloadFile(file.href, source.href);
+			await context.import(staged, options);
+		} catch (error) {
+			failures.push(error);
+		}
 	}
+	if (failures.length > 0)
+		throw new AggregateError(failures, `Gelbooru file imports failed: ${String(failures[0])}`);
 }
 
 @parser(

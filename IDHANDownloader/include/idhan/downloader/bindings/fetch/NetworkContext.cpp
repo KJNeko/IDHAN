@@ -54,6 +54,7 @@ struct NetworkContext::Transfer
 
 	std::string hostname;
 	Response response;
+	std::unique_ptr< curl_slist, decltype( &curl_slist_free_all ) > headers { nullptr, curl_slist_free_all };
 	std::unique_ptr< CURL, decltype( &curl_easy_cleanup ) > easy { nullptr, curl_easy_cleanup };
 	folly::coro::Baton headers_ready;
 	CURLcode header_result { CURLE_OK };
@@ -312,6 +313,12 @@ CURLcode NetworkContext::configure( Transfer& transfer )
 	result = curl_easy_setopt( easy, CURLOPT_PROTOCOLS_STR, "http,https" );
 	if ( result != CURLE_OK ) return result;
 
+	if ( transfer.headers )
+	{
+		result = curl_easy_setopt( easy, CURLOPT_HTTPHEADER, transfer.headers.get() );
+		if ( result != CURLE_OK ) return result;
+	}
+
 	result = curl_easy_setopt( easy, CURLOPT_NOSIGNAL, 1L );
 	if ( result != CURLE_OK ) return result;
 
@@ -521,10 +528,15 @@ void NetworkContext::shutdown()
 
 folly::coro::Task< std::expected< NetworkContext::Response, std::string > > NetworkContext::get( std::string url )
 {
+	return request( Request { .url = std::move( url ) } );
+}
+
+folly::coro::Task< std::expected< NetworkContext::Response, std::string > > NetworkContext::request( Request request )
+{
 	const auto& token { co_await folly::coro::co_current_cancellation_token };
 	if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
 
-	const auto parsed_e { ada::parse< ada::url_aggregator >( url ) };
+	const auto parsed_e { ada::parse< ada::url_aggregator >( request.url ) };
 	if ( !parsed_e.has_value() ) co_return std::unexpected { std::string { "Invalid request URL" } };
 
 	const auto& parsed { parsed_e.value() };
@@ -532,6 +544,16 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	if ( hostname.empty() ) co_return std::unexpected { std::string { "Request URL has no hostname" } };
 
 	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
+	for ( const auto& [ name, value ] : request.headers )
+	{
+		auto* headers {
+			curl_slist_append( transfer->headers.get(), ( name + ( value.empty() ? ";" : ": " + value ) ).c_str() )
+		};
+		if ( !headers ) co_return std::unexpected { std::string { "Cannot allocate request headers" } };
+
+		if ( headers != transfer->headers.get() ) transfer->headers.reset( headers );
+	}
+
 	const auto context { shared_from_this() };
 	const std::weak_ptr< NetworkContext > weak_context { context };
 	const std::weak_ptr< Transfer > weak_transfer { transfer };
