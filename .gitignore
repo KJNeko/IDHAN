@@ -63,4 +63,3 @@ __pycache__/
 
 # Secrets
 IDHANDownloader/secrets.json
-/IDHANDownloader/tester/secrets.json

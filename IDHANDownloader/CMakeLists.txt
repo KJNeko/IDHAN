@@ -41,7 +41,7 @@ if (BUILD_IDHAN_DOWNLOADER_TESTER)
 			Folly::folly_executors_serial_executor Folly::folly_coro_sleep spdlog::spdlog)
 	add_custom_target(IDHANDownloaderScriptTesterSecrets
 			COMMAND ${CMAKE_COMMAND}
-			"-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tester/secrets.json"
+			"-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/secrets.json"
 			"-DEXAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/premade/secrets.example.json"
 			"-DDESTINATION=$<TARGET_FILE_DIR:IDHANDownloaderScriptTester>/secrets.json"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageTesterSecrets.cmake"
