@@ -21,7 +21,7 @@ struct URLClassHost
 {
 	explicit URLClassHost( simdjson::dom::element json );
 
-	std::string name;
+	std::string name {};
 	RequestRatePolicy m_request_rate {};
 	std::vector< URLClassRetry > m_retry {};
 	std::optional< std::string > m_points_to {};

@@ -34,7 +34,7 @@ struct SearchParamsBindingData
 {
 	ScopedJSAtom iterator;
 
-	explicit SearchParamsBindingData( ScopedJSAtom atom ) : iterator( std::move( atom ) ) {}
+	explicit SearchParamsBindingData( ScopedJSAtom atom ) noexcept : iterator( std::move( atom ) ) {}
 };
 
 enum class IteratorKind
@@ -486,7 +486,7 @@ std::expected< void, JSException > installURLSearchParamsBindings( const std::sh
 		installClassBindings< URLSearchParams >( runtime, checkedBindingCallback< constructSearchParams >, 0 )
 	};
 
-	if ( !class_bindings_e.has_value() ) return class_bindings_e;
+	if ( !class_bindings_e.has_value() ) return std::unexpected { std::move( class_bindings_e.error() ) };
 
 	auto binding_class_e { registerBindingClass< SearchParamsBindingData >( runtime, "URLBindingData" ) };
 
@@ -500,16 +500,16 @@ std::expected< void, JSException > installURLSearchParamsBindings( const std::sh
 	const auto& symbols { *symbols_e };
 	auto binding_data_e { installSearchParamsBindingData( runtime, binding_class, symbols.iterator ) };
 
-	if ( !binding_data_e.has_value() ) return binding_data_e;
+	if ( !binding_data_e.has_value() ) return std::unexpected { std::move( binding_data_e.error() ) };
 
 	auto prototype_e { installSearchParamsPrototypeSymbols( runtime, symbols ) };
 
-	if ( !prototype_e.has_value() ) return prototype_e;
+	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
 
 	auto iterator_bindings_e { installIteratorBindings< SearchParamsIterator >(
 		runtime, symbols.iterator.get(), symbols.to_string_tag.get(), "URLSearchParams Iterator" ) };
 
-	if ( !iterator_bindings_e.has_value() ) return iterator_bindings_e;
+	if ( !iterator_bindings_e.has_value() ) return std::unexpected { std::move( iterator_bindings_e.error() ) };
 
 	return tagURLPrototype( runtime, symbols.to_string_tag.get() );
 }

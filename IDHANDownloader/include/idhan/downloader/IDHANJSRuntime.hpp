@@ -47,17 +47,17 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 	};
 
 	// Owns memory and GC
-	std::shared_ptr< JSRuntime > m_runtime;
+	std::shared_ptr< JSRuntime > m_runtime {};
 	// Globals and execution
-	std::shared_ptr< JSContext > m_context;
+	std::shared_ptr< JSContext > m_context {};
 
-	std::optional< JSExecutors > m_executors;
-	folly::coro::CancellableAsyncScope m_pending;
+	std::optional< JSExecutors > m_executors {};
+	folly::coro::CancellableAsyncScope m_pending {};
 	bool m_pending_started { false };
 	bool m_pending_joined { false };
 	std::size_t m_pending_count {};
-	folly::coro::Baton m_idle;
-	JSJobErrorHandler m_job_error_handler;
+	folly::coro::Baton m_idle {};
+	JSJobErrorHandler m_job_error_handler {};
 
 	folly::coro::Task<> runPending( folly::coro::Task<> task );
 

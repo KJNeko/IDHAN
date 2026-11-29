@@ -1,5 +1,8 @@
 #include "JSException.hpp"
 
+#include <optional>
+#include <string>
+
 #include "JSObject.hpp"
 
 namespace idhan::js
@@ -57,30 +60,44 @@ JSValue JSException::raise( JSContext* context ) &&
 	return JS_ThrowInternalError( context, "%s", m_message.c_str() );
 }
 
+static std::optional< std::string > stackText( const JSValueHandle& value )
+{
+	if ( !value.isObject() ) return std::nullopt;
+
+	auto stack_e { JSObject::fromValue( value.duplicate() )
+	                   .and_then( []( JSObject object ) { return object.getProperty( "stack" ); } ) };
+
+	if ( !stack_e.has_value() ) return std::nullopt;
+
+	const auto& stack { *stack_e };
+
+	if ( !stack.isString() ) return std::nullopt;
+
+	auto text_e { stack.toString() };
+
+	if ( !text_e.has_value() ) return std::nullopt;
+
+	return std::move( *text_e );
+}
+
+static std::string describeValue( const JSValueHandle& value, const std::string& prefix )
+{
+	auto message { value.toString().value_or( "Failed to format JavaScript exception" ) };
+
+	if ( !prefix.empty() ) message = prefix + ": " + message;
+
+	const auto stack { stackText( value ) };
+
+	if ( stack.has_value() ) message += "\n" + *stack;
+
+	return message;
+}
+
 std::string JSException::describe() const
 {
 	if ( !m_value.context() ) return m_message;
 
-	auto message { m_value.toString().value_or( "Failed to format JavaScript exception" ) };
-
-	if ( !m_message.empty() ) message = m_message + ": " + message;
-
-	if ( !m_value.isObject() ) return message;
-
-	auto stack_e { JSObject::fromValue( m_value.duplicate() )
-	                   .and_then( []( JSObject object ) { return object.getProperty( "stack" ); } ) };
-
-	if ( !stack_e.has_value() ) return message;
-
-	const auto& stack { *stack_e };
-
-	if ( !stack.isString() ) return message;
-
-	auto text_e { stack.toString() };
-
-	if ( !text_e.has_value() ) return message;
-
-	return message + "\n" + *text_e;
+	return describeValue( m_value, m_message );
 }
 
 } // namespace idhan::js

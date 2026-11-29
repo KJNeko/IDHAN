@@ -27,16 +27,16 @@ static JSValueHandle readResult( IDHANJSRuntime& runtime, const std::span< const
 	const auto& context { runtime.sharedContext() };
 	auto* ctx { context.get() };
 	JSValueHandle result { context, JS_NewObject( ctx ) };
-	if ( result.isException() ) return result;
+	if ( result.isException() ) return std::move( result );
 
 	JSValue value { JS_UNDEFINED };
 	if ( !bytes.empty() )
 	{
 		const auto* data { reinterpret_cast< const std::uint8_t* >( bytes.data() ) };
 		JSValueHandle buffer { context, JS_NewArrayBufferCopy( ctx, data, bytes.size() ) };
-		if ( buffer.isException() ) return buffer;
+		if ( buffer.isException() ) return std::move( buffer );
 
-		std::array arguments { buffer.get(), JS_UNDEFINED, JS_UNDEFINED };
+		std::array< JSValue, 3 > arguments { { buffer.get(), JS_UNDEFINED, JS_UNDEFINED } };
 		value = JS_NewTypedArray( ctx, arguments.size(), arguments.data(), JS_TYPED_ARRAY_UINT8 );
 		if ( JS_IsException( value ) ) return JSValueHandle { context, value };
 	}
@@ -47,7 +47,7 @@ static JSValueHandle readResult( IDHANJSRuntime& runtime, const std::span< const
 	if ( JS_DefinePropertyValueStr( ctx, result.get(), "done", JS_NewBool( ctx, bytes.empty() ), JS_PROP_C_W_E ) < 0 )
 		return JSValueHandle { context, JS_EXCEPTION };
 
-	return result;
+	return std::move( result );
 }
 
 ReadableStreamDefaultReader::ReadableStreamDefaultReader(

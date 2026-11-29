@@ -158,7 +158,7 @@ std::expected< void, JSException > JSObject::setProperty( const char* name, cons
 
 	auto runtime_e { requireSameRuntime( value ) };
 
-	if ( !runtime_e.has_value() ) return runtime_e;
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 
 	return checkedStatus(
 		context(),
@@ -170,7 +170,7 @@ std::expected< void, JSException > JSObject::defineProperty( JSAtom atom, const 
 {
 	auto runtime_e { requireSameRuntime( value ) };
 
-	if ( !runtime_e.has_value() ) return runtime_e;
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 
 	return checkedStatus(
 		context(),
@@ -186,7 +186,7 @@ std::expected< void, JSException > JSObject::defineProperty( const char* name, c
 
 	auto runtime_e { requireSameRuntime( value ) };
 
-	if ( !runtime_e.has_value() ) return runtime_e;
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 
 	return checkedStatus(
 		context(),
@@ -230,7 +230,7 @@ std::expected< void, JSException > JSObject::defineGetter( const char* name, con
 {
 	auto runtime_e { requireSameRuntime( getter ) };
 
-	if ( !runtime_e.has_value() ) return runtime_e;
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 	return defineAccessor( name, getter.get(), JS_UNDEFINED, JS_PROP_HAS_GET );
 }
 
@@ -238,7 +238,7 @@ std::expected< void, JSException > JSObject::defineSetter( const char* name, con
 {
 	auto runtime_e { requireSameRuntime( setter ) };
 
-	if ( !runtime_e.has_value() ) return runtime_e;
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 	return defineAccessor( name, JS_UNDEFINED, setter.get(), JS_PROP_HAS_SET );
 }
 

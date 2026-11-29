@@ -71,13 +71,13 @@ std::expected< JSValueHandle, JSException > JSModule::getExport( const char* nam
 {
 	auto value_e { findExport( name ) };
 
-	if ( !value_e.has_value() ) return value_e;
+	if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
 
-	const auto& value { *value_e };
+	auto& value { *value_e };
 
 	if ( value.isUndefined() ) return std::unexpected { JSException { "Missing module export" } };
 
-	return value_e;
+	return std::move( value );
 }
 
 std::expected< JSValueHandle, JSException > JSModule::findExport( const char* name ) const

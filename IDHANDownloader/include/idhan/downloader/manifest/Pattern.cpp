@@ -183,6 +183,7 @@ std::optional< URLCaptures > Pattern::tryMatch( const ada::url_aggregator& url )
 		return std::nullopt;
 	}
 
+	auto& found { *captures };
 	const auto& result { match.value() };
 	for ( const auto* component :
 	      { &result.protocol,
@@ -201,11 +202,11 @@ std::optional< URLCaptures > Pattern::tryMatch( const ada::url_aggregator& url )
 			auto decoded { percentDecode( *value ) };
 			if ( !decoded ) return std::nullopt;
 
-			if ( !addCapture( *captures, name, std::move( *decoded ) ) ) return std::nullopt;
+			if ( !addCapture( found, name, std::move( *decoded ) ) ) return std::nullopt;
 		}
 	}
 
-	return captures;
+	return std::move( found );
 }
 
 std::unordered_map< std::string, std::string > Pattern::captures( std::string_view url )

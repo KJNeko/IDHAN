@@ -39,8 +39,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	struct Response
 	{
 		long status {};
-		std::string status_text;
-		std::string url;
+		std::string status_text {};
+		std::string url {};
 		std::vector< std::pair< std::string, std::string > > headers {};
 		std::shared_ptr< ResponseBody > body { std::make_shared< ResponseBody >() };
 	};
@@ -86,7 +86,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	void close( CURLcode result );
 
 	std::shared_ptr< CurlGlobal > m_global;
-	std::unique_ptr< Timer > m_timer;
+	std::unique_ptr< Timer > m_timer {};
 	CURLM* m_multi {};
 	std::unordered_map< curl_socket_t, std::unique_ptr< Socket > > m_sockets;
 	std::unordered_map< CURL*, std::shared_ptr< Transfer > > m_active;

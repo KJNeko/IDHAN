@@ -63,13 +63,13 @@ struct KeyValue
 
 struct Run
 {
-	std::deque< std::string > urls;
-	std::set< std::string > seen;
-	Json::Value secrets;
+	std::deque< std::string > urls {};
+	std::set< std::string > seen {};
+	Json::Value secrets {};
 	Json::Value parser_options { Json::objectValue };
-	std::map< std::pair< std::string, std::string >, KeyValue > kv;
-	std::mutex import_mutex;
-	std::set< SHA256 > hashes;
+	std::map< std::pair< std::string, std::string >, KeyValue > kv {};
+	std::mutex import_mutex {};
+	std::set< SHA256 > hashes {};
 	std::atomic_bool failed {};
 	std::size_t imports {};
 	std::size_t jobs { 4 };
@@ -130,7 +130,7 @@ class TesterHost final : public ParserHost
 
   public:
 
-	explicit TesterHost( std::shared_ptr< Run > run ) : m_run( std::move( run ) ) {}
+	explicit TesterHost( std::shared_ptr< Run > run ) noexcept : m_run( std::move( run ) ) {}
 
 	[[nodiscard]] std::string userAgent() const override { return std::string { user_agent }; }
 

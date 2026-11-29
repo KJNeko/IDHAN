@@ -3,18 +3,15 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "idhan/downloader/handles/JSException.hpp"
 
 namespace idhan::downloader
 {
 
-Json::Value jsonFromJS( const js::JSValueHandle& value )
+static Json::Value parseJson( const std::string_view text )
 {
-	const auto json { js::requireJS( value.stringifyJson() ) };
-	if ( json.isUndefined() ) return Json::Value {};
-
-	const auto text { js::requireJS( json.toString() ) };
 	Json::CharReaderBuilder builder {};
 	const std::unique_ptr< Json::CharReader > reader { builder.newCharReader() };
 	Json::Value parsed {};
@@ -23,6 +20,14 @@ Json::Value jsonFromJS( const js::JSValueHandle& value )
 		throw std::invalid_argument { "Value is not JSON: " + errors };
 
 	return parsed;
+}
+
+Json::Value jsonFromJS( const js::JSValueHandle& value )
+{
+	const auto json { js::requireJS( value.stringifyJson() ) };
+	if ( json.isUndefined() ) return Json::Value {};
+
+	return parseJson( js::requireJS( json.toString() ) );
 }
 
 js::JSValueHandle jsonToJS( const std::shared_ptr< JSContext >& context, const Json::Value& value )

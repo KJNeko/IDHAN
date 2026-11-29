@@ -14,7 +14,7 @@ class JSException;
 
 class JSValueHandle
 {
-	std::shared_ptr< JSContext > m_context;
+	std::shared_ptr< JSContext > m_context {};
 	JSValue m_value { JS_UNDEFINED };
 
 	void freeValue() const noexcept;

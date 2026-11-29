@@ -55,7 +55,7 @@ class IDHANApi final
 
   public:
 
-	explicit IDHANApi( UrlStateLookup lookup ) : m_lookup( std::move( lookup ) ) {}
+	explicit IDHANApi( UrlStateLookup lookup ) noexcept : m_lookup( std::move( lookup ) ) {}
 
 	[[= Method( "fetchUrlState" )]] folly::coro::Task< UrlLookupState > fetchUrlState( std::string url ) const
 	{
@@ -80,10 +80,10 @@ std::expected< void, JSException > installIDHANApi(
 
 	const auto& prototype { *prototype_e };
 	auto methods_e { installPrototypeBindings< IDHANApi >( prototype ) };
-	if ( !methods_e.has_value() ) return methods_e;
+	if ( !methods_e.has_value() ) return std::unexpected { std::move( methods_e.error() ) };
 
 	auto proto_e { runtime->setClassProto( class_id, prototype ) };
-	if ( !proto_e.has_value() ) return proto_e;
+	if ( !proto_e.has_value() ) return std::unexpected { std::move( proto_e.error() ) };
 
 	auto instance_e { JSObject::fromValue( runtime->wrap(
 		js::convertFromNative( runtime->context(), std::make_shared< IDHANApi >( std::move( lookup ) ) ) ) ) };
@@ -91,7 +91,7 @@ std::expected< void, JSException > installIDHANApi(
 
 	const auto& instance { *instance_e };
 	auto files_e { ImportableFile::install( runtime, instance ) };
-	if ( !files_e.has_value() ) return files_e;
+	if ( !files_e.has_value() ) return std::unexpected { std::move( files_e.error() ) };
 
 	auto global_e { JSObject::global( runtime->sharedContext() ) };
 	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };

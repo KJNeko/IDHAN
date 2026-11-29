@@ -160,7 +160,7 @@ class URLPattern final
 
   public:
 
-	explicit URLPattern( NativeURLPattern pattern ) : m_pattern( std::move( pattern ) ) {}
+	explicit URLPattern( NativeURLPattern pattern ) noexcept : m_pattern( std::move( pattern ) ) {}
 
 	[[= Getter( "protocol" )]] std::string_view protocol() const { return m_pattern.get_protocol(); }
 

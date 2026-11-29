@@ -73,7 +73,9 @@ std::expected< std::unique_ptr< T >, JSException > allocJSObjectConverted(
 		using Parameter = typename[:std::meta::type_of( parameters[ ParamIndex ] ):];
 		using Argument = std::remove_cvref_t< Parameter >;
 
-		const JSValueConst value { ParamIndex < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED };
+		const JSValueConst value {
+			static_cast< int >( ParamIndex ) < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED
+		};
 		auto argument_e { convertFromJS< Argument >( ctx, value ) };
 
 		if ( !argument_e.has_value() )
@@ -194,7 +196,13 @@ std::expected< JSClassID, JSException > registerBindingClass(
 
 	if ( runtime->isRegisteredClass( class_id ) ) return class_id;
 
-	const JSClassDef definition { .class_name = name, .finalizer = deallocJSObject< T >, .gc_mark = markBinding< T > };
+	const JSClassDef definition {
+		.class_name = name,
+		.finalizer = deallocJSObject< T >,
+		.gc_mark = markBinding< T >,
+		.call = nullptr,
+		.exotic = nullptr,
+	};
 
 	if ( runtime->newClass( class_id, &definition ) < 0 )
 	{

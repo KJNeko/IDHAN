@@ -20,8 +20,8 @@ struct SearchParamsIterator;
 
 class URLSearchParams : public std::enable_shared_from_this< URLSearchParams >
 {
-	std::shared_ptr< idhan::js::URLState > m_url;
-	ada::url_search_params m_detached;
+	std::shared_ptr< idhan::js::URLState > m_url {};
+	ada::url_search_params m_detached {};
 
 	void updateURL();
 

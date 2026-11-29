@@ -12,7 +12,7 @@ namespace idhan::js
 
 class JSException
 {
-	JSValueHandle m_value;
+	JSValueHandle m_value {};
 	std::string m_message;
 
   public:

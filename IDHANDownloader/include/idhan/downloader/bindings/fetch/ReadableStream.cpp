@@ -20,7 +20,7 @@ class ReadableStreamIterator
 
   public:
 
-	explicit ReadableStreamIterator( std::shared_ptr< ReadableStreamDefaultReader > reader ) :
+	explicit ReadableStreamIterator( std::shared_ptr< ReadableStreamDefaultReader > reader ) noexcept :
 	  m_reader( std::move( reader ) )
 	{}
 
@@ -142,14 +142,14 @@ static std::expected< void, JSException > installStreamIterator(
 
 	auto& prototype { *prototype_e };
 	auto methods_e { installPrototypeBindings< ReadableStreamIterator >( prototype ) };
-	if ( !methods_e.has_value() ) return methods_e;
+	if ( !methods_e.has_value() ) return std::unexpected { std::move( methods_e.error() ) };
 
 	auto self_e { JSFunc::create( runtime->sharedContext(), "[Symbol.asyncIterator]", iteratorSelf, 0 ) };
 	if ( !self_e.has_value() ) return std::unexpected { std::move( self_e.error() ) };
 
 	auto& self { *self_e };
 	auto defined_e { prototype.defineProperty( async_iterator, self, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE ) };
-	if ( !defined_e.has_value() ) return defined_e;
+	if ( !defined_e.has_value() ) return std::unexpected { std::move( defined_e.error() ) };
 
 	const auto& class_id { *class_e };
 	return runtime->setClassProto( class_id, prototype );
@@ -158,17 +158,17 @@ static std::expected< void, JSException > installStreamIterator(
 std::expected< void, JSException > ReadableStream::install( const std::shared_ptr< IDHANJSRuntime >& runtime )
 {
 	auto reader_e { installClassBindings< ReadableStreamDefaultReader >( runtime ) };
-	if ( !reader_e.has_value() ) return reader_e;
+	if ( !reader_e.has_value() ) return std::unexpected { std::move( reader_e.error() ) };
 
 	auto stream_e { installClassBindings< ReadableStream >( runtime ) };
-	if ( !stream_e.has_value() ) return stream_e;
+	if ( !stream_e.has_value() ) return std::unexpected { std::move( stream_e.error() ) };
 
 	auto symbol_e { asyncIteratorSymbol( runtime ) };
 	if ( !symbol_e.has_value() ) return std::unexpected { std::move( symbol_e.error() ) };
 
 	const auto& symbol { *symbol_e };
 	auto iterator_e { installStreamIterator( runtime, symbol.get() ) };
-	if ( !iterator_e.has_value() ) return iterator_e;
+	if ( !iterator_e.has_value() ) return std::unexpected { std::move( iterator_e.error() ) };
 
 	auto prototype_e { runtime->getClassProto( BindingClassID< ReadableStream >::class_id ) };
 	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };

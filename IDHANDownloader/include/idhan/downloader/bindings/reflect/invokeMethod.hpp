@@ -55,7 +55,6 @@ JSValue invokeMethodConverted(
 	constexpr auto return_type { returnTypeOf( member ) };
 	constexpr auto parameters { std::define_static_array( std::meta::parameters_of( member ) ) };
 	constexpr auto receiver_count { methodReceiverParameterCount( member ) };
-	constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
 
 	if constexpr ( ParamIndex == parameters.size() )
 	{
@@ -192,11 +191,11 @@ JSValueHandle getCachedMember( JSContext* ctx, BindingHandle< T >& handle )
 
 	JSValueHandle object { ctx, wrapNativeObject< Object >( ctx, native ) };
 
-	if ( object.isException() ) return object;
+	if ( object.isException() ) return std::move( object );
 
 	cached = JSMemberValue { object };
 
-	return object;
+	return std::move( object );
 }
 
 template < typename T, std::meta::info member >

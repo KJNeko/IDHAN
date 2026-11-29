@@ -39,7 +39,7 @@ std::expected< void, JSException > JSArray::setElement( std::uint32_t index, con
 {
 	auto runtime_e { requireSameRuntime( value ) };
 
-	if ( !runtime_e.has_value() ) return runtime_e;
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 
 	return checkedStatus(
 		context(),

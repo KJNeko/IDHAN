@@ -65,7 +65,7 @@ std::expected< void, JSException > JSFunc::setConstructor( const JSObject& proto
 {
 	auto runtime_e { requireSameRuntime( prototype ) };
 
-	if ( !runtime_e.has_value() ) return runtime_e;
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 
 	if ( !JS_IsConstructor( context().get(), get() ) )
 	{

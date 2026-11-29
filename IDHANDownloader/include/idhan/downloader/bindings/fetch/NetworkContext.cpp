@@ -93,7 +93,8 @@ static bool appendHeaderLine( std::unique_ptr< curl_slist, CurlHeaderListDeleter
 
 struct NetworkContext::Transfer
 {
-	Transfer( std::string url, std::string host ) : hostname( std::move( host ) ) { response.url = std::move( url ); }
+	Transfer( std::string url, std::string host ) : hostname( std::move( host ) ), response { .url = std::move( url ) }
+	{}
 
 	[[nodiscard]] bool retriesRateLimit() const { return response.status == too_many_requests && !headers_sent; }
 
@@ -103,7 +104,7 @@ struct NetworkContext::Transfer
 	Response response;
 	std::unique_ptr< curl_slist, CurlHeaderListDeleter > headers {};
 	std::unique_ptr< CURL, CurlEasyDeleter > easy {};
-	folly::coro::Baton headers_ready;
+	folly::coro::Baton headers_ready {};
 	CURLcode header_result { CURLE_OK };
 	bool headers_sent {};
 	std::string lane {};
@@ -240,7 +241,7 @@ struct NetworkContext::Timer final : folly::AsyncTimeout
 NetworkContext::NetworkContext() : NetworkContext( ConnectionLimits {} )
 {}
 
-NetworkContext::NetworkContext( ConnectionLimits limits ) : m_global( curlGlobal() )
+NetworkContext::NetworkContext( ConnectionLimits limits ) : m_global( curlGlobal() ), m_sockets(), m_active(), m_lanes()
 {
 	if ( limits.per_host < 0 ) throw std::invalid_argument { "Negative per-host connection limit" };
 
@@ -502,7 +503,8 @@ CURLcode NetworkContext::configure( Transfer& transfer )
 
 	if ( ( curl_version_info( CURLVERSION_NOW )->features & CURL_VERSION_HTTP2 ) != 0 )
 	{
-		result = curl_easy_setopt( easy, CURLOPT_HTTP_VERSION, static_cast< long >( CURL_HTTP_VERSION_2TLS ) );
+		const long http_version { CURL_HTTP_VERSION_2TLS };
+		result = curl_easy_setopt( easy, CURLOPT_HTTP_VERSION, http_version );
 		if ( result != CURLE_OK ) return result;
 	}
 

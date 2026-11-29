@@ -37,7 +37,7 @@ class JSIterator
 
 		auto result_e { JSObject::create( context ) };
 
-		if ( !result_e.has_value() ) return result_e;
+		if ( !result_e.has_value() ) return std::unexpected { std::move( result_e.error() ) };
 
 		auto& result { *result_e };
 		const JSValueHandle done { context, JS_NewBool( context.get(), m_exhausted ) };
@@ -50,7 +50,7 @@ class JSIterator
 
 		if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
 
-		return result_e;
+		return std::move( result );
 	}
 };
 

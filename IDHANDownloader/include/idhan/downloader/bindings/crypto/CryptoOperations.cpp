@@ -212,9 +212,10 @@ std::expected< std::vector< std::byte >, OperationError > aesCtr(
 	const auto first_blocks { wrap ? std::min( blocks, *wrap ) : blocks };
 	const auto first_bytes { std::min< std::size_t >( data.size(), first_blocks * aes_block_bytes ) };
 	auto output_e { transform( *cipher, CipherDirection::encrypt, key, counter, data.first( first_bytes ) ) };
-	if ( !output_e.has_value() ) return output_e;
+	if ( !output_e.has_value() ) return std::unexpected { std::move( output_e.error() ) };
 
-	if ( first_bytes == data.size() ) return output_e;
+	auto& output { *output_e };
+	if ( first_bytes == data.size() ) return std::move( output );
 
 	std::array< std::byte, aes_block_bytes > wrapped {};
 	std::ranges::copy( counter, wrapped.begin() );
@@ -222,11 +223,10 @@ std::expected< std::vector< std::byte >, OperationError > aesCtr(
 	writeBigEndian( std::span { wrapped }.first( 8 ), high & ~field_high );
 	writeBigEndian( std::span { wrapped }.subspan( 8 ), low & ~lowMask( length ) );
 	auto rest_e { transform( *cipher, CipherDirection::encrypt, key, wrapped, data.subspan( first_bytes ) ) };
-	if ( !rest_e.has_value() ) return rest_e;
+	if ( !rest_e.has_value() ) return std::unexpected { std::move( rest_e.error() ) };
 
-	auto& output { *output_e };
 	output.insert( output.end(), rest_e->begin(), rest_e->end() );
-	return output_e;
+	return std::move( output );
 }
 
 std::expected< std::vector< std::byte >, OperationError > aesGcm(

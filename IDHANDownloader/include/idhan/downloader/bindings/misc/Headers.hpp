@@ -13,7 +13,7 @@ namespace idhan::js
 
 class Headers
 {
-	std::map< std::string, std::string > values;
+	std::map< std::string, std::string > values {};
 
 	static std::string normalized( std::string name )
 	{

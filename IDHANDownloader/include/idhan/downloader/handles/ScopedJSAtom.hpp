@@ -9,7 +9,7 @@ namespace idhan::js
 
 class ScopedJSAtom
 {
-	std::shared_ptr< JSContext > m_context;
+	std::shared_ptr< JSContext > m_context {};
 	JSRuntime* m_runtime;
 	JSAtom m_atom;
 

@@ -127,19 +127,19 @@ std::expected< void, JSException > installCrypto( const std::shared_ptr< IDHANJS
 
 	const auto& algorithm_prototype { *algorithm_prototype_e };
 	auto algorithm_bindings_e { installPrototypeBindings< KeyAlgorithm >( algorithm_prototype ) };
-	if ( !algorithm_bindings_e.has_value() ) return algorithm_bindings_e;
+	if ( !algorithm_bindings_e.has_value() ) return std::unexpected { std::move( algorithm_bindings_e.error() ) };
 
 	auto algorithm_proto_e { runtime->setClassProto( *algorithm_class_e, algorithm_prototype ) };
-	if ( !algorithm_proto_e.has_value() ) return algorithm_proto_e;
+	if ( !algorithm_proto_e.has_value() ) return std::unexpected { std::move( algorithm_proto_e.error() ) };
 
 	auto key_e { installClassBindings< CryptoKey >( runtime ) };
-	if ( !key_e.has_value() ) return key_e;
+	if ( !key_e.has_value() ) return std::unexpected { std::move( key_e.error() ) };
 
 	auto subtle_e { installClassBindings< SubtleCrypto >( runtime ) };
-	if ( !subtle_e.has_value() ) return subtle_e;
+	if ( !subtle_e.has_value() ) return std::unexpected { std::move( subtle_e.error() ) };
 
 	auto crypto_e { installClassBindings< Crypto >( runtime ) };
-	if ( !crypto_e.has_value() ) return crypto_e;
+	if ( !crypto_e.has_value() ) return std::unexpected { std::move( crypto_e.error() ) };
 
 	auto instance_e { JSObject::fromValue(
 		runtime->wrap( js::convertFromNative( runtime->context(), std::make_shared< Crypto >() ) ) ) };

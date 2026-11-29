@@ -234,7 +234,7 @@ static std::expected< void, JSException > appendHeaderPairs( NetworkRequest& req
 		if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
 
 		auto appended_e { appendHeaderValues( request, *name_e, *value_e ) };
-		if ( !appended_e.has_value() ) return appended_e;
+		if ( !appended_e.has_value() ) return std::unexpected { std::move( appended_e.error() ) };
 	}
 
 	return {};
@@ -261,7 +261,7 @@ static std::expected< void, JSException > appendHeaderRecord( NetworkRequest& re
 		if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
 
 		auto appended_e { appendHeaderValues( request, *key_e, *value_e ) };
-		if ( !appended_e.has_value() ) return appended_e;
+		if ( !appended_e.has_value() ) return std::unexpected { std::move( appended_e.error() ) };
 	}
 
 	return {};
@@ -279,7 +279,7 @@ static std::expected< void, JSException > appendHeaders( NetworkRequest& request
 		for ( const auto& [ name, value ] : native->m_instance->entries() )
 		{
 			auto appended_e { appendHeader( request, headers.context(), name, value ) };
-			if ( !appended_e.has_value() ) return appended_e;
+			if ( !appended_e.has_value() ) return std::unexpected { std::move( appended_e.error() ) };
 		}
 
 		return {};
@@ -428,10 +428,10 @@ JSValueHandle startFetch( const std::shared_ptr< JSContext >& context, network::
 std::expected< void, JSException > installBindings( std::shared_ptr< IDHANJSRuntime > ctx )
 {
 	auto stream_e { ReadableStream::install( ctx ) };
-	if ( !stream_e.has_value() ) return stream_e;
+	if ( !stream_e.has_value() ) return std::unexpected { std::move( stream_e.error() ) };
 
 	auto response_e { installClassBindings< Response >( ctx ) };
-	if ( !response_e.has_value() ) return response_e;
+	if ( !response_e.has_value() ) return std::unexpected { std::move( response_e.error() ) };
 
 	return installGlobalMethods< ^^idhan::js::fetch >( ctx );
 }

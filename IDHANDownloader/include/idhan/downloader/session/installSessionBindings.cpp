@@ -13,10 +13,10 @@ namespace idhan::downloader
 std::expected< void, js::JSException > installSessionBindings( const std::shared_ptr< js::IDHANJSRuntime >& runtime )
 {
 	auto store_e { js::installClassBindings< ParserKeyValueStore >( runtime ) };
-	if ( !store_e.has_value() ) return store_e;
+	if ( !store_e.has_value() ) return std::unexpected { std::move( store_e.error() ) };
 
 	auto site_e { js::installClassBindings< ParserSite >( runtime ) };
-	if ( !site_e.has_value() ) return site_e;
+	if ( !site_e.has_value() ) return std::unexpected { std::move( site_e.error() ) };
 
 	return js::installClassBindings< ParserSession >( runtime );
 }

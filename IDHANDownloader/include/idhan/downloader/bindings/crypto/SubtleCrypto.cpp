@@ -124,14 +124,14 @@ static std::expected< CryptoAlgorithm, JSException > hashOf( const JSValueHandle
 		return std::unexpected { JSException::typeError( context, "A hash algorithm is required" ) };
 
 	auto algorithm_e { algorithmOf( *hash_e ) };
-	if ( !algorithm_e.has_value() ) return algorithm_e;
+	if ( !algorithm_e.has_value() ) return std::unexpected { std::move( algorithm_e.error() ) };
 
 	if ( !isDigest( *algorithm_e ) )
 		return std::unexpected {
 			domError( context, "NotSupportedError", std::format( "{} is not a hash", algorithmName( *algorithm_e ) ) )
 		};
 
-	return algorithm_e;
+	return *algorithm_e;
 }
 
 static std::expected< std::vector< std::byte >, JSException > requiredBytes(

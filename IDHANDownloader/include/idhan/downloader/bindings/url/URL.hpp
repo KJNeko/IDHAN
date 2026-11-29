@@ -15,7 +15,7 @@
 
 class URL
 {
-	std::shared_ptr< idhan::js::URLState > m_state;
+	std::shared_ptr< idhan::js::URLState > m_state {};
 
 	explicit URL( ada::url_aggregator parsed ) :
 	  m_state( std::make_shared< idhan::js::URLState >( std::move( parsed ) ) ),
@@ -33,7 +33,7 @@ class URL
 	URL& operator=( URL&& ) = delete;
 	~URL();
 
-	[[= idhan::js::Getter( "searchParams" )]] std::shared_ptr< URLSearchParams > m_search_params;
+	[[= idhan::js::Getter( "searchParams" )]] std::shared_ptr< URLSearchParams > m_search_params {};
 
 	[[= idhan::js::Getter( "href" )]]
 		[ [= idhan::js::Method( "toString" )] ][ [= idhan::js::Method( "toJSON" )] ] std::string_view
