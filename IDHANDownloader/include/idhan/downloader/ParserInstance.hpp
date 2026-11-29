@@ -30,18 +30,18 @@ class JSModule
 
 class ParserInstance
 {
-	std::shared_ptr< CompiledScript > m_script {};
 	std::shared_ptr< idhan::js::IDHANJSRuntime > m_runtime;
 	idhan::js::JSModule m_module;
 
-	[[nodiscard]] std::expected< idhan::js::JSValueHandle, idhan::js::JSException > loadBytecode() const;
+	[[nodiscard]] std::expected< idhan::js::JSValueHandle, idhan::js::JSException > loadBytecode(
+		const ParserScript& script ) const;
 
 	ParserInstance(
-		const std::shared_ptr< CompiledScript >& script,
+		const ParserScript& script,
 		std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
 		idhan::js::UrlStateLookup lookup );
 
-	friend class CompiledScript;
+	friend class ParserScript;
 
   public:
 

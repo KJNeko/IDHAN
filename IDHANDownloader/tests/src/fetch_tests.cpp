@@ -1,21 +1,60 @@
+#include <folly/CancellationToken.h>
+#include <folly/OperationCancelled.h>
 #include <folly/Singleton.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/SerialExecutor.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <format>
+#include <stdexcept>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 #include "FetchHTTPFixture.hpp"
 #include "FetchScript.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
+#include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 
 namespace idhan::js::tests
 {
+
+TEST( DownloaderFetchBuffer, ReadsExactlyTheLimit )
+{
+	auto body { std::make_shared< network::ResponseBody >() };
+	const std::array bytes { std::byte { 'o' }, std::byte { 'k' } };
+	ASSERT_EQ( body->push( bytes ), network::ResponseBody::PushResult::accepted );
+	body->finish();
+
+	EXPECT_EQ( folly::coro::blockingWait( fetch::readResponseText( body, bytes.size() ) ), "ok" );
+}
+
+TEST( DownloaderFetchBuffer, CancelsTheSourceWhenTheLimitIsExceeded )
+{
+	auto body { std::make_shared< network::ResponseBody >() };
+	bool aborted {};
+	body->abort = [ &aborted ] { aborted = true; };
+	const std::array bytes { std::byte { 'o' }, std::byte { 'k' } };
+	ASSERT_EQ( body->push( bytes ), network::ResponseBody::PushResult::accepted );
+
+	EXPECT_THROW( folly::coro::blockingWait( fetch::readResponseBytes( body, 1 ) ), std::length_error );
+	EXPECT_TRUE( aborted );
+}
+
+TEST( DownloaderFetchBuffer, ReportsCancellationInsteadOfEndOfStream )
+{
+	auto body { std::make_shared< network::ResponseBody >() };
+	body->finish();
+	folly::CancellationSource cancellation;
+	cancellation.requestCancellation();
+
+	auto read { folly::coro::co_withCancellation( cancellation.getToken(), body->read() ) };
+	EXPECT_THROW( folly::coro::blockingWait( std::move( read ) ), folly::OperationCancelled );
+}
 
 class DownloaderFetch : public ::testing::Test
 {

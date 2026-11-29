@@ -1,12 +1,16 @@
 #include "IDHANJSRuntime.hpp"
 
+#include <folly/CancellationToken.h>
+#include <folly/OperationCancelled.h>
 #include <folly/coro/BlockingWait.h>
+#include <folly/coro/CurrentExecutor.h>
 #include <spdlog/spdlog.h>
 
 #include <new>
 #include <stdexcept>
 #include <utility>
 
+#include "bindings/fetch/NetworkContext.hpp"
 #include "bindings/promise/PendingPromise.hpp"
 #include "idhan/downloader/handles/JSValueHandle.hpp"
 
@@ -83,6 +87,13 @@ const std::optional< JSExecutors >& IDHANJSRuntime::executors() const noexcept
 	return m_executors;
 }
 
+std::shared_ptr< network::NetworkContext > IDHANJSRuntime::networkContext() const
+{
+	if ( m_executors && m_executors->network ) return m_executors->network;
+
+	return network::ctx();
+}
+
 void IDHANJSRuntime::enter() const noexcept
 {
 	JS_UpdateStackTop( m_runtime.get() );
@@ -135,11 +146,15 @@ void IDHANJSRuntime::setJobErrorHandler( JSJobErrorHandler handler )
 
 folly::coro::Task<> IDHANJSRuntime::waitIdle()
 {
+	const auto& token { co_await folly::coro::co_current_cancellation_token };
+	const folly::CancellationCallback cancel { token, [ this ] { m_pending.requestCancellation(); } };
 	while ( m_pending_count > 0 )
 	{
 		m_idle.reset();
 		co_await m_idle;
 	}
+
+	if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
 }
 
 folly::coro::Task<> IDHANJSRuntime::shutdown()

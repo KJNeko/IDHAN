@@ -9,6 +9,8 @@
 #include <string>
 #include <string_view>
 
+#include "idhan/downloader/bindings/IDHANApi.hpp"
+
 namespace idhan::js::fetch
 {
 class ReadableStream;
@@ -49,8 +51,13 @@ class ParserHost
 		std::string json,
 		std::chrono::seconds lifetime ) = 0;
 	virtual bool eraseValue( const std::string& parser, const std::string& key ) = 0;
-	virtual void follow( std::string url, Json::Value tags ) = 0;
-	virtual void learnHost( const std::string& origin, const std::string& url_class ) = 0;
+	[[nodiscard]] virtual folly::coro::Task<> follow( std::string url, Json::Value tags ) = 0;
+	[[nodiscard]] virtual folly::coro::Task<> learnHost(
+		std::string parser,
+		std::string origin,
+		std::string url_class ) = 0;
+	[[nodiscard]] virtual Json::Value options( std::string_view parser ) = 0;
+	[[nodiscard]] virtual folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) = 0;
 	[[nodiscard]] virtual folly::coro::Task< ImportOutcome > importFile( ParserImport file ) = 0;
 };
 

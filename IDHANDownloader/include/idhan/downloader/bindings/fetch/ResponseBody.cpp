@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 #include <folly/CancellationToken.h>
+#include <folly/OperationCancelled.h>
 
 #include <algorithm>
 #include <stdexcept>
@@ -43,6 +44,8 @@ folly::coro::Task< std::vector< std::byte > > ResponseBody::read()
 	const folly::CancellationCallback cancellation { token, [ this ] { cancel(); } };
 	while ( true )
 	{
+		if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
+
 		std::vector< std::byte > bytes {};
 		bool resume_transfer {};
 
@@ -57,8 +60,11 @@ folly::coro::Task< std::vector< std::byte > > ResponseBody::read()
 			}
 			else if ( m_finished )
 			{
+				if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
+
 				co_return bytes;
 			}
+
 			m_ready.reset();
 		}
 

@@ -1,0 +1,41 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <string>
+
+#include "IDHANJSRuntime.hpp"
+
+namespace idhan::downloader
+{
+
+class ParserHost;
+
+enum class UnmatchedURL
+{
+	return_unhandled,
+	import_directly
+};
+
+class Downloader
+{
+	struct State;
+	std::shared_ptr< State > m_state;
+
+	static folly::coro::Task< bool > runOnExecutor(
+		std::shared_ptr< State > state,
+		std::string url,
+		std::shared_ptr< ParserHost > host,
+		UnmatchedURL unmatched );
+
+  public:
+
+	Downloader( std::filesystem::path parser_dir, js::JSExecutors executors );
+
+	[[nodiscard]] folly::coro::Task< bool > run(
+		std::string url,
+		std::shared_ptr< ParserHost > host,
+		UnmatchedURL unmatched = UnmatchedURL::return_unhandled ) const;
+};
+
+} // namespace idhan::downloader

@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "BufferedResponse.hpp"
 #include "NetworkContext.hpp"
 #include "ReadableStream.hpp"
 #include "StreamPromise.hpp"
@@ -52,27 +53,16 @@ static JSValue convertFromNative( JSContext* ctx, ResponseJson&& body )
 	return JS_ParseJSON( ctx, body.text.data(), body.text.size(), "<response body>" );
 }
 
-static folly::coro::Task< std::string > readText( std::shared_ptr< ByteStreamSource > source )
+static folly::coro::Task< ResponseBuffer > readBuffer(
+	std::shared_ptr< ByteStreamSource > source,
+	const std::size_t limit )
 {
-	std::string text {};
-	for ( auto chunk = co_await source->read(); !chunk.empty(); chunk = co_await source->read() )
-		text.append( reinterpret_cast< const char* >( chunk.data() ), chunk.size() );
-
-	co_return text;
+	co_return ResponseBuffer { co_await readResponseBytes( std::move( source ), limit ) };
 }
 
-static folly::coro::Task< ResponseBuffer > readBuffer( std::shared_ptr< ByteStreamSource > source )
+static folly::coro::Task< ResponseJson > readJson( std::shared_ptr< ByteStreamSource > source, const std::size_t limit )
 {
-	auto bytes { co_await source->read() };
-	for ( auto chunk = co_await source->read(); !chunk.empty(); chunk = co_await source->read() )
-		bytes.insert( bytes.end(), chunk.begin(), chunk.end() );
-
-	co_return ResponseBuffer { std::move( bytes ) };
-}
-
-static folly::coro::Task< ResponseJson > readJson( std::shared_ptr< ByteStreamSource > source )
-{
-	co_return ResponseJson { co_await readText( std::move( source ) ) };
+	co_return ResponseJson { co_await readResponseText( std::move( source ), limit ) };
 }
 
 struct Response
@@ -92,18 +82,22 @@ struct Response
 	template < typename T >
 	JSValueHandle consume(
 		const JSObject& receiver,
-		folly::coro::Task< T > ( *read )( std::shared_ptr< ByteStreamSource > ) )
+		folly::coro::Task< T > ( *read )( std::shared_ptr< ByteStreamSource >, std::size_t ) )
 	{
 		auto source { m_body->consume() };
 		if ( !source ) return rejectStreamPromise( receiver, "Response body is already used or locked" );
 
 		const auto& context { receiver.context() };
-		return JSValueHandle { context, startPromise( context.get(), read( std::move( source ) ), {} ) };
+		auto task { read( std::move( source ), buffered_response_limit ) };
+		return JSValueHandle { context, startPromise( context.get(), std::move( task ), {} ) };
 	}
 
   public:
 
-	[[= Method( "text" )]] JSValueHandle text( const JSObject& receiver ) { return consume( receiver, readText ); }
+	[[= Method( "text" )]] JSValueHandle text( const JSObject& receiver )
+	{
+		return consume( receiver, readResponseText );
+	}
 
 	[[= Method( "arrayBuffer" )]] JSValueHandle arrayBuffer( const JSObject& receiver )
 	{
@@ -392,9 +386,10 @@ std::expected< network::NetworkContext::Request, JSException > fetchRequest(
 	return request;
 }
 
-static folly::coro::Task< std::shared_ptr< Response > > sendRequest( NetworkRequest request )
+static folly::coro::Task< std::shared_ptr< Response > > sendRequest(
+	std::shared_ptr< network::NetworkContext > fetch_ctx,
+	NetworkRequest request )
 {
-	auto fetch_ctx { network::ctx() };
 	auto response_e { co_await fetch_ctx->request( std::move( request ) ) };
 	if ( !response_e.has_value() ) throw std::runtime_error { std::move( response_e.error() ) };
 
@@ -412,7 +407,9 @@ static folly::coro::Task< std::shared_ptr< Response > > sendRequest( NetworkRequ
 
 JSValueHandle startFetch( const std::shared_ptr< JSContext >& context, network::NetworkContext::Request request )
 {
-	return JSValueHandle { context, startPromise( context.get(), sendRequest( std::move( request ) ), {} ) };
+	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
+	auto task { sendRequest( runtime->networkContext(), std::move( request ) ) };
+	return JSValueHandle { context, startPromise( context.get(), std::move( task ), {} ) };
 }
 
 [[= globalMethod( "fetch" )]] static JSValueHandle fetchPage( JSValueHandle input, std::optional< JSValueHandle > init )

@@ -23,13 +23,11 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 #include "idhan/SHA256Hasher.hpp"
-#include "idhan/downloader/ParserInstance.hpp"
-#include "idhan/downloader/ParserRegistry.hpp"
-#include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
+#include "idhan/downloader/Downloader.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
-#include "idhan/downloader/session/ParserDispatcher.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "idhan/io/IOUring.hpp"
@@ -38,7 +36,6 @@ namespace idhan::downloader::tester
 {
 
 using namespace idhan::js;
-using Network = network::NetworkContext;
 using Clock = std::chrono::steady_clock;
 
 struct KeyValue
@@ -51,6 +48,7 @@ struct KeyValue
 struct Run
 {
 	std::deque< std::string > urls {};
+	std::mutex queue_mutex {};
 	std::set< std::string > seen {};
 	Json::Value secrets {};
 	Json::Value parser_options { Json::objectValue };
@@ -103,12 +101,6 @@ static folly::coro::Task< ImportOutcome > hashImport(
 		spdlog::error( "Import failed for {} ({})", filename, error.what() );
 		throw;
 	}
-}
-
-static folly::coro::Task<> download( std::shared_ptr< Run > run, Network::Request request, std::string filename )
-{
-	auto stream { co_await openStream( std::move( request ), std::string { user_agent } ) };
-	co_await hashImport( std::move( run ), std::move( stream ), std::move( filename ) );
 }
 
 class TesterHost final : public ParserHost
@@ -172,17 +164,33 @@ class TesterHost final : public ParserHost
 		return live;
 	}
 
-	void follow( std::string url, Json::Value ) override
+	folly::coro::Task<> follow( std::string url, Json::Value ) override
 	{
 		spdlog::info( "Queued follow {}", url );
-		m_run->urls.push_back( std::move( url ) );
+		{
+			const std::scoped_lock lock { m_run->queue_mutex };
+			m_run->urls.push_back( std::move( url ) );
+		}
 		m_run->changed.post();
+		co_return;
 	}
 
-	void learnHost( const std::string& origin, const std::string& url_class ) override
+	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
 	{
-		spdlog::info( "Discovered {} at {}", url_class, origin );
+		spdlog::info( "{} discovered {} at {}", parser, url_class, origin );
+		co_return;
 	}
+
+	Json::Value options( const std::string_view parser ) override
+	{
+		const auto& overrides { std::as_const( m_run->parser_options ) };
+		const auto& selected { overrides[ std::string { parser } ] };
+		if ( !selected.isObject() ) return Json::Value { Json::objectValue };
+
+		return selected;
+	}
+
+	folly::coro::Task< UrlLookupState > lookupUrl( std::string ) override { co_return UrlLookupState {}; }
 
 	[[nodiscard]] folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override
 	{
@@ -190,92 +198,10 @@ class TesterHost final : public ParserHost
 	}
 };
 
-static Json::Value parserOptions( const Run& run, const std::string& parser )
-{
-	const auto& selected { run.parser_options[ parser ] };
-	if ( !selected.isObject() ) return Json::Value { Json::objectValue };
-
-	return selected;
-}
-
-static folly::coro::Task< bool > invoke(
-	std::shared_ptr< IDHANJSRuntime > runtime,
-	std::shared_ptr< Run > run,
-	const ParserScript& script,
-	const ada::url_aggregator& url,
-	const std::optional< URLMatch >& match )
-{
-	const auto parser { script.createInstance( runtime, {} ) };
-	if ( !parser->hasManifest() )
-	{
-		if ( !match ) co_return false;
-
-		spdlog::info( "Matched URL class {}", match->url_class );
-		if ( !match->pattern.empty() ) throw std::runtime_error { "URL class has no executable parser" };
-
-		co_await download( run, { .url = std::string { url.get_href() } }, std::string { url.get_pathname() } );
-		co_return true;
-	}
-
-	ParserDispatcher dispatcher { parser, std::make_shared< TesterHost >( run ) };
-	const auto parser_name { dispatcher.manifest().m_id };
-	auto options { parserOptions( *run, parser_name ) };
-	ParserInvocation invocation { .url = url, .domain = parseHttpUrl( url.get_origin() ), .options = options };
-	if ( match )
-	{
-		spdlog::info( "Matched URL class {}", match->url_class );
-		invocation.url_class = match->url_class;
-	}
-	else
-	{
-		if ( dispatcher.manifest().m_discoveries.empty() ) co_return false;
-
-		auto result { co_await folly::coro::co_awaitTry( dispatcher.discover( url, std::move( options ) ) ) };
-		if ( result.hasException() )
-		{
-			spdlog::debug( "Discovery probe failed ({})", result.exception().what() );
-			co_return false;
-		}
-
-		const auto& discovered { result.value() };
-		if ( !discovered ) co_return false;
-
-		invocation.domain = parseHttpUrl( discovered->origin );
-		invocation.url_class = discovered->url_class;
-	}
-
-	co_await dispatcher.run( std::move( invocation ) );
-	co_return true;
-}
-
-static folly::coro::Task< bool > attempt(
-	JSExecutors executors,
-	const std::shared_ptr< Run >& run,
-	const ParserScript& script,
-	const ada::url_aggregator& url,
-	std::optional< URLMatch > match )
-{
-	auto runtime { std::make_shared< IDHANJSRuntime >( std::move( executors ) ) };
-	runtime->enter();
-	runtime->setJobErrorHandler(
-		[ run ]( JSContext* context, JSValueConst error )
-		{
-			run->failed = true;
-			const JSValueHandle value { context, JS_DupValue( context, error ) };
-			auto text_e { value.toString() };
-			spdlog::error( "Uncaught parser job exception ({})", text_e.has_value() ? *text_e : "<unprintable>" );
-		} );
-	const auto result { co_await folly::coro::co_awaitTry( invoke( runtime, run, script, url, match ) ) };
-	co_await runtime->shutdown();
-	runtime->enter();
-	co_return result.value();
-}
-
 static folly::coro::Task<> processUrl(
-	JSExecutors executors,
-	ParserRegistry& parsers,
+	const Downloader& downloader,
 	std::shared_ptr< Run > run,
-	std::vector< std::shared_ptr< ParserScript > > discoveries,
+	std::shared_ptr< TesterHost > host,
 	std::string url )
 {
 	const auto finished { folly::makeGuard(
@@ -286,26 +212,7 @@ static folly::coro::Task<> processUrl(
 		} ) };
 	try
 	{
-		const auto parsed { parseHttpUrl( url ) };
-		auto match { parsers.tryParseUrl( url ) };
-		if ( match )
-		{
-			co_await attempt( executors, run, *match->script, parsed, std::move( match->match ) );
-			co_return;
-		}
-
-		bool discovered {};
-		for ( const auto& script : discoveries )
-		{
-			discovered = co_await attempt( executors, run, *script, parsed, std::nullopt );
-			if ( discovered ) break;
-		}
-
-		if ( !discovered )
-		{
-			spdlog::info( "No parser claimed {}. Trying a direct download.", url );
-			co_await download( run, { .url = url }, std::string { parsed.get_pathname() } );
-		}
+		co_await downloader.run( url, std::move( host ), UnmatchedURL::import_directly );
 	}
 	catch ( const std::exception& error )
 	{
@@ -317,35 +224,41 @@ static folly::coro::Task<> processUrl(
 static void launch(
 	folly::coro::AsyncScope& scope,
 	const JSExecutors& executors,
-	ParserRegistry& parsers,
+	const Downloader& downloader,
 	const std::shared_ptr< Run >& run,
-	const std::vector< std::shared_ptr< ParserScript > >& discoveries )
+	const std::shared_ptr< TesterHost >& host )
 {
 	while ( run->running < run->jobs )
 	{
-		if ( run->urls.empty() ) return;
+		std::string url;
+		{
+			const std::scoped_lock lock { run->queue_mutex };
+			if ( run->urls.empty() ) return;
 
-		auto url { std::move( run->urls.front() ) };
-		run->urls.pop_front();
+			url = std::move( run->urls.front() );
+			run->urls.pop_front();
+		}
 		if ( !run->seen.insert( url ).second ) continue;
 
 		++run->running;
 		scope.add(
-			folly::coro::co_withExecutor(
-				executors.js, processUrl( executors, parsers, run, discoveries, std::move( url ) ) ) );
+			folly::coro::co_withExecutor( executors.js, processUrl( downloader, run, host, std::move( url ) ) ) );
 	}
 }
 
-static folly::coro::Task< int > process( JSExecutors executors, ParserRegistry& parsers, std::shared_ptr< Run > run )
+static folly::coro::Task< int > process(
+	JSExecutors executors,
+	const Downloader& downloader,
+	std::shared_ptr< Run > run )
 {
-	const auto discoveries { parsers.discoveryScripts() };
+	const auto host { std::make_shared< TesterHost >( run ) };
 	folly::coro::AsyncScope scope {};
 	for ( ;; )
 	{
-		launch( scope, executors, parsers, run, discoveries );
+		run->changed.reset();
+		launch( scope, executors, downloader, run, host );
 		if ( run->running == 0 ) break;
 
-		run->changed.reset();
 		co_await run->changed;
 	}
 
@@ -475,14 +388,12 @@ static int runMain( int argc, char** argv )
 
 	folly::SingletonVault::singleton()->registrationComplete();
 	IOUring::init();
-	ParserRegistry parsers { std::move( parser_dir ) };
-	network::ctx()->setHostLanes( parsers.hostLanes() );
 	folly::CPUThreadPoolExecutor pool { 4 };
 	const auto work { folly::getKeepAliveToken( pool ) };
 	const auto js { folly::SerialExecutor::create( work ) };
-	const auto cleanup { folly::makeGuard( network::deinit ) };
 	const JSExecutors executors { js, work };
-	return folly::coro::blockingWait( folly::coro::co_withExecutor( js, process( executors, parsers, run ) ) );
+	const Downloader downloader { std::move( parser_dir ), executors };
+	return folly::coro::blockingWait( folly::coro::co_withExecutor( js, process( executors, downloader, run ) ) );
 }
 
 } // namespace idhan::downloader::tester

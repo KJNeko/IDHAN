@@ -166,15 +166,6 @@ static js::JSValueHandle parameterValues(
 	return result.duplicate();
 }
 
-static std::string importFilename( const ada::url_aggregator& url )
-{
-	const auto path { url.get_pathname() };
-	const auto name { path.substr( path.rfind( '/' ) + 1 ) };
-	if ( name.empty() ) return std::string { url.get_hostname() };
-
-	return std::string { name };
-}
-
 ParserDispatcher::ParserDispatcher( std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host ) :
   m_parser( std::move( parser ) ),
   m_manifest( m_parser->manifest() ),
@@ -301,35 +292,15 @@ const ParserHandler& ParserDispatcher::handlerFor( const URLMatch& match ) const
 	return *handler;
 }
 
-folly::coro::Task<> ParserDispatcher::importUrl( ada::url_aggregator url )
-{
-	const std::string href { url.get_href() };
-	auto stream { co_await openStream( { .url = href }, m_host->userAgent() ) };
-	Json::Value metadata { Json::objectValue };
-	metadata[ "filename" ] = importFilename( url );
-	Json::Value source { Json::objectValue };
-	source[ "url" ] = href;
-	source[ "type" ] = "file";
-	metadata[ "urls" ].append( source );
-	metadata[ "discoveredUrls" ] = Json::Value { Json::arrayValue };
-	metadata[ "tags" ] = Json::Value { Json::objectValue };
-	metadata[ "metadata" ] = Json::Value { Json::objectValue };
-	auto filename { metadata[ "filename" ].asString() };
-	co_await m_host->importFile( ParserImport { std::move( stream ), std::move( filename ), std::move( metadata ) } );
-}
-
-folly::coro::Task<> ParserDispatcher::run( ParserInvocation invocation )
+folly::coro::Task< bool > ParserDispatcher::run( ParserInvocation invocation )
 {
 	m_parser->runtime()->enter();
 	const auto match { matchUrl( invocation ) };
-	if ( !match )
-	{
-		co_await importUrl( std::move( invocation.url ) );
-		co_return;
-	}
+	if ( !match ) co_return false;
 
 	const auto& handler { handlerFor( *match ) };
-	const auto entry { co_await prepare( invocation.domain, invocation.options ) };
+	const auto entry { co_await prepare( invocation.domain, std::move( invocation.options ) ) };
+	m_parser->runtime()->enter();
 	const auto context { m_parser->runtime()->sharedContext() };
 	const auto input { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
 	js::requireJS( input.defineProperty( "url", stringValue( context, invocation.url.get_href() ) ) );
@@ -338,6 +309,7 @@ folly::coro::Task<> ParserDispatcher::run( ParserInvocation invocation )
 		input.defineProperty( "params", parameterValues( context, match->captures, handler.m_parameters ) ) );
 	auto session { sessionFor( entry->second, invocation.url ) };
 	co_await call( entry->second, handler.m_method, input.duplicate(), std::move( session ) );
+	co_return true;
 }
 
 folly::coro::Task< std::optional< DiscoveredSite > > ParserDispatcher::discover(
@@ -349,6 +321,7 @@ folly::coro::Task< std::optional< DiscoveredSite > > ParserDispatcher::discover(
 	for ( const auto& discovery : m_manifest.m_discoveries )
 	{
 		const auto entry { co_await prepare( origin, options ) };
+		m_parser->runtime()->enter();
 		const auto context { m_parser->runtime()->sharedContext() };
 		const auto input { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
 		js::requireJS( input.defineProperty( "url", stringValue( context, url.get_href() ) ) );
@@ -365,7 +338,6 @@ folly::coro::Task< std::optional< DiscoveredSite > > ParserDispatcher::discover(
 			throw std::runtime_error { "Discovery changed the site hostname" };
 
 		DiscoveredSite site { std::string { discovered.get_origin() }, discovery.m_url_class };
-		m_host->learnHost( site.origin, site.url_class );
 		co_return site;
 	}
 

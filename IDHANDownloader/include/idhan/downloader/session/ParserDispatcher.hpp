@@ -63,7 +63,6 @@ class ParserDispatcher
 		js::JSValueHandle session );
 	[[nodiscard]] std::optional< URLMatch > matchUrl( const ParserInvocation& invocation );
 	[[nodiscard]] const ParserHandler& handlerFor( const URLMatch& match ) const;
-	folly::coro::Task<> importUrl( ada::url_aggregator url );
 
   public:
 
@@ -74,7 +73,7 @@ class ParserDispatcher
 
 	[[nodiscard]] const ParserManifest& manifest() const noexcept { return m_manifest; }
 
-	folly::coro::Task<> run( ParserInvocation invocation );
+	folly::coro::Task< bool > run( ParserInvocation invocation );
 	folly::coro::Task< std::optional< DiscoveredSite > > discover( ada::url_aggregator url, Json::Value options );
 };
 

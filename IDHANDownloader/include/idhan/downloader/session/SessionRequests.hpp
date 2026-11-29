@@ -17,6 +17,8 @@ class ReadableStream;
 namespace idhan::downloader
 {
 
+class ParserHost;
+
 struct TextResponse
 {
 	network::NetworkContext::Response response;
@@ -27,17 +29,20 @@ struct TextResponse
 
 void addHeader( network::NetworkContext::Request& request, std::string name, std::string value );
 
-[[nodiscard]] folly::coro::Task< network::NetworkContext::Response > sendFollowingRedirects(
-	network::NetworkContext::Request request,
-	std::string user_agent );
-
 [[nodiscard]] folly::coro::Task< TextResponse > requestText(
+	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
 	std::string user_agent,
 	bool allow_errors );
 
 [[nodiscard]] folly::coro::Task< std::shared_ptr< js::fetch::ReadableStream > > openStream(
+	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
 	std::string user_agent );
+
+[[nodiscard]] folly::coro::Task<> importDirectUrl(
+	std::shared_ptr< network::NetworkContext > network,
+	std::shared_ptr< ParserHost > host,
+	ada::url_aggregator url );
 
 } // namespace idhan::downloader

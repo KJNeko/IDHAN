@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "ParserHost.hpp"
+#include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
 
 namespace idhan::downloader
@@ -53,9 +55,11 @@ void addHeader( Network::Request& request, std::string name, std::string value )
 	request.headers.emplace_back( std::move( name ), std::move( value ) );
 }
 
-folly::coro::Task< Network::Response > sendFollowingRedirects( Network::Request request, std::string user_agent )
+static folly::coro::Task< Network::Response > sendFollowingRedirects(
+	std::shared_ptr< Network > network,
+	Network::Request request,
+	std::string user_agent )
 {
-	auto network { network::ctx() };
 	if ( !request.hasHeader( "User-Agent" ) ) addHeader( request, "User-Agent", user_agent );
 
 	for ( unsigned redirects {};; ++redirects )
@@ -91,33 +95,65 @@ folly::coro::Task< Network::Response > sendFollowingRedirects( Network::Request 
 }
 
 folly::coro::Task< TextResponse > requestText(
+	std::shared_ptr< network::NetworkContext > network,
 	Network::Request request,
 	std::string user_agent,
 	const bool allow_errors )
 {
-	auto response { co_await sendFollowingRedirects( std::move( request ), std::move( user_agent ) ) };
+	auto response {
+		co_await sendFollowingRedirects( std::move( network ), std::move( request ), std::move( user_agent ) )
+	};
 	auto cancel { folly::makeGuard( [ &response ] { response.body->cancel(); } ) };
 	if ( !allow_errors ) checkStatus( response.status );
 
-	std::string text {};
-	for ( auto chunk = co_await response.body->read(); !chunk.empty(); chunk = co_await response.body->read() )
-		text.append( reinterpret_cast< const char* >( chunk.data() ), chunk.size() );
-
 	cancel.dismiss();
+	auto text { co_await js::fetch::readResponseText( response.body ) };
 	co_return TextResponse { std::move( response ), std::move( text ) };
 }
 
 folly::coro::Task< std::shared_ptr< js::fetch::ReadableStream > > openStream(
+	std::shared_ptr< network::NetworkContext > network,
 	Network::Request request,
 	std::string user_agent )
 {
-	auto response { co_await sendFollowingRedirects( std::move( request ), std::move( user_agent ) ) };
+	auto response {
+		co_await sendFollowingRedirects( std::move( network ), std::move( request ), std::move( user_agent ) )
+	};
 	auto cancel { folly::makeGuard( [ &response ] { response.body->cancel(); } ) };
 	checkStatus( response.status );
 
 	auto stream { std::make_shared< js::fetch::ReadableStream >( response.body ) };
 	cancel.dismiss();
 	co_return stream;
+}
+
+static std::string importFilename( const ada::url_aggregator& url )
+{
+	const auto path { url.get_pathname() };
+	const auto name { path.substr( path.rfind( '/' ) + 1 ) };
+	if ( name.empty() ) return std::string { url.get_hostname() };
+
+	return std::string { name };
+}
+
+folly::coro::Task<> importDirectUrl(
+	std::shared_ptr< network::NetworkContext > network,
+	std::shared_ptr< ParserHost > host,
+	ada::url_aggregator url )
+{
+	const std::string href { url.get_href() };
+	auto stream { co_await openStream( std::move( network ), { .url = href }, host->userAgent() ) };
+	Json::Value metadata { Json::objectValue };
+	metadata[ "filename" ] = importFilename( url );
+	Json::Value source { Json::objectValue };
+	source[ "url" ] = href;
+	source[ "type" ] = "file";
+	metadata[ "urls" ].append( source );
+	metadata[ "discoveredUrls" ] = Json::Value { Json::arrayValue };
+	metadata[ "tags" ] = Json::Value { Json::objectValue };
+	metadata[ "metadata" ] = Json::Value { Json::objectValue };
+	auto filename { metadata[ "filename" ].asString() };
+	co_await host->importFile( ParserImport { std::move( stream ), std::move( filename ), std::move( metadata ) } );
 }
 
 } // namespace idhan::downloader

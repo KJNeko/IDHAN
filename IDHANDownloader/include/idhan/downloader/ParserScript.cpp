@@ -8,104 +8,70 @@
 
 #include "ParserInstance.hpp"
 
-std::shared_ptr< ParserInstance > CompiledScript::createInstance()
+static std::vector< std::uint8_t > compileModule( const std::string& filename, const std::string& source )
 {
-	return createInstance( std::make_shared< idhan::js::IDHANJSRuntime >(), {} );
-}
-
-std::shared_ptr< ParserInstance > CompiledScript::createInstance(
-	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
-	idhan::js::UrlStateLookup lookup )
-{
-	return std::shared_ptr< ParserInstance > {
-		new ParserInstance( shared_from_this(), std::move( runtime ), std::move( lookup ) )
+	const auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
+	const auto context { runtime->sharedContext() };
+	const idhan::js::JSValueHandle value {
+		context,
+		JS_Eval(
+			context.get(),
+			source.c_str(),
+			source.size(),
+			filename.c_str(),
+			JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY )
 	};
-}
+	if ( value.isException() )
+		throw std::runtime_error { idhan::js::JSException::take( context, "Failed to compile script" ).describe() };
 
-std::expected< std::shared_ptr< CompiledScript >, idhan::js::JSException > ParserScript::compileModule(
-	const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx ) const
-{
-	auto value_e { eval( ctx, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY ) };
-
-	if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
-
-	const auto& value { *value_e };
 	std::size_t size {};
-	auto free_bytes { [ &ctx ]( std::uint8_t* bytes ) { js_free( ctx->context(), bytes ); } };
-	std::unique_ptr< std::uint8_t, decltype( free_bytes ) > bytes {
-		JS_WriteObject( ctx->context(), &size, value.get(), JS_WRITE_OBJ_BYTECODE ), free_bytes
+	const auto free_bytes { [ &context ]( std::uint8_t* bytes ) { js_free( context.get(), bytes ); } };
+	const std::unique_ptr< std::uint8_t, decltype( free_bytes ) > bytes {
+		JS_WriteObject( context.get(), &size, value.get(), JS_WRITE_OBJ_BYTECODE ), free_bytes
 	};
-
 	if ( !bytes )
-	{
-		return std::unexpected {
-			idhan::js::JSException::take( ctx->sharedContext(), "Failed to write parser bytecode" )
+		throw std::runtime_error {
+			idhan::js::JSException::take( context, "Failed to write parser bytecode" ).describe()
 		};
-	}
 
-	if ( size == 0 ) return std::unexpected { idhan::js::JSException { "Compiled parser bytecode is empty" } };
+	if ( size == 0 ) throw std::runtime_error { "Compiled parser bytecode is empty" };
 
-	return std::make_shared< CompiledScript >( bytes.get(), size, m_filename );
-}
-
-std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserScript::eval(
-	const std::shared_ptr< idhan::js::IDHANJSRuntime >& ctx,
-	int eval_type ) const
-{
-	const auto result { JS_Eval( ctx->context(), m_script.c_str(), m_script.size(), m_filename.c_str(), eval_type ) };
-
-	if ( JS_IsException( result ) )
-	{
-		return std::unexpected { idhan::js::JSException::take( ctx->sharedContext(), "Failed to compile script" ) };
-	}
-
-	return idhan::js::JSValueHandle { ctx, result };
+	return std::vector< std::uint8_t >( bytes.get(), bytes.get() + size );
 }
 
 ParserScript::ParserScript( std::string file_name, std::string script ) :
   m_filename( std::move( file_name ) ),
-  m_script( std::move( script ) )
+  m_bytecode( compileModule( m_filename, script ) )
 {
-	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
-	m_compiled = idhan::js::requireJS( compileModule( runtime ) );
-
-	spdlog::info(
-		"Loaded script {} with size {} ({} compiled)", this->m_filename, m_script.size(), m_compiled->size() );
+	spdlog::info( "Loaded script {} with size {} ({} compiled)", m_filename, script.size(), m_bytecode.size() );
 }
 
 std::shared_ptr< ParserInstance > ParserScript::createInstance() const
 {
-	return m_compiled->createInstance();
+	return createInstance( std::make_shared< idhan::js::IDHANJSRuntime >(), {} );
 }
 
 std::shared_ptr< ParserInstance > ParserScript::createInstance(
 	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
 	idhan::js::UrlStateLookup lookup ) const
 {
-	return m_compiled->createInstance( std::move( runtime ), std::move( lookup ) );
+	return std::shared_ptr< ParserInstance > { new ParserInstance( *this, std::move( runtime ), std::move( lookup ) ) };
 }
 
 std::shared_ptr< ParserScript > readScript( const std::filesystem::path& path )
 {
-	//TODO: Replace with io_uring
-	if ( std::ifstream ifs( path, std::ios::binary | std::ios::ate ); ifs )
-	{
-		const std::streamoff size { ifs.tellg() };
+	std::ifstream input { path, std::ios::binary | std::ios::ate };
+	if ( !input ) throw std::runtime_error { "Failed to open parser file: " + path.string() };
 
-		std::string out( static_cast< std::string::size_type >( size ), '\0' );
-		ifs.seekg( 0, std::ios::beg );
+	const std::streamoff size { input.tellg() };
+	if ( size < 0 ) throw std::runtime_error { "Failed to determine parser file size: " + path.string() };
 
-		if ( !ifs ) throw std::runtime_error( "Failed to seek parser file: " + path.string() );
+	input.seekg( 0, std::ios::beg );
+	if ( !input ) throw std::runtime_error { "Failed to seek parser file: " + path.string() };
 
-		ifs.read( out.data(), size );
+	std::string source( static_cast< std::string::size_type >( size ), '\0' );
+	input.read( source.data(), size );
+	if ( !input ) throw std::runtime_error { "Failed to read parser file: " + path.string() };
 
-		if ( !ifs ) throw std::runtime_error( "Failed to read parser file: " + path.string() );
-
-		return std::make_shared< ParserScript >( path.filename().string(), std::move( out ) );
-	}
-	else
-	{
-		spdlog::error( "Failed to load {} at pwd {}", path.string(), std::filesystem::current_path().string() );
-		throw std::runtime_error( "Failed to read parser file" );
-	}
+	return std::make_shared< ParserScript >( path.filename().string(), std::move( source ) );
 }

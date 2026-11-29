@@ -15,6 +15,11 @@
 #include "idhan/downloader/handles/JSPromise.hpp"
 #include "quickjs.h"
 
+namespace idhan::network
+{
+class NetworkContext;
+}
+
 namespace idhan::js
 {
 
@@ -22,6 +27,7 @@ struct JSExecutors
 {
 	folly::Executor::KeepAlive< folly::SequencedExecutor > js;
 	folly::Executor::KeepAlive<> work;
+	std::shared_ptr< network::NetworkContext > network {};
 };
 
 using JSJobErrorHandler = std::function< void( JSContext*, JSValueConst ) >;
@@ -72,6 +78,8 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 
 	[[nodiscard]] bool isAsync() const noexcept;
 	[[nodiscard]] const std::optional< JSExecutors >& executors() const noexcept;
+
+	[[nodiscard]] std::shared_ptr< network::NetworkContext > networkContext() const;
 
 	void enter() const noexcept;
 	[[nodiscard]] std::expected< void, JSException > schedule( folly::coro::Task<> task );

@@ -4,9 +4,8 @@ set(IDHAN_DOWNLOADER_PREBUILT_DIR "" CACHE PATH "Precompiled parser bundles; ski
 set(IDHAN_DOWNLOADER_NPM_DIR "${CMAKE_CURRENT_BINARY_DIR}/npm")
 set(IDHAN_DOWNLOADER_NPM_STAMP "${IDHAN_DOWNLOADER_NPM_DIR}/installed.stamp")
 
-# Runtime-only builds with precompiled assets need no JavaScript build tools.
-# Tests still bundle their own TypeScript fixtures before executing C++ tests.
-if (NOT IDHAN_DOWNLOADER_PREBUILT_DIR OR BUILD_IDHAN_TESTS)
+# Builds with precompiled assets stage the bundles for both the runtime and tests.
+if (NOT IDHAN_DOWNLOADER_PREBUILT_DIR)
 	find_program(NPM_EXECUTABLE npm REQUIRED)
 	find_program(NODE_EXECUTABLE NAMES node nodejs REQUIRED)
 	file(GLOB PARSER_PACKAGE_MANIFESTS CONFIGURE_DEPENDS "${IDHAN_DOWNLOADER_SOURCE_DIR}/premade/*/package.json")

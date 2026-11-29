@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "bindings/fetch/HostLanes.hpp"
-#include "manifest/ParserManifest.hpp"
+#include "manifest/URLClass.hpp"
 
 class ParserScript;
 
@@ -19,18 +19,15 @@ class ParserInfo
 	URLMatch match;
 };
 
-/** @brief Manages parser compilation and keeps track of file changes
- **/
 class ParserRegistry
 {
 	struct Entry
 	{
 		std::shared_ptr< ParserScript > script;
-		std::optional< ParserManifest > manifest {};
+		bool supports_discovery {};
 		std::vector< URLClass > url_classes {};
 	};
 
-	std::filesystem::path m_dir;
 	std::vector< Entry > m_parsers {};
 
   public:
@@ -39,5 +36,6 @@ class ParserRegistry
 
 	[[nodiscard]] std::vector< std::shared_ptr< ParserScript > > discoveryScripts() const;
 	[[nodiscard]] idhan::network::HostLanes hostLanes() const;
-	std::optional< ParserInfo > tryParseUrl( const std::string& test_url );
+	std::optional< ParserInfo > tryParseUrl( const std::string& url );
+	std::optional< ParserInfo > tryParseUrl( const ada::url_aggregator& url );
 };

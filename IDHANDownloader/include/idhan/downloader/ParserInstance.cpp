@@ -87,10 +87,11 @@ std::expected< JSValueHandle, JSException > JSModule::findExport( const char* na
 
 } // namespace idhan::js
 
-std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance::loadBytecode() const
+std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance::loadBytecode(
+	const ParserScript& script ) const
 {
-	spdlog::trace( "Loading parser bytecode for {}", m_script->filename() );
-	const auto bytecode { m_script->bytecode() };
+	spdlog::trace( "Loading parser bytecode for {}", script.filename() );
+	const auto bytecode { script.bytecode() };
 
 	idhan::js::JSValueHandle ret {
 		m_runtime, JS_ReadObject( m_runtime->context(), bytecode.data(), bytecode.size(), JS_READ_OBJ_BYTECODE )
@@ -107,12 +108,11 @@ std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance
 }
 
 ParserInstance::ParserInstance(
-	const std::shared_ptr< CompiledScript >& script,
+	const ParserScript& script,
 	std::shared_ptr< idhan::js::IDHANJSRuntime > runtime,
 	idhan::js::UrlStateLookup lookup ) :
-  m_script( script ),
   m_runtime( idhan::js::requireJS( idhan::js::installBindings( std::move( runtime ), std::move( lookup ) ) ) ),
-  m_module( idhan::js::requireJS( loadBytecode().and_then( idhan::js::JSModule::load ) ) )
+  m_module( idhan::js::requireJS( loadBytecode( script ).and_then( idhan::js::JSModule::load ) ) )
 {}
 
 ParserManifest ParserInstance::manifest()

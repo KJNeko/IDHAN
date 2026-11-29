@@ -1,9 +1,8 @@
-
-
 #include "ParserRegistry.hpp"
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -39,29 +38,37 @@ static idhan::network::HostLanePolicy lanePolicy( const RequestRatePolicy& rate 
 	return policy;
 }
 
-ParserRegistry::ParserRegistry( std::filesystem::path search_dir ) : m_dir( std::move( search_dir ) )
+ParserRegistry::ParserRegistry( std::filesystem::path search_dir )
 {
-	for ( const auto& file : std::filesystem::directory_iterator( m_dir ) )
+	std::vector< std::filesystem::path > bundles;
+	for ( const auto& file : std::filesystem::directory_iterator( search_dir ) )
 	{
 		if ( !file.is_regular_file() ) continue;
 
-		if ( file.path().extension() != ".js" ) continue;
+		const auto extension { file.path().extension() };
+		const bool is_bundle { extension == ".js" || extension == ".mjs" };
+		if ( is_bundle ) bundles.push_back( file.path() );
+	}
 
+	std::ranges::sort( bundles );
+	for ( const auto& path : bundles )
+	{
 		try
 		{
-			auto script { readScript( file.path() ) };
+			auto script { readScript( path ) };
 			const auto explore_instance { script->createInstance() };
 			Entry entry { std::move( script ) };
 
 			if ( explore_instance->hasManifest() )
 			{
-				entry.manifest.emplace( explore_instance->manifest() );
+				auto manifest { explore_instance->manifest() };
 				spdlog::trace(
 					"Decoded parser manifest for {}: id={}, version={}",
-					file.path().filename().string(),
-					entry.manifest->m_id,
-					entry.manifest->m_version );
-				entry.url_classes = entry.manifest->m_url_classes;
+					path.filename().string(),
+					manifest.m_id,
+					manifest.m_version );
+				entry.supports_discovery = !manifest.m_discoveries.empty();
+				entry.url_classes = std::move( manifest.m_url_classes );
 			}
 			else if ( explore_instance->hasUrlClass() )
 			{
@@ -73,12 +80,12 @@ ParserRegistry::ParserRegistry( std::filesystem::path search_dir ) : m_dir( std:
 			}
 
 			spdlog::info(
-				"Registered module {} with {} URL classes", file.path().filename().string(), entry.url_classes.size() );
+				"Registered module {} with {} URL classes", path.filename().string(), entry.url_classes.size() );
 			m_parsers.push_back( std::move( entry ) );
 		}
 		catch ( const std::exception& error )
 		{
-			spdlog::error( "Failed to load parser {}: {}", file.path().string(), error.what() );
+			spdlog::error( "Failed to load parser {}: {}", path.string(), error.what() );
 		}
 	}
 }
@@ -92,11 +99,16 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const std::string& url 
 	}
 
 	const auto& parsed_url { url_e.value() };
+	return tryParseUrl( parsed_url );
+}
+
+std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregator& url )
+{
 	for ( auto& entry : m_parsers )
 	{
 		for ( auto& url_class : entry.url_classes )
 		{
-			auto match { url_class.tryMatch( parsed_url ) };
+			auto match { url_class.tryMatch( url ) };
 			if ( match.has_value() )
 			{
 				return ParserInfo { .script = entry.script, .match = std::move( match.value() ) };
@@ -112,7 +124,7 @@ std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts(
 	std::vector< std::shared_ptr< ParserScript > > scripts;
 	for ( const auto& entry : m_parsers )
 	{
-		if ( entry.manifest && !entry.manifest->m_discoveries.empty() ) scripts.push_back( entry.script );
+		if ( entry.supports_discovery ) scripts.push_back( entry.script );
 	}
 
 	return scripts;
