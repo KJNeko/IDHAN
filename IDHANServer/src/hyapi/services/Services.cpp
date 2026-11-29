@@ -1,10 +1,7 @@
 #include "Services.hpp"
 
+#include <algorithm>
 #include <array>
-#include <charconv>
-#include <mutex>
-#include <shared_mutex>
-#include <unordered_map>
 
 #include "filesystem/clusters/ClusterManager.hpp"
 #include "hyapi/constants/ServiceTypes.hpp"
@@ -14,8 +11,6 @@
 namespace idhan::hyapi
 {
 
-//! A service that always exists, whatever is in the database.
-//! Hydrus derives these keys from names it has since changed, so the key source is tracked separately.
 struct FixedService
 {
 	std::string_view key_source;
@@ -57,96 +52,9 @@ std::string tagDomainServiceKey( const TagDomainID tag_domain_id )
 	return encodeServiceKey( format_ns::format( "{}{}", TAG_DOMAIN_PREFIX, tag_domain_id ) );
 }
 
-const std::string& cachedTagDomainServiceKey( const TagDomainID tag_domain_id )
-{
-	static std::shared_mutex mutex {};
-	static std::unordered_map< TagDomainID, std::string > keys {};
-
-	{
-		const std::shared_lock< std::shared_mutex > read_lock { mutex };
-		if ( const auto it { keys.find( tag_domain_id ) }; it != keys.end() ) return it->second;
-	}
-
-	const std::unique_lock< std::shared_mutex > write_lock { mutex };
-	return keys.try_emplace( tag_domain_id, tagDomainServiceKey( tag_domain_id ) ).first->second;
-}
-
-const std::string& combinedTagServiceKey()
-{
-	static const std::string key { encodeServiceKey( "all known tags" ) };
-	return key;
-}
-
 std::string fileClusterServiceKey( const ClusterID cluster_id )
 {
 	return encodeServiceKey( format_ns::format( "{}{}", FILE_CLUSTER_PREFIX, cluster_id ) );
-}
-
-static std::optional< std::string > decodeServiceKey( const std::string_view key )
-{
-	if ( key.empty() || key.size() % 2 != 0 ) return std::nullopt;
-
-	const auto nibble = []( const char character ) -> std::optional< unsigned char >
-	{
-		if ( character >= '0' && character <= '9' ) return static_cast< unsigned char >( character - '0' );
-		if ( character >= 'a' && character <= 'f' ) return static_cast< unsigned char >( character - 'a' + 10 );
-		if ( character >= 'A' && character <= 'F' ) return static_cast< unsigned char >( character - 'A' + 10 );
-		return std::nullopt;
-	};
-
-	std::string identifier {};
-	identifier.reserve( key.size() / 2 );
-
-	for ( std::size_t i = 0; i < key.size(); i += 2 )
-	{
-		const auto high { nibble( key[ i ] ) };
-		const auto low { nibble( key[ i + 1 ] ) };
-		if ( !high || !low ) return std::nullopt;
-
-		identifier.push_back( static_cast< char >( ( *high << 4 ) | *low ) );
-	}
-
-	return identifier;
-}
-
-template < typename T >
-static std::optional< T > parseTrailingID( const std::string_view identifier, const std::string_view prefix )
-{
-	if ( !identifier.starts_with( prefix ) ) return std::nullopt;
-
-	const auto digits { identifier.substr( prefix.size() ) };
-	if ( digits.empty() ) return std::nullopt;
-
-	T value {};
-	const auto* const end { digits.data() + digits.size() };
-	const auto [ parse_end, error ] { std::from_chars( digits.data(), end, value ) };
-
-	if ( error != std::errc {} || parse_end != end ) return std::nullopt;
-
-	return value;
-}
-
-std::optional< ServiceRef > parseServiceKey( const std::string_view key )
-{
-	const auto identifier { decodeServiceKey( key ) };
-	if ( !identifier ) return std::nullopt;
-
-	for ( const auto& fixed : FIXED_SERVICES )
-	{
-		if ( *identifier == fixed.key_source ) return ServiceRef { .type = fixed.type };
-	}
-
-	if ( const auto tag_domain = parseTrailingID< TagDomainID >( *identifier, TAG_DOMAIN_PREFIX ) )
-	{
-		return ServiceRef { .type = hydrus::gen_constants::LOCAL_TAG, .tag_domain = tag_domain };
-	}
-
-	if ( const auto cluster = parseTrailingID< ClusterID >( *identifier, FILE_CLUSTER_PREFIX ) )
-	{
-		return ServiceRef { .type = hydrus::gen_constants::LOCAL_FILE_DOMAIN, .cluster = cluster };
-	}
-
-	return std::nullopt;
 }
 
 static ServiceInfo makeService( std::string key, std::string name, const std::size_t type )
@@ -236,28 +144,29 @@ Json::Value servicesOfType( const std::span< const ServiceInfo > services, const
 	return json;
 }
 
+static std::optional< ServiceInfo > findService(
+	const std::span< const ServiceInfo > services,
+	std::string ServiceInfo::* const field,
+	const std::string_view value )
+{
+	const auto found { std::ranges::find( services, value, field ) };
+	if ( found == services.end() ) return std::nullopt;
+
+	return *found;
+}
+
 std::optional< ServiceInfo > findServiceByKey(
 	const std::span< const ServiceInfo > services,
 	const std::string_view key )
 {
-	for ( const auto& service : services )
-	{
-		if ( service.key == key ) return service;
-	}
-
-	return std::nullopt;
+	return findService( services, &ServiceInfo::key, key );
 }
 
 std::optional< ServiceInfo > findServiceByName(
 	const std::span< const ServiceInfo > services,
 	const std::string_view name )
 {
-	for ( const auto& service : services )
-	{
-		if ( service.name == name ) return service;
-	}
-
-	return std::nullopt;
+	return findService( services, &ServiceInfo::name, name );
 }
 
 } // namespace idhan::hyapi

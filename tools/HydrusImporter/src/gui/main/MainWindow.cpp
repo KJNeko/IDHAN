@@ -2,6 +2,7 @@
 
 #include <moc_MainWindow.cpp>
 
+#include <QCoreApplication>
 #include <QTimer>
 #include <QUrl>
 
@@ -28,7 +29,6 @@ MainWindow::MainWindow( QWidget* parent ) : QMainWindow( parent ), ui( new Ui::M
 		QUrl url { env_url };
 		if ( url.scheme().isEmpty() )
 		{
-			// Try prepending a scheme to help QUrl parse host/port
 			url = QUrl( "http://" + env_url );
 		}
 
@@ -45,7 +45,7 @@ MainWindow::MainWindow( QWidget* parent ) : QMainWindow( parent ), ui( new Ui::M
 	}
 
 	m_client = std::make_unique< idhan::IDHANClient >(
-		"Importer", hostname, port, settings.value( "key", "" ).toString(), use_tls );
+		*QCoreApplication::instance(), "Importer", hostname, port, settings.value( "key", "" ).toString(), use_tls );
 
 	ui->setupUi( this );
 

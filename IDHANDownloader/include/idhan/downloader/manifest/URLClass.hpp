@@ -32,7 +32,4 @@ struct URLClass
 	std::optional< std::string > m_parser {};
 	std::vector< URLPattern > m_url_patterns;
 	std::vector< URLGenerator > m_generators;
-	bool m_sort_query_parameters { true };
-	std::vector< std::string > m_remove_query {};
-	std::vector< std::string > m_ephemeral_query {};
 };

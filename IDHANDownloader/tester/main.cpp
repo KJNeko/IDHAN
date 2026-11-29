@@ -9,7 +9,6 @@
 #include <spdlog/spdlog.h>
 
 #include <ada.h>
-#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -41,18 +40,6 @@ namespace idhan::downloader::tester
 using namespace idhan::js;
 using Network = network::NetworkContext;
 using Clock = std::chrono::steady_clock;
-
-static ada::url_aggregator parseUrl( std::string_view url, const ada::url_aggregator* base = nullptr )
-{
-	auto parsed_e { ada::parse< ada::url_aggregator >( url, base ) };
-	if ( !parsed_e.has_value() ) throw std::invalid_argument { "Invalid URL" };
-
-	auto& parsed { parsed_e.value() };
-	if ( parsed.get_protocol() != "https:" && parsed.get_protocol() != "http:" )
-		throw std::invalid_argument { "Expected an HTTP or HTTPS URL" };
-
-	return std::move( parsed );
-}
 
 struct KeyValue
 {
@@ -233,7 +220,7 @@ static folly::coro::Task< bool > invoke(
 	ParserDispatcher dispatcher { parser, std::make_shared< TesterHost >( run ) };
 	const auto parser_name { dispatcher.manifest().m_id };
 	auto options { parserOptions( *run, parser_name ) };
-	ParserInvocation invocation { .url = url, .domain = parseUrl( url.get_origin() ), .options = options };
+	ParserInvocation invocation { .url = url, .domain = parseHttpUrl( url.get_origin() ), .options = options };
 	if ( match )
 	{
 		spdlog::info( "Matched URL class {}", match->url_class );
@@ -253,7 +240,7 @@ static folly::coro::Task< bool > invoke(
 		const auto& discovered { result.value() };
 		if ( !discovered ) co_return false;
 
-		invocation.domain = parseUrl( discovered->origin );
+		invocation.domain = parseHttpUrl( discovered->origin );
 		invocation.url_class = discovered->url_class;
 	}
 
@@ -299,7 +286,7 @@ static folly::coro::Task<> processUrl(
 		} ) };
 	try
 	{
-		const auto parsed { parseUrl( url ) };
+		const auto parsed { parseHttpUrl( url ) };
 		auto match { parsers.tryParseUrl( url ) };
 		if ( match )
 		{
@@ -475,7 +462,7 @@ static int runMain( int argc, char** argv )
 		if ( argument.starts_with( '-' ) )
 			throw std::invalid_argument { "Unknown argument " + std::string { argument } };
 
-		run->urls.emplace_back( parseUrl( argument ).get_href() );
+		run->urls.emplace_back( parseHttpUrl( argument ).get_href() );
 	}
 
 	if ( run->urls.empty() )

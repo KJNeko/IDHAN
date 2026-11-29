@@ -49,19 +49,8 @@ struct ClusterFields
 	std::optional< std::int64_t > size_limit {};
 };
 
-[[nodiscard]] static ClusterFields clusterFields( const ModifyClusterBody& body )
-{
-	ClusterFields result {};
-	result.path = body.path;
-	result.readonly = body.readonly;
-	result.name = body.name;
-	result.ratio = body.ratio;
-	if ( body.size ) result.size_limit = body.size->limit;
-
-	return result;
-}
-
-[[nodiscard]] static ClusterFields clusterFields( const AddClusterBody& body )
+template < typename ClusterBody >
+[[nodiscard]] static ClusterFields clusterFields( const ClusterBody& body )
 {
 	ClusterFields result {};
 	result.path = body.path;

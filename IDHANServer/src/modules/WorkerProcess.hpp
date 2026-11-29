@@ -31,11 +31,10 @@ struct WorkerSettings
 	std::filesystem::path runner {};
 	std::filesystem::path library {};
 	std::size_t pool_threads { 4 };
-	//! Threads a module may use inside one call (libvips, codec pools). Zero lets the runner derive it.
 	std::size_t render_threads { 0 };
 	std::chrono::milliseconds heartbeat_interval { 1000 };
 	std::chrono::milliseconds liveness_grace { 5000 };
-	bool describe_only { false }; //!< Startup interrogation: announce and exit.
+	bool describe_only { false };
 
 	std::string log_level { "info" };
 
@@ -68,8 +67,6 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 {
   public:
 
-	//! Answers a callback a module raised. Invoked on the worker's IO thread, so it must not block;
-	//! implementations spawn a coroutine and return.
 	using CallbackHandler = std::function< void( std::shared_ptr< WorkerProcess >, ipc::Frame ) >;
 
   private:
@@ -85,7 +82,7 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	pid_t m_pid { -1 };
 	ipc::UniqueFd m_socket {};
-	ipc::UniqueFd m_wakeup {}; //!< eventfd, so enqueuing a frame can interrupt the IO thread's poll.
+	ipc::UniqueFd m_wakeup {};
 
 	ipc::FrameReader m_reader {};
 
@@ -94,8 +91,6 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	std::mutex m_calls_mutex {};
 	std::unordered_map< std::uint64_t, PendingCall > m_calls {};
-	//! The input of every in-flight call, so a module passing its own input back through a callback is
-	//! answered by reusing it.
 	std::unordered_map< std::uint64_t, InFlightInput > m_call_inputs {};
 	std::atomic< std::uint64_t > m_next_call_id { 1 };
 
@@ -108,7 +103,6 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 	std::string m_signature {};
 	bool m_manifest_seen { false };
 	std::condition_variable m_manifest_ready {};
-	//! Continuations parked on the manifest. Run once, by whichever of arrival or death comes first.
 	std::vector< std::function< void() > > m_manifest_waiters {};
 
 	std::atomic< std::size_t > m_rss_kb { 0 };
@@ -124,7 +118,6 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	void settleManifestWaiters();
 
-	//! \return false when the manifest has already settled, in which case \p waiter was not stored.
 	[[nodiscard]] bool addManifestWaiter( std::function< void() > waiter );
 
   public:
@@ -143,7 +136,6 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	[[nodiscard]] std::expected< void, std::string > start();
 
-	//! Defaults to FAILURE so a new terminate() call site is loud unless it opts into EXPECTED.
 	void terminate( const std::string& reason, Termination kind = Termination::FAILURE );
 
 	[[nodiscard]] bool alive() const { return m_alive.load(); }
@@ -160,11 +152,9 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	[[nodiscard]] bool manifestSeen();
 
-	//! Blocks until the worker announces its manifest, or the timeout expires. Startup only.
 	[[nodiscard]] std::expected< std::vector< ipc::ManifestEntry >, std::string > awaitManifestSync(
 		std::chrono::milliseconds timeout );
 
-	//! Waits for a startup manifest without blocking the event loop that dispatched the call.
 	[[nodiscard]] IDHANTask< std::expected< std::vector< ipc::ManifestEntry >, std::string > > awaitManifest(
 		std::chrono::milliseconds timeout );
 
@@ -174,11 +164,8 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 		Json::Value body,
 		std::shared_ptr< const CallInput > input );
 
-	//! The input of an in-flight call, for resolving INPUT_REF on a callback.
-	//! A replayed frame can ask after the call has finished, in which case input is null.
 	[[nodiscard]] InFlightInput inputForCall( std::uint64_t call_id );
 
-	[[nodiscard]] std::uint64_t nextCallId() { return m_next_call_id.fetch_add( 1 ); }
 };
 
 } // namespace idhan::modules

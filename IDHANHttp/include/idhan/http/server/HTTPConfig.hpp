@@ -25,16 +25,10 @@ struct HTTPConfig
 	void validate() const;
 };
 
-//! Creates a persistent localhost certificate when explicitly enabled and both credential files are absent.
 void ensureSelfSignedCertificate( const HTTPConfig& config );
 
-inline constexpr std::size_t header_limit = 32 * 1024;
 inline constexpr std::size_t compression_threshold = 1024;
-inline constexpr std::size_t file_chunk_bytes = 256 * 1024;
 inline constexpr std::size_t request_memory_limit = 8 * 1024 * 1024;
 
-inline constexpr std::size_t json_chunk_bytes = 256 * 1024;
-inline constexpr std::size_t json_queue_chunks = 2;
-inline constexpr std::size_t json_initial_capacity = 256 * 1024;
 using RequestID = std::uint64_t;
 } // namespace idhan::http

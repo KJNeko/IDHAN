@@ -1,5 +1,7 @@
 #pragma once
 
+#include <folly/String.h>
+
 #include <map>
 #include <optional>
 #include <string>
@@ -17,10 +19,7 @@ class Headers
 
 	static std::string normalized( std::string name )
 	{
-		for ( auto& letter : name )
-		{
-			if ( letter >= 'A' && letter <= 'Z' ) letter = static_cast< char >( letter - 'A' + 'a' );
-		}
+		folly::toLowerAscii( name );
 		return name;
 	}
 

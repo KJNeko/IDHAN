@@ -37,7 +37,6 @@ struct FunctionDecomp< ReturnType ( * )( Args... ) >
 	using ArgTuple = std::tuple< Args... >;
 	template < std::size_t Index >
 	using arg = typename std::tuple_element< Index, ArgTuple >::type;
-	static constexpr std::size_t arg_size = sizeof...( Args );
 };
 
 template < typename Func >

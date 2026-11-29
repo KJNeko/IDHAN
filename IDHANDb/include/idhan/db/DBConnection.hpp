@@ -95,7 +95,6 @@ class DBConnection : public std::enable_shared_from_this< DBConnection >
 	void processWork();
 	[[nodiscard]] ConnectionStats stats() const;
 	[[nodiscard]] runtime::Task<> drain();
-	[[nodiscard]] runtime::Task<> restoreLease();
 };
 
 } // namespace idhan::db

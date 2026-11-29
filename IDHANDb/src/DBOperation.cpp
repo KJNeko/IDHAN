@@ -88,7 +88,6 @@ bool DBOperation::send( PGconn* connection, const bool pipeline )
 			 static_cast< int >( m_options.result_format ) )
 	     != 1 )
 		return false;
-	// Preserve each query's transaction/error boundary; the connection worker flushes the queued batch.
 	if ( pipeline && PQsendPipelineSync( connection ) != 1 ) return false;
 
 	std::lock_guard lock( m_mutex );
@@ -173,12 +172,6 @@ bool DBOperation::completed() const noexcept
 	return m_phase == OperationPhase::completed || m_consumer_cancelled;
 }
 
-bool DBOperation::isSent() const noexcept
-{
-	std::lock_guard lock( m_mutex );
-	return m_phase == OperationPhase::sent || m_phase == OperationPhase::synchronizing;
-}
-
 bool DBOperation::needsSynchronization() const noexcept
 {
 	std::lock_guard lock( m_mutex );
@@ -231,9 +224,6 @@ void DBOperation::abandon() noexcept
 	}
 	resumeOnApplicationExecutor( m_application_executor, continuation );
 }
-
-void DBOperation::consumerAdvanced()
-{}
 
 void DBOperation::registerContinuation( const std::coroutine_handle<> continuation )
 {

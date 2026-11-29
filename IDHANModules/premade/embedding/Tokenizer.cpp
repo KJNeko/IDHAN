@@ -258,34 +258,4 @@ std::vector< std::int64_t > BpeTokenizer::encode( const std::string_view text ) 
 	return encoded;
 }
 
-std::vector< std::string > BpeTokenizer::encodePieces( const std::string_view text ) const
-{
-	std::string normalised {};
-	normalised.reserve( text.size() );
-
-	for ( const char character : text )
-	{
-		if ( character == SPACE.front() )
-			normalised += META_SPACE;
-		else
-			normalised.push_back( character );
-	}
-
-	auto ids { applyMerges( normalised ) };
-	if ( m_eos_id >= 0 ) ids.push_back( m_eos_id );
-
-	std::vector< std::string > pieces {};
-	pieces.reserve( ids.size() );
-
-	for ( const auto id : ids )
-	{
-		if ( id >= 0 && static_cast< std::size_t >( id ) < m_tokens.size() )
-			pieces.push_back( m_tokens[ static_cast< std::size_t >( id ) ] );
-		else
-			pieces.push_back( std::format( "<id {}>", id ) );
-	}
-
-	return pieces;
-}
-
 } // namespace premade

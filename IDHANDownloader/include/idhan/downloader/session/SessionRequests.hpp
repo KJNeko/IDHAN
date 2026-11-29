@@ -27,8 +27,6 @@ struct TextResponse
 
 void addHeader( network::NetworkContext::Request& request, std::string name, std::string value );
 
-[[nodiscard]] bool hasHeader( const network::NetworkContext::Request& request, std::string_view name );
-
 [[nodiscard]] folly::coro::Task< network::NetworkContext::Response > sendFollowingRedirects(
 	network::NetworkContext::Request request,
 	std::string user_agent );

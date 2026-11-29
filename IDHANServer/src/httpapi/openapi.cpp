@@ -11,7 +11,6 @@ namespace idhan::httpapi
 http::HTTPTask< http::EncodedResult< http::JsonDocument > > openAPI()
 {
 	const auto document { compiledOpenAPIDocument() };
-	// Static storage outlives every response; only an IOBuf wrapper is allocated.
 	auto response { http::Response::json( 200, folly::IOBuf::wrapBuffer( document.data(), document.size() ) ) };
 	response.message.getHeaders().set( "Cache-Control", "no-cache" );
 	co_return http::encodedResponse< http::JsonDocument >( std::move( response ) );
@@ -28,7 +27,6 @@ consteval std::string compileNativeOpenAPI()
 	return http::compileOpenAPIDocument( nativeOpenAPIFragments, "IDHAN API", version, nativeOpenAPIAuthentication );
 }
 
-//! Materialize once: sizing the final section must not encode the document again.
 static constexpr auto nativeOpenAPIBytes { std::define_static_array( compileNativeOpenAPI() ) };
 
 [[gnu::used, gnu::section( ".idhan.openapi.document" ), gnu::aligned( 1 )]]
@@ -39,14 +37,6 @@ static constexpr auto openAPIDocument {
 std::string_view compiledOpenAPIDocument()
 {
 	return { openAPIDocument.data(), openAPIDocument.size() };
-}
-
-http::RouteDefinition openAPIRoute()
-{
-	static http::NoDependencies dependency;
-	auto routes { http::reflectedRoutes<
-		std::meta::reflect_constant_array( std::array< std::meta::info, 1 > { { ^^openAPI } } ) >( dependency ) };
-	return std::move( routes.front() );
 }
 
 } // namespace idhan::httpapi

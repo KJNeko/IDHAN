@@ -52,10 +52,9 @@ namespace idhan::db
 
 	if ( diagnostics.message.empty() ) diagnostics.message = PQresultErrorMessage( result );
 
-	if ( diagnostics.sqlstate == "57014" /* query timeout state */ )
-		return std::make_exception_ptr( DBQueryTimeout( std::move( diagnostics ) ) );
+	if ( diagnostics.sqlstate == "57014" ) return std::make_exception_ptr( DBQueryTimeout( std::move( diagnostics ) ) );
 
-	if ( diagnostics.sqlstate.starts_with( "23" /* integrity constraint violation group */ ) )
+	if ( diagnostics.sqlstate.starts_with( "23" ) )
 		return std::make_exception_ptr( DBConstraintError( std::move( diagnostics ) ) );
 
 	return std::make_exception_ptr( DBQueryError( std::move( diagnostics ) ) );
@@ -228,7 +227,6 @@ void DBConnection::processConnectedWork()
 		pushInflight( std::move( operation ) );
 	}
 
-	// Flush immediately, even for a single request. Backlogs naturally share this flush.
 	const int flush { PQflush( connection ) };
 	if ( flush < 0 ) throw connectionError( connection, "Could not flush PostgreSQL operations" );
 
@@ -308,7 +306,6 @@ void DBConnection::processConnectedWork()
 		std::lock_guard lock { queue_mutex };
 		dispatchable = !queued.empty() && ( use_pipeline || inflight.empty() );
 	}
-	// Work left by either budget may need no further socket edge to make progress.
 	if ( dispatchable || ( retrieved == connection_operation_budget && PQisBusy( connection ) == 0 ) ) wake();
 }
 
@@ -401,7 +398,6 @@ void DBConnection::processHandshake( const ConnectionState current_state )
 				PGresult* result { PQgetResult( connection ) };
 				if ( result == nullptr )
 				{
-					// In pipeline mode the first null only ends the startup query; its Sync follows.
 					if ( role != ConnectionRole::management && !saw_startup_sync && !startup_delimiter )
 					{
 						startup_delimiter = true;
@@ -489,8 +485,4 @@ runtime::Task<> DBConnection::drain()
 	return drainImpl( shared_from_this() );
 }
 
-runtime::Task<> DBConnection::restoreLease()
-{
-	return drainImpl( shared_from_this() );
-}
 } // namespace idhan::db

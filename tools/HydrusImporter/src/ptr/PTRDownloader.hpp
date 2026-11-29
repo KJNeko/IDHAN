@@ -18,8 +18,6 @@
 namespace idhan::hydrus::ptr
 {
 
-//! Resumes PTR downloads into a directory shared with PTRImportWorker.
-//! Publishes progress as files become available so imports can run concurrently.
 class PTRDownloader : public QObject
 {
 	Q_OBJECT
@@ -50,12 +48,6 @@ class PTRDownloader : public QObject
 
 	State state() const { return m_state; }
 
-	int totalFiles() const { return m_total_downloads; }
-
-	int downloadedFiles() const { return m_completed_downloads; }
-
-	int lastUpdateIndex() const { return m_last_update_index; }
-
   signals:
 
 	void metadataReceived( int total_updates, int total_files );
@@ -81,7 +73,6 @@ class PTRDownloader : public QObject
 	MetadataUpdate parseMetadataBytes( const QByteArray& data );
 	bool loadCachedMetadata();
 	void buildDownloadQueue();
-	void processUpdateResponse( const QString& hash_hex, const QByteArray& data );
 
 	static constexpr const char* METADATA_FILENAME = "metadata.ptrupdate";
 	static constexpr std::chrono::hours METADATA_MAX_AGE { 24 };

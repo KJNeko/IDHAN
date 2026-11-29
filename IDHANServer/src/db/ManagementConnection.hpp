@@ -18,8 +18,6 @@ class ManagementConnection
 
   public:
 
-	inline pqxx::connection& conn() { return connection; }
-
 	ManagementConnection( const ConnectionArguments& arguments );
 };
 

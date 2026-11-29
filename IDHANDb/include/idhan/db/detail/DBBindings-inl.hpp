@@ -246,7 +246,7 @@ struct DBCodec< std::optional< T > >
 template <>
 struct DBCodec< std::bitset< 64 > >
 {
-	static constexpr Oid oid() { return 1560; } //!< bit
+	static constexpr Oid oid() { return 1560; }
 
 	static DBParameter encode( const std::bitset< 64 >& value )
 	{
@@ -297,7 +297,6 @@ struct DBCodec< std::vector< T, Allocator > >
 		else
 		{
 			std::vector< std::byte > bytes;
-			// Minimum per-element storage is its four-byte length, including NULLs.
 			if ( values.size() > ( INT_MAX - 20U ) / 4U ) throw std::length_error( "Array too large" );
 			detail::appendBytes( bytes, encodeNetwork( std::int32_t { values.empty() ? 0 : 1 } ) );
 			bool has_null { false };
@@ -427,15 +426,6 @@ void DBBindings::bind( T&& value )
 	}
 	else
 		append( DBCodec< Value >::encode( value ) );
-}
-
-template < typename... Ts >
-void DBBindings::bindSet( Ts&&... values )
-{
-	template for ( const auto&& value : { std::forward< Ts >( values )... } )
-	{
-		bind( value );
-	}
 }
 
 } // namespace idhan::db

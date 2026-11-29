@@ -66,11 +66,6 @@ runtime::Task< MimeID > prescanMime( MimeReader reader )
 	co_return mime_ids::UNKNOWN;
 }
 
-runtime::Task< MimeID > prescanMimeForPath( std::filesystem::path path )
-{
-	co_return co_await prescanMime( MimeReader { std::make_shared< FileIOUring >( path ) } );
-}
-
 runtime::Task< MimeID > prescanMimeForFd( const int fd, const std::size_t size )
 {
 	const auto duplicate { ::fcntl( fd, F_DUPFD_CLOEXEC, 0 ) };

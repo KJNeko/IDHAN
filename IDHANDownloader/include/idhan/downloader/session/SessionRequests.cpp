@@ -53,18 +53,10 @@ void addHeader( Network::Request& request, std::string name, std::string value )
 	request.headers.emplace_back( std::move( name ), std::move( value ) );
 }
 
-bool hasHeader( const Network::Request& request, const std::string_view name )
-{
-	return std::ranges::any_of(
-		request.headers,
-		[ name ]( const auto& header )
-		{ return std::ranges::equal( header.first, name, folly::AsciiCaseInsensitive {} ); } );
-}
-
 folly::coro::Task< Network::Response > sendFollowingRedirects( Network::Request request, std::string user_agent )
 {
 	auto network { network::ctx() };
-	if ( !hasHeader( request, "User-Agent" ) ) addHeader( request, "User-Agent", user_agent );
+	if ( !request.hasHeader( "User-Agent" ) ) addHeader( request, "User-Agent", user_agent );
 
 	for ( unsigned redirects {};; ++redirects )
 	{

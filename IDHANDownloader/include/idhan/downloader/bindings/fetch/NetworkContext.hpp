@@ -8,6 +8,7 @@
 #include <expected>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -34,6 +35,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 		std::string method { "GET" };
 		std::vector< std::pair< std::string, std::string > > headers {};
 		std::vector< std::byte > body {};
+
+		[[nodiscard]] bool hasHeader( std::string_view name ) const;
 	};
 
 	struct Response

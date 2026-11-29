@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <meta>
 #include <string_view>
 #include <unordered_map>
@@ -58,24 +57,6 @@ inline constexpr MimeID FIRST_UNRESERVED { 10000 };
 	return static_cast< SimpleMimeType >( mime_id / 1000 );
 }
 
-consteval auto allMimeIDs()
-{
-	std::array< MimeID, std::meta::enumerators_of( ^^KnownMimeID ).size() - 1 > ids {};
-	std::size_t index { 0 };
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wshadow"
-	template for ( constexpr auto enumerator : std::define_static_array( std::meta::enumerators_of( ^^KnownMimeID ) ) )
-	{
-		if constexpr ( [:enumerator:] != INVALID ) ids[ index++ ] = [:enumerator:];
-	}
-#pragma GCC diagnostic pop
-
-	return ids;
-}
-
-inline constexpr auto ALL_MIME_IDS { allMimeIDs() };
-
-template < bool Extensions >
 inline auto mimeMetadataMap()
 {
 	std::unordered_map< MimeID, std::string_view > values;
@@ -88,15 +69,13 @@ inline auto mimeMetadataMap()
 			};
 			static_assert( annotations.size() == 1, "Each MIME ID needs a name and extension" );
 			constexpr auto metadata { std::meta::extract< MimeMetadata >( annotations[ 0 ] ) };
-			values.emplace( [:enumerator:], Extensions ? metadata.extension : metadata.name );
+			values.emplace( [:enumerator:], metadata.name );
 		}
 	}
 
 	return values;
 }
 
-inline const auto mime_names { mimeMetadataMap< false >() };
-
-inline const auto mime_extensions { mimeMetadataMap< true >() };
+inline const auto mime_names { mimeMetadataMap() };
 
 } // namespace idhan::mime_ids

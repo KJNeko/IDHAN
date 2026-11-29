@@ -14,6 +14,5 @@ http::HTTPTask< http::EncodedResult< http::JsonDocument > > openAPI();
 // clang-format on
 
 [[nodiscard]] std::string_view compiledOpenAPIDocument();
-[[nodiscard]] http::RouteDefinition openAPIRoute();
 
 } // namespace idhan::httpapi

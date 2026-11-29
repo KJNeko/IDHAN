@@ -58,7 +58,6 @@ class DBOperation : public std::enable_shared_from_this< DBOperation >
 	[[nodiscard]] DBResult takeResult();
 	void rethrowIfFailed() const;
 	[[nodiscard]] bool completed() const noexcept;
-	[[nodiscard]] bool isSent() const noexcept;
 	[[nodiscard]] bool needsSynchronization() const noexcept;
 	[[nodiscard]] const DBBindings& bindings() const noexcept;
 	[[nodiscard]] const QueryOptions& options() const noexcept;
@@ -75,12 +74,9 @@ class DBOperation : public std::enable_shared_from_this< DBOperation >
 	[[nodiscard]] OperationPhase phase() const noexcept;
 	[[nodiscard]] std::uint64_t id() const noexcept;
 
-	//! The owning pool installs this before exposing a cold DBTask.
 	void setStarter( std::function< void( std::shared_ptr< DBOperation > ) > );
 	void abandon() noexcept;
-	void consumerAdvanced();
 
-	//! Cleanup ownership persists independently of the consumer coroutine.
 	void registerContinuation( std::coroutine_handle<> );
 	void unregisterContinuation() noexcept;
 };

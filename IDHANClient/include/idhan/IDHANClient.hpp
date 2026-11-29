@@ -49,8 +49,6 @@ struct VersionInfo
 	QString commit;
 };
 
-IDHAN_CLIENT_EXPORT void addIDHANOptions( QCommandLineParser& parser );
-
 using IDHANResponseHandler = std::function< void( QNetworkReply* ) >;
 using IDHANErrorHandler = std::function< void( QNetworkReply*, QNetworkReply::NetworkError, std::string server_msg ) >;
 
@@ -92,8 +90,6 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	~IDHANClient();
 
-	[[nodiscard]] QFuture< bool > validConnection();
-
 	void setAPIKey( const QString& key );
 
 	void openConnection( const QString& hostname, qint16 port, QString key, bool use_tls = false );
@@ -101,8 +97,6 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	QFuture< std::vector< RecordID > > createRecords( const std::vector< std::array< std::byte, 32 > >& hashes );
 
 	QFuture< std::vector< RecordID > > createRecords( const std::vector< std::string >& hashes );
-
-	QFuture< std::optional< RecordID > > getRecordID( const std::string& sha256 );
 
 	QFuture< RecordID > getRandomActiveRecord();
 
@@ -241,8 +235,6 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 			return format_ns::format( "{}:{}", m_namespace.m_text, m_subtag.m_text );
 		}
 
-		[[nodiscard]] QString toQString() const { return QString::fromStdString( toStdString() ); }
-
 		struct DomainCounts
 		{
 			TagDomainID tag_domain_id;
@@ -265,20 +257,7 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	QFuture< std::vector< TagDomainInfo > > getTagDomains();
 
-	QFuture< void > createFileCluster(
-		const std::filesystem::path& server_path,
-		const std::string& cluster_name,
-		std::size_t byte_limit,
-		std::uint16_t ratio,
-		bool readonly );
-
 	QFuture< void > addUrls( RecordID record_id, const std::vector< std::string >& urls );
-
-	inline QFuture< void > addUrl( const RecordID record_id, std::string url )
-	{
-		std::vector< std::string > urls { { url } };
-		return addUrls( record_id, urls );
-	}
 
   private:
 

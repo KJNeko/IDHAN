@@ -10,7 +10,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace idhan
 {
@@ -28,16 +27,6 @@ class SHA256
 	[[nodiscard]] static constexpr std::size_t size() { return 256 / 8; }
 
 	[[nodiscard]] const std::array< std::byte, 256 / 8 >& data() const { return m_data; }
-
-	[[nodiscard]] std::vector< char > toVec() const
-	{
-		std::vector< char > result;
-		result.reserve( m_data.size() );
-		for ( const auto byte : m_data )
-			result.push_back( static_cast< char >( std::to_integer< unsigned char >( byte ) ) );
-
-		return result;
-	}
 
 	[[nodiscard]] bool operator==( const SHA256& other ) const { return m_data == other.m_data; }
 

@@ -12,23 +12,19 @@
 namespace premade
 {
 
-//! A byte-pair encoder driven entirely by a HuggingFace `tokenizer.json`.
 class BpeTokenizer
 {
 	struct Merge
 	{
-		std::int32_t m_rank { 0 }; //!< Lower wins. Merge order is the whole of BPE's behaviour.
-		std::int32_t m_result { 0 }; //!< Vocabulary id of the concatenation.
+		std::int32_t m_rank { 0 };
+		std::int32_t m_result { 0 };
 	};
 
 	std::unordered_map< std::string, std::int32_t > m_vocab {};
-	//! Reverse lookup, for the tokenization diagnostic. Ids are dense, so a vector suffices.
 	std::vector< std::string > m_tokens {};
 
-	//! Keyed by (left << 32 | right).
 	std::unordered_map< std::uint64_t, Merge > m_merges {};
 
-	//! Byte value to `<0xNN>` id, so the fallback path is an index rather than a formatted lookup.
 	std::array< std::int32_t, 256 > m_byte_tokens {};
 
 	bool m_byte_fallback { true };
@@ -43,19 +39,14 @@ class BpeTokenizer
 
 	BpeTokenizer() = default;
 
-	//! \param context_length What the text graph's input axis declares. When zero, the file's fixed
-	//!        padding length is used, or 64 if it names none.
 	[[nodiscard]] static std::expected< BpeTokenizer, std::string > load(
 		const std::filesystem::path& tokenizer_path,
 		std::size_t context_length );
 
 	[[nodiscard]] std::size_t contextLength() const { return m_context_length; }
 
-	//! Encodes \p text into exactly contextLength() ids: the phrase, `<eos>`, then `<pad>`.
 	[[nodiscard]] std::vector< std::int64_t > encode( std::string_view text ) const;
 
-	//! The token strings \p text encodes to, for the tokenization diagnostic.
-	[[nodiscard]] std::vector< std::string > encodePieces( std::string_view text ) const;
 };
 
 } // namespace premade

@@ -34,7 +34,6 @@ constexpr std::string_view height_expr{
 	)SQL"
 };
 
-//! Bigint casts prevent int*int overflow on large images (50000x50000 exceeds INT32_MAX).
 constexpr std::string_view num_pixels_expr {
 	//language=postgresql
 	R"SQL(
@@ -100,9 +99,6 @@ constexpr std::string_view duration_joins {
 	)SQL"
 };
 
-//! Spells out what active_tag_mappings_final holds instead of reading the view. The view splits on
-//! ideal_tag_id so that point lookups match the partial indexes; that split costs the record_id
-//! ordering the primary key gives this full scan, turning it into a seq scan plus a 14M row sort.
 constexpr std::string_view num_tags_join {
 	//language=postgresql
 	R"SQL(
@@ -259,24 +255,6 @@ SortKeyColumn emptyColumn( const SortKeyType type )
 SortKeyColumn emptyColumnLike( const SortKeyColumn& like )
 {
 	return std::visit( []< typename T0 >( const T0& held ) -> SortKeyColumn { return std::decay_t< T0 >{}; }, like );
-}
-
-SortKeyType columnType( const SortKeyColumn& column )
-{
-	return std::visit(
-		[]< typename T0 >( const T0& held ) -> SortKeyType
-		{
-			using Held = std::decay_t< T0 >;
-			if constexpr ( std::same_as< Held, std::vector< std::int64_t > > )
-				return SortKeyType::Integer;
-			else if constexpr ( std::same_as< Held, std::vector< double > > )
-				return SortKeyType::Real;
-			else if constexpr ( std::same_as< Held, std::vector< SHA256 > > )
-				return SortKeyType::Hash;
-			else
-				return SortKeyType::None;
-		},
-		column );
 }
 
 } // namespace idhan::search

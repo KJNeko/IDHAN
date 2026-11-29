@@ -35,11 +35,6 @@ RemoteModule::RemoteModule(
   m_supports_text( supports_text )
 {}
 
-bool RemoteModule::canHandle( const MimeID mime_id ) const
-{
-	return std::ranges::contains( m_mimes, mime_id );
-}
-
 Json::Value RemoteModule::baseBody( const ipc::CallOp op, const RemoteCallData& data ) const
 {
 	Json::Value body {};

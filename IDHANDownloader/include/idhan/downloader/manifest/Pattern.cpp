@@ -90,7 +90,6 @@ static AdaPattern initAdaPattern( const element json )
 
 static SearchPattern initSearchPattern( const element json )
 {
-	// json["query"]
 	const auto search_params { field( json, "query" ) };
 	SearchPattern pattern {};
 	if ( !search_params ) return pattern;
@@ -107,28 +106,6 @@ Pattern::Pattern( const element json ) :
   m_ada_pattern( initAdaPattern( json ) ),
   m_search_pattern( initSearchPattern( json ) )
 {}
-
-bool Pattern::match( const std::string_view url )
-{
-	auto url_e { ada::parse< ada::url_aggregator >( url ) };
-	if ( !url_e.has_value() )
-	{
-		return false;
-	}
-
-	return tryMatch( url_e.value() ).has_value();
-}
-
-bool Pattern::matchQuery( const std::string_view url ) const
-{
-	auto url_e { ada::parse< ada::url_aggregator >( url ) };
-	if ( !url_e.has_value() )
-	{
-		return false;
-	}
-
-	return m_search_pattern.tryMatch( url_e.value().get_search() ).has_value();
-}
 
 std::optional< URLCaptures > SearchPattern::tryMatch( const std::string_view search ) const
 {
@@ -207,15 +184,4 @@ std::optional< URLCaptures > Pattern::tryMatch( const ada::url_aggregator& url )
 	}
 
 	return std::move( found );
-}
-
-std::unordered_map< std::string, std::string > Pattern::captures( std::string_view url )
-{
-	auto url_e { ada::parse< ada::url_aggregator >( url ) };
-	if ( !url_e.has_value() )
-	{
-		return {};
-	}
-
-	return tryMatch( url_e.value() ).value_or( URLCaptures {} );
 }

@@ -26,7 +26,6 @@ struct RemoteCallData
 	MimeID mime_id { mime_ids::INVALID };
 	Json::Value extra {};
 
-	//! How many module-initiated hops led here. Zero for a call the server originated.
 	std::uint32_t depth { SERVER_ORIGINATED };
 };
 
@@ -38,7 +37,6 @@ class RemoteModule
 	ModuleType m_type { 0 };
 	ModuleVersion m_version {};
 	std::vector< MimeID > m_mimes {};
-	//! EMBEDDING modules only. Empty/zero for every other kind.
 	std::string m_model_name {};
 	std::uint32_t m_dimensions { 0 };
 	bool m_supports_text { false };
@@ -66,26 +64,20 @@ class RemoteModule
 
 	[[nodiscard]] const std::vector< MimeID >& handleableMimes() const { return m_mimes; }
 
-	[[nodiscard]] bool canHandle( MimeID mime_id ) const;
-
 	[[nodiscard]] IDHANTask< std::expected< MetadataInfo, ModuleError > > parseFile( RemoteCallData data ) const;
 
-	//! Raw interleaved RGB pixels.
 	[[nodiscard]] IDHANTask< std::expected< ThumbnailInfo, ModuleError > > createThumbnailRaw(
 		RemoteCallData data,
 		std::size_t width,
 		std::size_t height ) const;
 
-	//! The thumbnail encoded as an in-memory WebP file.
 	[[nodiscard]] IDHANTask< std::expected< ThumbnailInfo, ModuleError > > createThumbnailFile(
 		RemoteCallData data,
 		std::size_t width,
 		std::size_t height ) const;
 
-	//! Distinguishes an internal MIME variant that shares its base type's MIME string (see MimeIDs.hpp).
 	[[nodiscard]] IDHANTask< std::expected< MimeID, ModuleError > > parseMime( RemoteCallData data ) const;
 
-	//! Generates a derived file, returned as the memfd the worker wrote it into.
 	[[nodiscard]] IDHANTask< std::expected< ipc::Blob, ModuleError > > generate(
 		RemoteCallData data,
 		std::array< std::byte, 256 / 8 > desired_hash ) const;

@@ -102,28 +102,6 @@ std::expected< std::string, idhan::ModuleError > sanitizeEncoding( const char* s
 	return out_string;
 }
 
-std::expected< std::vector< std::byte >, idhan::ModuleError > readArchiveEntryData( archive* a )
-{
-	std::vector< std::byte > data {};
-
-	constexpr std::size_t chunk_size { 64 * 1024 };
-	std::array< std::byte, chunk_size > buffer {};
-
-	la_ssize_t read { 0 };
-	while ( ( read = archive_read_data( a, buffer.data(), buffer.size() ) ) > 0 )
-	{
-		data.insert( data.end(), buffer.begin(), buffer.begin() + read );
-	}
-
-	if ( read < 0 )
-	{
-		const char* err { archive_error_string( a ) };
-		return std::unexpected( idhan::ModuleError { err ? err : "archive_read_data failed" } );
-	}
-
-	return data;
-}
-
 std::int64_t ArchiveModuleReader::onRead( archive* const a, void* const client_data, const void** const buffer )
 {
 	auto* const self { static_cast< ArchiveModuleReader* >( client_data ) };
@@ -280,8 +258,6 @@ static std::size_t digitRunLength( const std::string_view text, const std::size_
 	return end - start;
 }
 
-//! The digits of the run at [start, start + length), minus leading zeros. Never empty: an all-zero
-//! run keeps one digit.
 static std::string_view significantDigits(
 	const std::string_view text,
 	const std::size_t start,

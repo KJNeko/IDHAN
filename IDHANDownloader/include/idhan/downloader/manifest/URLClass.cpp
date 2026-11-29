@@ -49,10 +49,7 @@ URLClass::URLClass( element json ) :
   m_request_rate { rate( json ) },
   m_parser { optional< std::string >( json, "parser" ) },
   m_url_patterns { list< URLPattern >( json, "url_patterns" ) },
-  m_generators { list< URLGenerator >( json, "generators" ) },
-  m_sort_query_parameters { optional< bool >( json, "sortQueryParameters" ).value_or( true ) },
-  m_remove_query { list< std::string >( json, "removeQuery" ) },
-  m_ephemeral_query { list< std::string >( json, "ephemeralQuery" ) }
+  m_generators { list< URLGenerator >( json, "generators" ) }
 {
 	spdlog::debug(
 		"URL class {} v{}: {} hosts, {} URL rules, {} generators; parser={}",

@@ -274,56 +274,12 @@ void IDHANClient::sendClientJson(
 	}
 }
 
-QFuture< void > IDHANClient::createFileCluster(
-	const std::filesystem::path& server_path,
-	const std::string& cluster_name,
-	const std::size_t byte_limit,
-	const std::uint16_t ratio,
-	const bool readonly )
-{
-	QJsonObject object {};
-	object[ "readonly" ] = readonly;
-	object[ "name" ] = QString::fromStdString( cluster_name );
-	QJsonObject size {};
-	size[ "limit" ] = static_cast< qint64 >( byte_limit );
-	object[ "size" ] = size;
-	object[ "ratio" ] = ratio;
-	object[ "path" ] = QString::fromStdString( server_path.string() );
-
-	auto promise { std::make_shared< QPromise< void > >() };
-
-	auto handleResponse = [ promise ]( QNetworkReply* response )
-	{
-		const auto data { response->readAll() };
-		if ( !response->isFinished() ) throw std::runtime_error( "Failed to read response" );
-
-		const QJsonDocument doc { QJsonDocument::fromJson( data ) };
-
-		promise->finish();
-		response->deleteLater();
-	};
-
-	QJsonDocument doc {};
-	doc.setObject( object );
-
-	sendClientPost( std::move( doc ), "/clusters/add", handleResponse, defaultErrorHandler( promise ) );
-
-	return promise->future();
-}
-
 IDHANClient::~IDHANClient()
 {
 	spdlog::info( "Destroying logger" );
 	m_logger->flush();
 	spdlog::drop( m_logger->name() );
 	m_instance = nullptr;
-}
-
-QFuture< bool > IDHANClient::validConnection()
-{
-	return queryVersion()
-	    .then( []( const VersionInfo& ) -> bool { return true; } )
-	    .onFailed( []( const std::exception& ) { return false; } );
 }
 
 void IDHANClient::setAPIKey( const QString& key )

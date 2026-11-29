@@ -79,7 +79,6 @@ IOUring::NativeHandle FileIOUring::nativeHandle() const
 	if ( static_cast< int >( m_fd ) < 0 )
 		throw std::runtime_error( format_ns::format( "Invalid file descriptor for file {}", m_path.string() ) );
 
-	// Cast via unsigned int to avoid sign-extension of potentially negative (invalid) fds.
 	return static_cast< IOUring::NativeHandle >( static_cast< unsigned int >( static_cast< int >( m_fd ) ) );
 }
 
@@ -271,7 +270,6 @@ void* IOUringLinux::setupSubmissionEntries() const
 
 void ioThread( const std::stop_token& token, IOUringLinux* uring, std::shared_ptr< std::atomic< bool > > running )
 {
-	// The constructor publishes the ring pointers and setup result before waking us.
 	if ( running->load() == false ) running->wait( false );
 
 	if ( !uring->m_iouring_setup )
@@ -340,14 +338,18 @@ void ioThread( const std::stop_token& token, IOUringLinux* uring, std::shared_pt
 
 void IOUringLinux::sendNop()
 {
+	io_uring_sqe sqe {};
+	std::memset( &sqe, 0, sizeof( sqe ) );
+	io_uring_prep_nop( &sqe );
+	submit( sqe );
+}
+
+void IOUringLinux::submit( const io_uring_sqe& sqe )
+{
 	std::lock_guard lock { mtx };
 
 	unsigned tail { *m_submission_ring.tail };
 	const unsigned index { tail & *m_submission_ring.mask };
-
-	io_uring_sqe sqe {};
-	std::memset( &sqe, 0, sizeof( sqe ) );
-	io_uring_prep_nop( &sqe );
 
 	m_submission_ring.entries[ index ] = sqe;
 	m_submission_ring.array[ index ] = index;
@@ -355,12 +357,6 @@ void IOUringLinux::sendNop()
 
 	io_uring_smp_store_release( m_submission_ring.tail, tail );
 	notifySubmit( 1 );
-}
-
-IOUringLinux& IOUringLinux::getLinuxInstance()
-{
-	if ( !s_instance ) throw std::runtime_error( "IOUringLinux not initialised" );
-	return *s_instance;
 }
 
 void IOUringLinux::notifySubmit( const unsigned int count ) const
@@ -389,7 +385,6 @@ IOUringLinux::IOUringLinux() :
 		spdlog::warn( "If running in Docker, ensure the container has seccomp=unconfined" );
 	}
 
-	s_instance = this;
 	io_run->store( true );
 	io_run->notify_all();
 }
@@ -459,7 +454,6 @@ static WriteAwaiter prepareWrite(
 {
 	io_uring_sqe sqe {};
 	io_uring_prep_write( &sqe, static_cast< int >( handle ), data.data(), static_cast< __u32 >( data.size() ), offset );
-	// Without it the kernel copies a buffered write into the page cache inside io_uring_enter, on the submitting thread.
 	sqe.flags |= IOSQE_ASYNC;
 	return uring.sendWrite( sqe, executor );
 }
@@ -479,7 +473,6 @@ static OpAwaiter prepareClose( IOUringLinux& uring, const IOUring::NativeHandle 
 {
 	io_uring_sqe sqe {};
 	io_uring_prep_close( &sqe, static_cast< int >( handle ) );
-	// The last reference's release runs on the submitting thread unless the close goes to a kernel worker.
 	sqe.flags |= IOSQE_ASYNC;
 	return uring.sendOp( sqe, executor );
 }
@@ -570,7 +563,6 @@ runtime::Task< void > IOUringLinux::write(
 	const std::span< const std::byte > data,
 	const std::size_t offset )
 {
-	// One op's length is a __u32 and pwrite(2) stops near 2 GiB, so large writes go out in chunks.
 	constexpr std::size_t max_write_op { 512ull * 1024ull * 1024ull };
 
 	if ( !m_iouring_setup )
@@ -609,11 +601,6 @@ runtime::Task< void > IOUringLinux::write(
 runtime::Task< int > IOUringLinux::removeFile( std::filesystem::path path )
 {
 	return removePath( std::move( path ), 0 );
-}
-
-runtime::Task< int > IOUringLinux::removeDirectory( std::filesystem::path path )
-{
-	return removePath( std::move( path ), AT_REMOVEDIR );
 }
 
 runtime::Task< int > IOUringLinux::removePath( const std::filesystem::path path, const int flags )
@@ -748,35 +735,6 @@ runtime::Task< int > IOUringLinux::createDirectories( const std::filesystem::pat
 	co_return 0;
 }
 
-runtime::Task< std::expected< std::uint64_t, int > > IOUringLinux::fileSize( const std::filesystem::path path )
-{
-	spdlog::trace( "stat {}", path.native() );
-
-	// Lives in the coroutine frame: the kernel fills it in after this coroutine has suspended.
-	struct statx stx {};
-
-	std::memset( &stx, 0, sizeof( stx ) );
-
-	if ( m_iouring_setup )
-	{
-		auto* executor { co_await folly::coro::co_current_executor };
-
-		const auto result { co_await prepareStat( *this, path, stx, executor ) };
-		if ( !opUnsupported( result ) )
-		{
-			if ( result < 0 ) co_return std::unexpected( traceOp( result, "statx", path.native() ) );
-			co_return static_cast< std::uint64_t >( stx.stx_size );
-		}
-
-		spdlog::trace( "statx unsupported, falling back to blocking statx for {}", path.native() );
-	}
-
-	if ( statx( AT_FDCWD, path.c_str(), AT_STATX_SYNC_AS_STAT, STATX_SIZE | STATX_TYPE | STATX_MODE, &stx ) != 0 )
-		co_return std::unexpected( traceOp( -errno, "statx", path.native() ) );
-
-	co_return static_cast< std::uint64_t >( stx.stx_size );
-}
-
 static std::filesystem::file_status statusFromStat( const struct statx& status )
 {
 	using std::filesystem::file_type;
@@ -817,7 +775,6 @@ runtime::Task< std::expected< std::filesystem::file_status, int > > IOUringLinux
 		spdlog::trace( "statx unsupported, falling back to blocking statx for {}", path.native() );
 	}
 
-	// Only used when io_uring or its statx opcode is unavailable.
 	if ( statx( AT_FDCWD, path.c_str(), AT_STATX_SYNC_AS_STAT, STATX_TYPE | STATX_MODE, &status ) != 0 )
 		co_return std::unexpected( -errno );
 

@@ -56,9 +56,4 @@ RequestBody RequestContext::takeBody() &&
 	return std::move( m_body );
 }
 
-runtime::WorkRegistration RequestContext::childWork() const
-{
-	return m_work.child();
-}
-
 } // namespace idhan::http

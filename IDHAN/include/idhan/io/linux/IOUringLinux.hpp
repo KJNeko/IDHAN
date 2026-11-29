@@ -51,9 +51,7 @@ struct IOUringUserData
 
 class IOUringLinux final : public IOUring
 {
-	//! setupUring() uses m_params when initializing uring_fd.
 	io_uring_params m_params;
-	//! Keep signed so a negative setup error triggers the synchronous fallback.
 	int uring_fd;
 	std::shared_ptr< std::atomic< bool > > io_run;
 
@@ -120,16 +118,14 @@ class IOUringLinux final : public IOUring
 
 	void sendNop();
 
-	inline static IOUringLinux* s_instance { nullptr };
-
   public:
 
 	FGL_DELETE_COPY( IOUringLinux );
 	FGL_DELETE_MOVE( IOUringLinux );
 
-	static IOUringLinux& getLinuxInstance();
-
 	void notifySubmit( unsigned int count ) const;
+
+	void submit( const io_uring_sqe& sqe );
 
 	WriteAwaiter sendWrite( const io_uring_sqe& sqe, folly::Executor* executor );
 	ReadAwaiter sendRead(
@@ -143,14 +139,12 @@ class IOUringLinux final : public IOUring
 	runtime::Task< void > write( NativeHandle handle, std::span< const std::byte > data, std::size_t offset ) override;
 
 	runtime::Task< int > removeFile( std::filesystem::path path ) override;
-	runtime::Task< int > removeDirectory( std::filesystem::path path ) override;
 	runtime::Task< int > openFile( std::filesystem::path path, int flags, unsigned int mode ) override;
 	runtime::Task< int > closeFile( NativeHandle handle ) override;
 	runtime::Task< int > syncFile( NativeHandle handle ) override;
 	runtime::Task< int > renameFile( std::filesystem::path from, std::filesystem::path to ) override;
 	runtime::Task< int > createDirectory( std::filesystem::path path, unsigned int mode ) override;
 	runtime::Task< int > createDirectories( std::filesystem::path path ) override;
-	runtime::Task< std::expected< std::uint64_t, int > > fileSize( std::filesystem::path path ) override;
 
 	runtime::Task< std::expected< std::filesystem::file_status, int > > fileStatus( std::filesystem::path path )
 		override;
@@ -159,7 +153,6 @@ class IOUringLinux final : public IOUring
 
 	runtime::Task< int > removePath( std::filesystem::path path, int flags );
 
-	//! Unsupported opcodes use the synchronous fallback, including on older kernels.
 	static bool opUnsupported( int result );
 
   public:

@@ -105,7 +105,6 @@ void SSESubscription::close() noexcept
 	m_hub = nullptr;
 }
 
-//! Function-local so a hub constructed during static initialisation still finds the registry built.
 static std::mutex& registryMutex()
 {
 	static std::mutex mutex {};
@@ -127,7 +126,6 @@ SSEEventHub::SSEEventHub() : m_mutex {}, m_subscribers {}, m_snapshots {}, m_seq
 SSEEventHub::~SSEEventHub()
 {
 	{
-		// Unregister under the registry lock alone so heartbeatAll() never reaches a half-destroyed hub.
 		const std::lock_guard lock { registryMutex() };
 		std::erase( registry(), this );
 	}
@@ -260,20 +258,6 @@ void SSEEventHub::remove( std::string type, std::string entity, std::optional< V
 
 		enqueue( *subscriber, SSEEvent { SSEEvent::Kind::update, type, entity, removal, sequence }, true );
 	}
-}
-
-bool SSEEventHub::interested( const std::string_view type, const std::optional< std::string_view > session )
-{
-	const std::lock_guard lock { m_mutex };
-	for ( const auto& subscriber : m_subscribers )
-	{
-		if ( subscriber->closed ) continue;
-
-		if ( !matchesStream( *subscriber, type ) ) continue;
-
-		if ( matchesSession( *subscriber, session ) ) return true;
-	}
-	return false;
 }
 
 std::uint64_t SSESubscription::checkpoint()

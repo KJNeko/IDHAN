@@ -45,7 +45,7 @@ void ParserSite::authorize( network::NetworkContext::Request& request ) const
 
 	if ( target_e->get_origin() != m_origin.get_origin() ) return;
 
-	const bool authorizes { m_authorization && !hasHeader( request, "Authorization" ) };
+	const bool authorizes { m_authorization && !request.hasHeader( "Authorization" ) };
 	if ( authorizes ) addHeader( request, "Authorization", *m_authorization );
 
 	std::string cookies {};

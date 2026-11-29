@@ -24,14 +24,9 @@ class FGL_EXPORT MetadataModuleI : public ModuleBase
 
 	[[nodiscard]] virtual std::vector< MimeID > handleableMimes() = 0;
 
-	//! Opt in only for MIME types whose image metadata can contain a pHash.
-	//! An empty result keeps metadata-only parsers out of hash backfills.
 	[[nodiscard]] virtual std::vector< MimeID > phashMimes() { return {}; }
 
-	//! Extracts metadata (dimensions, duration, contained files, etc.) from a file.
 	[[nodiscard]] virtual std::expected< MetadataInfo, ModuleError > parseFile( ModuleCallData& data ) = 0;
-
-	[[nodiscard]] bool canHandle( MimeID mime_id );
 
 	ModuleType type() override;
 };

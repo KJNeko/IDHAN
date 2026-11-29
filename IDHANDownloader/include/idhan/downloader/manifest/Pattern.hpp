@@ -27,7 +27,6 @@ struct SearchParameter
 	}
 
 	std::string m_key;
-	//! Names the capture if the capture is set. Otherwise this defines the exact value we want
 	std::string m_value;
 	bool m_capture {};
 };
@@ -47,10 +46,4 @@ struct Pattern
   public:
 
 	explicit Pattern( simdjson::dom::element json );
-
-	//! Returns true if the url matches the pattern
-	bool match( std::string_view url );
-	//! Returns true if the query matches.
-	bool matchQuery( std::string_view url ) const;
-	std::unordered_map< std::string, std::string > captures( std::string_view url );
 };

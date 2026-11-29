@@ -21,19 +21,8 @@ bool WriteAwaiter::await_ready() noexcept
 void WriteAwaiter::await_suspend( const std::coroutine_handle<> h )
 {
 	m_cont = h;
-
-	std::lock_guard lock { m_uring->mtx };
-
-	unsigned tail { *m_uring->m_submission_ring.tail };
-	const unsigned index { tail & *m_uring->m_submission_ring.mask };
-
 	m_sqe.user_data = reinterpret_cast< decltype( m_sqe.user_data ) >( new IOUringUserData( this ) );
-	m_uring->m_submission_ring.entries[ index ] = m_sqe;
-	m_uring->m_submission_ring.array[ index ] = index;
-	tail++;
-
-	io_uring_smp_store_release( m_uring->m_submission_ring.tail, tail );
-	m_uring->notifySubmit( 1 );
+	m_uring->submit( m_sqe );
 }
 
 std::size_t WriteAwaiter::await_resume() const
@@ -55,7 +44,6 @@ void WriteAwaiter::complete( const int result )
 
 	if ( result < 0 )
 	{
-		// result is -errno from the io_uring completion, not the thread-local errno
 		const auto message { format_ns::format(
 			"Failed to write file: {} (fd {}, offset {}, {} bytes)",
 			strerror( -result ),

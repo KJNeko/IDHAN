@@ -1,6 +1,7 @@
 #include "Blob.hpp"
 
 #include <folly/OperationCancelled.h>
+#include <folly/String.h>
 #include <folly/coro/CurrentExecutor.h>
 
 #include <algorithm>
@@ -61,13 +62,12 @@ static JSValue convertFromNative( JSContext* context, BlobBuffer&& buffer )
 
 static std::string normalizeType( std::string type )
 {
-	for ( auto& character : type )
-	{
-		if ( character < 0x20 || character > 0x7e ) return {};
+	const bool printable {
+		std::ranges::all_of( type, []( const char character ) { return character >= 0x20 && character <= 0x7e; } )
+	};
+	if ( !printable ) return {};
 
-		if ( character >= 'A' && character <= 'Z' ) character = static_cast< char >( character - 'A' + 'a' );
-	}
-
+	folly::toLowerAscii( type );
 	return type;
 }
 

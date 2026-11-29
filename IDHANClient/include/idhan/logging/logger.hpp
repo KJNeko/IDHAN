@@ -1,6 +1,5 @@
 #pragma once
 #include <cstdint>
-#include <functional>
 #include <string_view>
 
 #include "idhan/IDHANClientExport.hpp"
@@ -77,21 +76,6 @@ void critical( format_ns::format_string< Ts... > fmt, Ts&&... ts )
 }
 
 IDHAN_CLIENT_EXPORT void logResponse( QNetworkReply* reply );
-
-enum CallbackLevel : uint8_t
-{
-	Notify = 1 << 0,
-	Info = 1 << 1,
-	Warn = 1 << 2,
-	Error = 1 << 3,
-	Critical = 1 << 4,
-	All = Notify | Info | Warn | Error | Critical
-};
-
-using CallbackFunction = std::function< void( CallbackLevel level, std::string_view message ) >;
-
-//! TODO: Implement callbacks
-IDHAN_CLIENT_EXPORT void registerCallback( CallbackFunction& func, CallbackLevel level );
 
 } // namespace idhan::logging
 

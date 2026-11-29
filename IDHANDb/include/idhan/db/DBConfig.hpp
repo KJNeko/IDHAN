@@ -41,7 +41,6 @@ struct QueryOptions
 	std::uint64_t request_id { 0 };
 };
 
-inline constexpr std::size_t row_prefetch { 256 };
 inline constexpr std::size_t connection_operation_budget { 64 };
 
 } // namespace idhan::db

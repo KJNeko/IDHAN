@@ -71,9 +71,7 @@ static bool sendsBody( const std::string_view method )
 	return method != "GET" && method != "HEAD";
 }
 
-static bool hasHeader(
-	const std::vector< std::pair< std::string, std::string > >& headers,
-	const std::string_view name )
+bool NetworkContext::Request::hasHeader( const std::string_view name ) const
 {
 	return std::ranges::any_of(
 		headers,
@@ -802,11 +800,10 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	for ( const auto& [ name, value ] : request.headers )
 		header_lines.push_back( name + ( value.empty() ? ";" : ": " + value ) );
 
-	if ( sendsBody( transfer->method ) && !hasHeader( request.headers, "Content-Type" ) )
+	if ( sendsBody( transfer->method ) && !request.hasHeader( "Content-Type" ) )
 		header_lines.emplace_back( "Content-Type:" );
 
-	if ( sendsBody( transfer->method ) && !hasHeader( request.headers, "Expect" ) )
-		header_lines.emplace_back( "Expect:" );
+	if ( sendsBody( transfer->method ) && !request.hasHeader( "Expect" ) ) header_lines.emplace_back( "Expect:" );
 
 	for ( const auto& line : header_lines )
 	{

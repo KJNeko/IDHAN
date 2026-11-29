@@ -41,38 +41,6 @@ runtime::Task< UrlRecordLookup > recordsForUrl( DBContext& db, std::string url )
 	co_return result;
 }
 
-runtime::Task< std::optional< RecordID > > findStoredDirectRecordByUrl( DBContext& db, std::string url )
-{
-	DBBindings bindings {};
-	bindings.bind( std::move( url ) );
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT DISTINCT
-					    mappings.record_id,
-					    fi.cluster_id IS NOT NULL
-					    AND fi.cluster_delete_time IS NULL
-					    AND fi.cluster_store_time IS NOT NULL
-					FROM urls
-					    JOIN url_mappings mappings USING (url_id)
-					    LEFT JOIN file_info fi USING (record_id)
-					WHERE urls.url = $1
-					    AND urls.url_type = 'file'
-					LIMIT 2
-				)SQL",
-				std::move( bindings ) )
-			.rows< RecordID, std::optional< bool > >()
-	};
-	if ( rows.size() != 1 ) co_return std::nullopt;
-
-	const auto& [ record_id, stored ] { rows.row( 0 ) };
-	if ( !stored.value_or( false ) ) co_return std::nullopt;
-
-	co_return record_id;
-}
-
 runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrl( DBContext& db, std::string url )
 {
 	DBBindings bindings {};
@@ -149,25 +117,6 @@ runtime::Task< bool > isRecordFileMissing( DBContext& db, const RecordID record_
 				 .rows< bool >()
 	};
 	co_return std::get< 0 >( rows.row( 0 ) );
-}
-
-runtime::Task< void > markDirectUrls( DBContext& db, std::vector< std::string > urls )
-{
-	if ( urls.empty() ) co_return;
-
-	DBBindings bindings {};
-	bindings.bind( urls );
-	co_await db
-			 .query(
-				 //language=postgresql
-				 R"SQL(
-				UPDATE
-				    urls
-				SET url_type = 'file'
-				WHERE url = ANY ($1::text[])
-			)SQL",
-				 std::move( bindings ) )
-			 .result();
 }
 
 runtime::Task< std::optional< RecordFileState > > findRecordFileState( DBContext& db, const SHA256& hash )

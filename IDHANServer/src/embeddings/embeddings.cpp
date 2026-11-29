@@ -16,15 +16,14 @@
 #include "modules/CallInput.hpp"
 #include "modules/ModuleLoader.hpp"
 #include "modules/RemoteModule.hpp"
+#include "queryVector.hpp"
 
 namespace idhan::embeddings
 {
 
-//! model_ids with a backfill currently running.
 std::mutex g_running_mutex {};
 std::unordered_set< std::int32_t > g_running {};
 
-//! Releases a model's backfill claim when the job's frame is destroyed, however it ends.
 struct RunningGuard
 {
 	std::int32_t m_model_id;
@@ -43,15 +42,10 @@ struct RunningGuard
 	}
 };
 
-//! Records pulled from the database per sweep page.
 constexpr std::size_t SWEEP_PAGE { 512 };
 
-//! Rows per INSERT. Deliberately smaller than a sweep page: a 1152-dimension vector serialises to
-//! ~13.8 KiB of text, so 128 rows is already ~1.8 MiB in one statement.
 constexpr std::size_t INSERT_CHUNK { 128 };
 
-//! Embed calls in flight at once. The module coalesces whatever arrives concurrently into one
-//! forward pass, so this is what actually determines the batch size it gets to work with.
 constexpr std::size_t IN_FLIGHT { 32 };
 
 struct Candidate
@@ -60,23 +54,6 @@ struct Candidate
 	MimeID m_mime_id { 0 };
 };
 
-[[nodiscard]] std::string toVectorLiteral( const std::vector< float >& values )
-{
-	std::string literal {};
-	literal.reserve( values.size() * 12 + 2 );
-	literal.push_back( '[' );
-
-	for ( std::size_t index = 0; index < values.size(); ++index )
-	{
-		if ( index > 0 ) literal.push_back( ',' );
-		literal += std::format( "{:.6g}", values[ index ] );
-	}
-
-	literal.push_back( ']' );
-	return literal;
-}
-
-//! Resolves record_id's stored file into a CallInput. nullopt if it has none.
 static runtime::Task< std::optional< modules::CallInput > > openRecordInput(
 	const RecordID record_id,
 	db::DBContext& db )
@@ -149,12 +126,11 @@ runtime::Task< std::optional< std::pair< RecordID, std::string > > > embedOne(
 
 	if ( !result )
 	{
-		// A corrupt or undecodable file is one record's problem, never the backfill's.
 		log::warn( "Embedding: record {} failed: {}", record_id, result.error() );
 		co_return std::nullopt;
 	}
 
-	co_return std::pair { record_id, toVectorLiteral( result->m_vector ) };
+	co_return std::pair { record_id, toHalfvecLiteral( result->m_vector ) };
 }
 
 runtime::Task< std::optional< EmbeddingModelInfo > > findEmbeddingModel(

@@ -1,5 +1,6 @@
 #include "ParserSession.hpp"
 
+#include <folly/String.h>
 #include <folly/coro/Sleep.h>
 
 #include <algorithm>
@@ -25,16 +26,6 @@ namespace idhan::downloader
 
 static constexpr std::int64_t longest_delay_milliseconds { 300000 };
 
-static std::string lowercase( std::string text )
-{
-	std::ranges::transform(
-		text,
-		text.begin(),
-		[]( const char character )
-		{ return character >= 'A' && character <= 'Z' ? static_cast< char >( character - 'A' + 'a' ) : character; } );
-	return text;
-}
-
 static void defineString( const js::JSObject& object, const char* name, const std::string_view text )
 {
 	const auto& context { object.context() };
@@ -50,7 +41,11 @@ static JSValue convertFromNative( JSContext* ctx, TextResponse&& result )
 	const auto object { js::requireJS( js::JSObject::create( context ) ) };
 	const auto headers { js::requireJS( js::JSObject::create( context ) ) };
 	for ( const auto& [ name, value ] : result.response.headers )
-		defineString( headers, lowercase( name ).c_str(), value );
+	{
+		std::string key { name };
+		folly::toLowerAscii( key );
+		defineString( headers, key.c_str(), value );
+	}
 
 	js::requireJS( object.defineProperty( "headers", headers ) );
 	js::requireJS(
