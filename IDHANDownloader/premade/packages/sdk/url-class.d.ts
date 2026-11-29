@@ -30,7 +30,7 @@ export type ParameterValues<Definitions extends ParameterDefinitions> = {
 export type RequestRateDefinition = {
 	/** Space request starts evenly across the window instead of allowing a burst. Defaults to false. */
 	readonly spread?: boolean;
-	/** Maximum occupied transfers in this lane. Defaults to 1; an explicit lane.concurrency overrides it. */
+	/** Maximum occupied transfers in this lane. Defaults to 1. */
 	readonly concurrency?: number;
 	readonly requests: number;
 	readonly seconds: number;
@@ -43,21 +43,10 @@ export type RequestRateDefinition = {
 	readonly seconds?: never;
 };
 
-export interface LaneDefinition {
-	readonly concurrency?: number;
-	/** HTTP error statuses that pause the lane. A 429 always backs off; repeated failures can disable the lane. */
-	readonly backoffStatuses?: readonly number[];
-	readonly keepAlive?: number;
-	readonly errorBackoff?: number;
-	readonly httpVersion?: "1.1" | "2" | "3";
-	readonly group?: string;
-}
-
 export type HostDefinition = string | {
 	/** A leading '*.' applies this host's lane settings to its subdomains too. */
 	readonly host: string;
 	readonly requestRate?: RequestRateDefinition | false;
-	readonly lane?: LaneDefinition;
 	readonly retry?: readonly {
 		readonly code: number;
 		readonly count: number;

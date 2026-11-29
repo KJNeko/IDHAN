@@ -14,7 +14,7 @@ target_link_libraries(
 		PUBLIC IDHANQuickJS ada::ada Jsoncpp_lib simdjson::simdjson CURL::libcurl Folly::folly_executors_cpu_thread_pool_executor
 		Folly::folly_io_async_async_base Folly::folly_coro_task Folly::folly_coro_baton Folly::folly_coro_async_scope Folly::folly_coro_mutex
 		Folly::folly_coro_blocking_wait Folly::folly_executors_sequenced_executor Folly::folly_io_async_scoped_event_base_thread
-		PRIVATE IDHAN IDHANRuntime Folly::folly_file Folly::folly_random lexbor_static spdlog::spdlog OpenSSL::Crypto)
+		PRIVATE IDHAN IDHANRuntime Folly::folly_file Folly::folly_random Folly::folly_base64 lexbor_static spdlog::spdlog OpenSSL::Crypto)
 target_include_directories(IDHANDownloader SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/dependencies/ada/include)
 
 # quickjs-libc is intentionally omitted. It provides the std/os host APIs,
@@ -35,10 +35,11 @@ if (BUILD_IDHAN_QUICKJS_TESTER)
 endif ()
 
 if (BUILD_IDHAN_DOWNLOADER_TESTER)
+	add_subdirectory("${IDHAN_DEPENDENCIES}/cpp-tui" "${IDHAN_BINARY_DIR}/dependencies/cpp-tui" SYSTEM)
 	AddFGLExecutable(IDHANDownloaderScriptTester ${CMAKE_CURRENT_SOURCE_DIR}/tester)
 	target_compile_definitions(IDHANDownloaderScriptTester PRIVATE IDHAN_DOWNLOADER_PARSER_DIR="${IDHAN_DOWNLOADER_PARSER_DIR}")
 	target_link_libraries(IDHANDownloaderScriptTester PRIVATE IDHANDownloader IDHAN IDHANRuntime
-			Folly::folly_executors_serial_executor Folly::folly_coro_sleep spdlog::spdlog)
+			Folly::folly_executors_serial_executor Folly::folly_coro_sleep spdlog::spdlog cpptui::cpptui)
 	add_custom_target(IDHANDownloaderScriptTesterSecrets
 			COMMAND ${CMAKE_COMMAND}
 			"-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/secrets.json"

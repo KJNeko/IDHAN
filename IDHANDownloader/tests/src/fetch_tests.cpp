@@ -176,4 +176,67 @@ TEST_F( DownloaderFetch, ResolvesHeadersBeforeBodyArrives )
 )JS" );
 }
 
+TEST_F( DownloaderFetch, SendsMethodHeadersAndBody )
+{
+	run( R"JS(
+    async function echo(init) {
+        const response = await fetch(origin + "/echo", init);
+        check(response.status === 200, `Echo returned ${response.status}`);
+        return await response.text();
+    }
+
+    const json = await echo({method: "POST", headers: {"Content-Type": "application/json", "X-Test": " yes "}, body: '[{"a":"g"}]'});
+    check(json === 'POST\napplication/json\nyes\n[{"a":"g"}]', `Bad JSON echo ${JSON.stringify(json)}`);
+
+    const text = await echo({method: "put", body: "plain"});
+    check(text === "PUT\ntext/plain;charset=UTF-8\n-\nplain", `Bad text echo ${JSON.stringify(text)}`);
+
+    const bytes = new Uint8Array([120, 97, 98, 99, 121]).subarray(1, 4);
+    const binary = await echo({method: "POST", headers: [["X-Test", "pairs"]], body: bytes});
+    check(binary === "POST\n-\npairs\nabc", `Bad binary echo ${JSON.stringify(binary)}`);
+
+    const headers = new Headers();
+    headers.set("X-Test", "native");
+    const buffer = await echo({method: "PATCH", headers, body: new Uint8Array([100, 101]).buffer});
+    check(buffer === "PATCH\n-\nnative\nde", `Bad buffer echo ${JSON.stringify(buffer)}`);
+
+    const form = await echo({method: "POST", body: new URLSearchParams({a: "1", b: "x y"})});
+    check(form === "POST\napplication/x-www-form-urlencoded;charset=UTF-8\n-\na=1&b=x+y", `Bad form echo ${JSON.stringify(form)}`);
+
+    const empty = await echo({method: "POST"});
+    check(empty === "POST\n-\n-\n", `Bad empty echo ${JSON.stringify(empty)}`);
+
+    const fetched = await echo(undefined);
+    check(fetched === "GET\n-\n-\n", `Bad GET echo ${JSON.stringify(fetched)}`);
+)JS" );
+}
+
+TEST_F( DownloaderFetch, RejectsInvalidRequestOptions )
+{
+	run( R"JS(
+    async function rejection(init) {
+        const pending = fetch(origin + "/echo", init);
+        check(pending instanceof Promise, "Invalid options should still return a Promise");
+        try {
+            await pending;
+        } catch (error) {
+            return error;
+        }
+        throw new Error(`Request ${JSON.stringify(init)} was not rejected`);
+    }
+
+    check((await rejection({body: "x"})) instanceof TypeError, "GET with a body should reject");
+    check((await rejection({method: "HEAD", body: "x"})) instanceof TypeError, "HEAD with a body should reject");
+    check((await rejection({method: "TRACE"})) instanceof TypeError, "TRACE should reject");
+    check((await rejection({method: "BAD METHOD"})) instanceof TypeError, "Invalid methods should reject");
+    check((await rejection({headers: {"X-Test": "a\r\nInjected: b"}})) instanceof TypeError, "Header injection should reject");
+    check((await rejection({headers: {"Bad Name": "a"}})) instanceof TypeError, "Invalid header names should reject");
+    check((await rejection({headers: [["X-Test"]]})) instanceof TypeError, "Incomplete header pairs should reject");
+
+    const thrown = new Error("getter");
+    const getter = await rejection({get method() { throw thrown; }});
+    check(getter === thrown, "Errors thrown while reading options should reject unchanged");
+)JS" );
+}
+
 } // namespace idhan::js::tests

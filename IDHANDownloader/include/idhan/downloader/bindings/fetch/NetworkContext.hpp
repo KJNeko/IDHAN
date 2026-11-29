@@ -6,12 +6,15 @@
 
 #include <cstddef>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "HostLanes.hpp"
+#include "NetworkStatus.hpp"
 #include "ResponseBody.hpp"
 
 namespace idhan::network
@@ -30,7 +33,9 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	struct Request
 	{
 		std::string url;
+		std::string method { "GET" };
 		std::vector< std::pair< std::string, std::string > > headers {};
+		std::vector< std::byte > body {};
 	};
 
 	struct Response
@@ -51,12 +56,17 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 
 	folly::coro::Task< std::expected< Response, std::string > > get( std::string url );
 	folly::coro::Task< std::expected< Response, std::string > > request( Request request );
+	using TransferListener = std::function< void( NetworkStatus::Transfer ) >;
+
+	void setHostLanes( HostLanes lanes );
+	void setTransferListener( TransferListener listener );
+	[[nodiscard]] NetworkStatus status();
 	void shutdown();
 
   private:
 
 	class CurlGlobal;
-	struct DomainQueue;
+	struct HostLane;
 	struct Socket;
 	struct Timer;
 	struct Transfer;
@@ -70,9 +80,13 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	static std::size_t writeBody( char* bytes, std::size_t size, std::size_t count, void* data ) noexcept;
 	static std::size_t writeHeader( char* bytes, std::size_t size, std::size_t count, void* data ) noexcept;
 	void enqueue( const std::shared_ptr< Transfer >& transfer ) noexcept;
-	void advance( DomainQueue& domain ) noexcept;
+	void advance( HostLane& lane ) noexcept;
+	[[nodiscard]] bool record( HostLane& lane, const std::shared_ptr< Transfer >& transfer ) noexcept;
+	void abandon( HostLane& lane ) noexcept;
 	void cancel( const std::shared_ptr< Transfer >& transfer );
-	void start( const std::shared_ptr< Transfer >& transfer ) noexcept;
+	[[nodiscard]] bool start( const std::shared_ptr< Transfer >& transfer ) noexcept;
+	static NetworkStatus::Transfer describe( const Transfer& transfer, NetworkStatus::Transfer::State state );
+	void report( const Transfer& transfer, CURLcode result ) noexcept;
 	static void finish( const std::shared_ptr< Transfer >& transfer, CURLcode result );
 	void remove( const std::shared_ptr< Transfer >& transfer, CURLcode result );
 	void drive( curl_socket_t socket, int events ) noexcept;
@@ -83,7 +97,9 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	CURLM* m_multi {};
 	std::unordered_map< curl_socket_t, std::unique_ptr< Socket > > m_sockets;
 	std::unordered_map< CURL*, std::shared_ptr< Transfer > > m_active;
-	std::unordered_map< std::string, std::unique_ptr< DomainQueue > > m_domains;
+	std::unordered_map< std::string, std::unique_ptr< HostLane > > m_lanes;
+	HostLanes m_host_lanes {};
+	TransferListener m_transfer_listener {};
 	folly::ScopedEventBaseThread m_event_base { "DownloaderCurl" };
 };
 

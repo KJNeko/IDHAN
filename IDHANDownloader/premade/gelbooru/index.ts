@@ -88,8 +88,7 @@ export const urlClasses = [
 			},
 			{
 				host: "img4.gelbooru.com",
-				requestRate: {requests: 2, seconds: 1},
-				lane: {concurrency: 2},
+				requestRate: {requests: 2, seconds: 1, concurrency: 2},
 				retry: [{code: 404, count: 3, wait: 10}]
 			},
 			{host: "img3.gelbooru.com", pointsTo: "img4.gelbooru.com"},

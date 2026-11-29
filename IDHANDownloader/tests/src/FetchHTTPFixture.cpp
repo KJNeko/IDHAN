@@ -1,21 +1,27 @@
 #include "FetchHTTPFixture.hpp"
 
+#include <folly/Range.h>
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <format>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <utility>
 
 namespace idhan::js::tests
 {
+
+using namespace std::chrono_literals;
 
 static void checkSocket( const int result, const char* operation )
 {
@@ -61,6 +67,13 @@ std::string FetchHTTPFixture::origin() const
 	return std::format( "http://127.0.0.1:{}", m_port );
 }
 
+network::HostLanes FetchHTTPFixture::loopbackLanes( const network::HostLanePolicy policy )
+{
+	network::HostLanes lanes {};
+	lanes.add( "127.0.0.1", false, policy );
+	return lanes;
+}
+
 void FetchHTTPFixture::acceptConnections( const std::stop_token stop )
 {
 	pollfd listener { m_listener.fd(), POLLIN, 0 };
@@ -91,10 +104,65 @@ static bool sendBytes( const int socket, std::string_view bytes )
 	return true;
 }
 
+static void sendTooManyRequests( const int socket, const std::string_view header )
+{
+	sendBytes(
+		socket,
+		std::format( "HTTP/1.1 429 Too Many Requests\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n", header ) );
+}
+
 static void sendBody( const int socket, const std::string_view body )
 {
 	if ( sendBytes( socket, std::format( "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.size() ) ) )
 		sendBytes( socket, body );
+}
+
+static std::optional< std::string_view > headerValue( const std::string_view head, const std::string_view name )
+{
+	for ( auto line_start { head.find( "\r\n" ) }; line_start != std::string_view::npos; )
+	{
+		line_start += 2;
+		const auto line_end { head.find( "\r\n", line_start ) };
+		const auto line { head.substr( line_start, line_end - line_start ) };
+		line_start = line_end;
+		const auto separator { line.find( ':' ) };
+		if ( separator == std::string_view::npos ) continue;
+
+		if ( !std::ranges::equal( line.substr( 0, separator ), name, folly::AsciiCaseInsensitive {} ) ) continue;
+
+		const auto value { line.substr( separator + 1 ) };
+		return value.substr( std::min( value.find_first_not_of( ' ' ), value.size() ) );
+	}
+
+	return std::nullopt;
+}
+
+static void echoRequest( const int socket, const std::string_view method, std::string request )
+{
+	const auto head_end { request.find( "\r\n\r\n" ) + 4 };
+	const auto head { std::string { request.substr( 0, head_end ) } };
+	const auto length_text { headerValue( head, "Content-Length" ).value_or( "0" ) };
+	std::size_t length {};
+	const auto parsed { std::from_chars( length_text.data(), length_text.data() + length_text.size(), length ) };
+	if ( parsed.ec != std::errc {} ) return;
+
+	while ( request.size() - head_end < length )
+	{
+		char buffer[ 1024 ];
+		const auto count { recv( socket, buffer, sizeof( buffer ), 0 ) };
+		if ( count <= 0 ) return;
+
+		request.append( buffer, static_cast< std::size_t >( count ) );
+	}
+
+	sendBody(
+		socket,
+		std::format(
+			"{}\n{}\n{}\n{}",
+			method,
+			headerValue( head, "Content-Type" ).value_or( "-" ),
+			headerValue( head, "X-Test" ).value_or( "-" ),
+			std::string_view { request }.substr( head_end, length ) ) );
 }
 
 void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
@@ -115,13 +183,22 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 		if ( request.size() > 8192 ) return;
 	}
 
-	const auto target_end { request.find( ' ', 4 ) };
-	if ( !request.starts_with( "GET " ) ) return;
+	const auto method_end { request.find( ' ' ) };
+	if ( method_end == std::string::npos ) return;
 
-
+	const auto target_end { request.find( ' ', method_end + 1 ) };
 	if ( target_end == std::string::npos ) return;
 
-	const auto path { std::string_view { request }.substr( 4, target_end - 4 ) };
+	const auto method { std::string_view { request }.substr( 0, method_end ) };
+	const auto path { std::string_view { request }.substr( method_end + 1, target_end - method_end - 1 ) };
+	if ( path == "/echo" )
+	{
+		echoRequest( socket, method, std::move( request ) );
+		return;
+	}
+
+	if ( method != "GET" ) return;
+
 	if ( path == "/release" )
 	{
 		{

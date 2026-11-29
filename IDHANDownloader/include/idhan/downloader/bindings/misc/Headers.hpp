@@ -40,6 +40,8 @@ class Headers
 
 		return found->second;
 	}
+
+	[[nodiscard]] const std::map< std::string, std::string >& entries() const noexcept { return values; }
 };
 
 } // namespace idhan::js

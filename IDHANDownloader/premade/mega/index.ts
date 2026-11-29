@@ -24,8 +24,7 @@ export const urlClasses = [
 			'mega.co.nz',
 			{
 				host: '*.userstorage.mega.co.nz',
-				requestRate: false,
-				lane: {concurrency: 4}
+				requestRate: {concurrency: 4}
 			}
 		],
 		requestRate: false,
