@@ -107,7 +107,6 @@ struct NetworkContext::Transfer
 	CURLcode header_result { CURLE_OK };
 	bool headers_sent {};
 	std::string lane {};
-	std::chrono::steady_clock::time_point enqueued {};
 	std::chrono::steady_clock::time_point started {};
 	bool retry_rate_limit {};
 	std::optional< std::chrono::seconds > retry_after {};
@@ -529,7 +528,6 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 
 	try
 	{
-		transfer->enqueued = HostLane::Clock::now();
 		auto assignment { m_host_lanes.resolve( transfer->hostname ) };
 		transfer->lane = std::move( assignment.key );
 		auto& lane { m_lanes[ transfer->lane ] };
@@ -690,7 +688,6 @@ void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLco
 	auto* easy { transfer->easy.get() };
 	curl_multi_remove_handle( m_multi, easy );
 	m_active.erase( easy );
-	report( *transfer, result );
 	const auto found { m_lanes.find( transfer->lane ) };
 	if ( found == m_lanes.end() )
 	{
@@ -772,88 +769,6 @@ void NetworkContext::setHostLanes( HostLanes lanes )
 				advance( lane );
 			}
 		} );
-}
-
-NetworkStatus NetworkContext::status()
-{
-	NetworkStatus status {};
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
-		[ this, &status ]
-		{
-			status.taken = HostLane::Clock::now();
-			for ( const auto& [ key, lane ] : m_lanes )
-			{
-				status.lanes.push_back(
-					NetworkStatus::Lane {
-						.key = key,
-						.policy = lane->policy,
-						.active = lane->active,
-						.queued = lane->waiting.size(),
-						.saturated = lane->saturated(),
-						.ready_at = lane->readyAt( status.taken ),
-						.paused_until = lane->paused_until,
-						.backoff = lane->backoff } );
-
-				for ( const auto& transfer : lane->waiting )
-					status.transfers.push_back(
-						NetworkStatus::Transfer {
-							.url = transfer->response.url, .lane = key, .since = transfer->enqueued } );
-			}
-
-			for ( const auto& [ easy, transfer ] : m_active )
-				status.transfers.push_back( describe( *transfer, NetworkStatus::Transfer::State::active ) );
-		} );
-	return status;
-}
-
-void NetworkContext::setTransferListener( TransferListener listener )
-{
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
-		[ this, &listener ] { m_transfer_listener = std::move( listener ); } );
-}
-
-NetworkStatus::Transfer NetworkContext::describe( const Transfer& transfer, const NetworkStatus::Transfer::State state )
-{
-	auto* easy { transfer.easy.get() };
-	curl_off_t received {};
-	curl_easy_getinfo( easy, CURLINFO_SIZE_DOWNLOAD_T, &received );
-	curl_off_t expected { -1 };
-	curl_easy_getinfo( easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &expected );
-	curl_off_t speed {};
-	curl_easy_getinfo( easy, CURLINFO_SPEED_DOWNLOAD_T, &speed );
-	NetworkStatus::Transfer status {
-		.url = transfer.response.url,
-		.lane = transfer.lane,
-		.state = state,
-		.status = transfer.response.status,
-		.received = received,
-		.bytes_per_second = speed,
-		.since = transfer.started
-	};
-	if ( expected >= 0 ) status.expected = expected;
-
-	return status;
-}
-
-void NetworkContext::report( const Transfer& transfer, const CURLcode result ) noexcept
-{
-	if ( !m_transfer_listener ) return;
-
-	try
-	{
-		const bool failed { result != CURLE_OK };
-		auto status { describe(
-			transfer, failed ? NetworkStatus::Transfer::State::failed : NetworkStatus::Transfer::State::finished ) };
-		status.ended = HostLane::Clock::now();
-		if ( transfer.retriesRateLimit() )
-			status.error = "rate limited, retrying";
-		else if ( failed )
-			status.error = curl_easy_strerror( result );
-
-		m_transfer_listener( std::move( status ) );
-	}
-	catch ( ... )
-	{}
 }
 
 void NetworkContext::shutdown()

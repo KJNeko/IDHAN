@@ -35,11 +35,10 @@ if (BUILD_IDHAN_QUICKJS_TESTER)
 endif ()
 
 if (BUILD_IDHAN_DOWNLOADER_TESTER)
-	add_subdirectory("${IDHAN_DEPENDENCIES}/cpp-tui" "${IDHAN_BINARY_DIR}/dependencies/cpp-tui" SYSTEM)
 	AddFGLExecutable(IDHANDownloaderScriptTester ${CMAKE_CURRENT_SOURCE_DIR}/tester)
 	target_compile_definitions(IDHANDownloaderScriptTester PRIVATE IDHAN_DOWNLOADER_PARSER_DIR="${IDHAN_DOWNLOADER_PARSER_DIR}")
 	target_link_libraries(IDHANDownloaderScriptTester PRIVATE IDHANDownloader IDHAN IDHANRuntime
-			Folly::folly_executors_serial_executor Folly::folly_coro_sleep spdlog::spdlog cpptui::cpptui)
+			Folly::folly_executors_serial_executor spdlog::spdlog)
 	add_custom_target(IDHANDownloaderScriptTesterSecrets
 			COMMAND ${CMAKE_COMMAND}
 			"-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/secrets.json"

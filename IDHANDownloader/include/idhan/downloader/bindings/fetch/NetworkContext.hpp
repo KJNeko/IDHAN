@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <expected>
-#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -14,7 +13,6 @@
 #include <vector>
 
 #include "HostLanes.hpp"
-#include "NetworkStatus.hpp"
 #include "ResponseBody.hpp"
 
 namespace idhan::network
@@ -56,11 +54,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 
 	folly::coro::Task< std::expected< Response, std::string > > get( std::string url );
 	folly::coro::Task< std::expected< Response, std::string > > request( Request request );
-	using TransferListener = std::function< void( NetworkStatus::Transfer ) >;
 
 	void setHostLanes( HostLanes lanes );
-	void setTransferListener( TransferListener listener );
-	[[nodiscard]] NetworkStatus status();
 	void shutdown();
 
   private:
@@ -85,8 +80,6 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	void abandon( HostLane& lane ) noexcept;
 	void cancel( const std::shared_ptr< Transfer >& transfer );
 	[[nodiscard]] bool start( const std::shared_ptr< Transfer >& transfer ) noexcept;
-	static NetworkStatus::Transfer describe( const Transfer& transfer, NetworkStatus::Transfer::State state );
-	void report( const Transfer& transfer, CURLcode result ) noexcept;
 	static void finish( const std::shared_ptr< Transfer >& transfer, CURLcode result );
 	void remove( const std::shared_ptr< Transfer >& transfer, CURLcode result );
 	void drive( curl_socket_t socket, int events ) noexcept;
@@ -99,7 +92,6 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	std::unordered_map< CURL*, std::shared_ptr< Transfer > > m_active;
 	std::unordered_map< std::string, std::unique_ptr< HostLane > > m_lanes;
 	HostLanes m_host_lanes {};
-	TransferListener m_transfer_listener {};
 	folly::ScopedEventBaseThread m_event_base { "DownloaderCurl" };
 };
 
