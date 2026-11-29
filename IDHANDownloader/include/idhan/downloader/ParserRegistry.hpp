@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "bindings/fetch/HostLanes.hpp"
 #include "manifest/ParserManifest.hpp"
 
 class ParserScript;
@@ -37,5 +38,6 @@ class ParserRegistry
 	explicit ParserRegistry( std::filesystem::path search_dir );
 
 	[[nodiscard]] std::vector< std::shared_ptr< ParserScript > > discoveryScripts() const;
+	[[nodiscard]] idhan::network::HostLanes hostLanes() const;
 	std::optional< ParserInfo > tryParseUrl( const std::string& test_url );
 };

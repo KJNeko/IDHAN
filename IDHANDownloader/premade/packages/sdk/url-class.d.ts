@@ -27,7 +27,7 @@ export type ParameterValues<Definitions extends ParameterDefinitions> = {
 	} ? Name : never]?: Definitions[Name]["type"] extends "integer" ? number : string;
 };
 
-export interface RequestRateDefinition {
+export type RequestRateDefinition = {
 	/** Space request starts evenly across the window instead of allowing a burst. Defaults to false. */
 	readonly spread?: boolean;
 	/** Maximum occupied transfers in this lane. Defaults to 1; an explicit lane.concurrency overrides it. */
@@ -35,7 +35,13 @@ export interface RequestRateDefinition {
 	readonly requests: number;
 	readonly seconds: number;
 	readonly shareSubdomains?: boolean;
-}
+} | {
+	readonly concurrency: number;
+	readonly shareSubdomains?: boolean;
+	readonly spread?: never;
+	readonly requests?: never;
+	readonly seconds?: never;
+};
 
 export interface LaneDefinition {
 	readonly concurrency?: number;

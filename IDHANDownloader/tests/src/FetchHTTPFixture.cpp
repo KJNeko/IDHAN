@@ -159,6 +159,28 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 		return;
 	}
 
+	const bool limited { path == "/limited" && m_rate_limit_hits++ < 2 };
+	if ( limited )
+	{
+		sendTooManyRequests( socket, {} );
+		return;
+	}
+
+	const bool retry_after { path == "/retry-after" && m_rate_limit_hits++ < 1 };
+	if ( retry_after )
+	{
+		sendTooManyRequests( socket, "Retry-After: 2\r\n" );
+		return;
+	}
+
+	const bool retry_date { path == "/retry-date" && m_rate_limit_hits++ < 1 };
+	if ( retry_date )
+	{
+		const auto retry_at { std::chrono::floor< std::chrono::seconds >( std::chrono::system_clock::now() + 3s ) };
+		sendTooManyRequests( socket, std::format( "Retry-After: {:%a, %d %b %Y %H:%M:%S} GMT\r\n", retry_at ) );
+		return;
+	}
+
 	if ( path == "/truncated" )
 	{
 		sendBytes( socket, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nx" );
@@ -166,7 +188,9 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 	}
 
 	std::string body {};
-	if ( path == "/small" ) body = "small response";
+	const bool small { path == "/small" || path == "/limited" || path == "/retry-after" || path == "/retry-date" };
+	if ( small )
+		body = "small response";
 	else if ( path == "/json" ) body = R"({"ok":true})";
 	else if ( path == "/boundary" ) body.assign( IDHAN_DOWNLOAD_BUFFER_BYTES, 'x' );
 	else if ( path == "/large" )

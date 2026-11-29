@@ -1,0 +1,255 @@
+#include <folly/Singleton.h>
+#include <folly/coro/BlockingWait.h>
+#include <folly/executors/CPUThreadPoolExecutor.h>
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+#include "FetchHTTPFixture.hpp"
+#include "idhan/downloader/ParserRegistry.hpp"
+#include "idhan/downloader/bindings/fetch/HostLanes.hpp"
+#include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
+#include "idhan/downloader/manifest/RequestRate.hpp"
+
+namespace idhan::js::tests
+{
+
+using namespace std::chrono_literals;
+using network::HostLanePolicy;
+using network::HostLaneRate;
+using network::HostLanes;
+using network::NetworkContext;
+
+TEST( HostLanes, ResolvesExactAndSubdomainHosts )
+{
+	HostLanes lanes {};
+	lanes.add( "Example.com", false, HostLanePolicy { .concurrency = 3 } );
+	lanes.add( "shared.test", true, HostLanePolicy { .concurrency = 4 } );
+	lanes.add( "*.wild.test", false, HostLanePolicy { .concurrency = 5 } );
+	lanes.add( "example.com", false, HostLanePolicy { .concurrency = 9 } );
+
+	const auto exact { lanes.resolve( "example.com." ) };
+	EXPECT_EQ( exact.key, "example.com" );
+	EXPECT_EQ( exact.policy.concurrency, 3 );
+
+	EXPECT_EQ( lanes.resolve( "cdn.example.com" ).policy.concurrency, 1 );
+
+	const auto shared { lanes.resolve( "a.b.shared.test" ) };
+	EXPECT_EQ( shared.key, "a.b.shared.test" );
+	EXPECT_EQ( shared.policy.concurrency, 4 );
+
+	EXPECT_EQ( lanes.resolve( "wild.test" ).policy.concurrency, 5 );
+	EXPECT_EQ( lanes.resolve( "x.wild.test" ).policy.concurrency, 5 );
+}
+
+TEST( HostLanes, UnmatchedHostsUseTheFallbackPolicy )
+{
+	const auto fallback { HostLanes {}.resolve( "unknown.test" ) };
+	EXPECT_EQ( fallback.key, "unknown.test" );
+	ASSERT_TRUE( fallback.policy.rate.has_value() );
+	EXPECT_EQ( fallback.policy.rate->requests, 1 );
+	EXPECT_EQ( fallback.policy.rate->window, 2s );
+	EXPECT_EQ( fallback.policy.concurrency, 1 );
+}
+
+TEST( HostLanes, AppliesParserManifestRates )
+{
+	const ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
+	const auto lanes { registry.hostLanes() };
+
+	const auto pixiv { lanes.resolve( "i.pximg.net" ).policy };
+	ASSERT_TRUE( pixiv.rate.has_value() );
+	EXPECT_EQ( pixiv.rate->requests, 1 );
+	EXPECT_EQ( pixiv.rate->window, 2s );
+	EXPECT_EQ( pixiv.concurrency, 1 );
+
+	const auto gelbooru { lanes.resolve( "gelbooru.com" ).policy };
+	ASSERT_TRUE( gelbooru.rate.has_value() );
+	EXPECT_EQ( gelbooru.rate->requests, 5 );
+	EXPECT_EQ( gelbooru.rate->window, 1s );
+	EXPECT_EQ( gelbooru.concurrency, 1 );
+
+	const auto images { lanes.resolve( "img4.gelbooru.com" ).policy };
+	ASSERT_TRUE( images.rate.has_value() );
+	EXPECT_EQ( images.rate->requests, 2 );
+	EXPECT_EQ( images.concurrency, 2 );
+
+	const auto e621 { lanes.resolve( "static1.e621.net" ).policy };
+	ASSERT_TRUE( e621.rate.has_value() );
+	EXPECT_EQ( e621.rate->requests, 1 );
+	EXPECT_EQ( e621.rate->window, 1s );
+
+	const auto mega { lanes.resolve( "gfs1.userstorage.mega.co.nz" ).policy };
+	EXPECT_FALSE( mega.rate.has_value() );
+	EXPECT_EQ( mega.concurrency, 4 );
+
+	const auto twitter { lanes.resolve( "x.com" ).policy };
+	ASSERT_TRUE( twitter.rate.has_value() );
+	EXPECT_EQ( twitter.rate->requests, 1 );
+	EXPECT_EQ( twitter.rate->window, 5s );
+}
+
+static RequestRate parseRate( const std::string_view json )
+{
+	simdjson::dom::parser parser {};
+	return RequestRate { parser.parse( simdjson::padded_string { json } ).value() };
+}
+
+TEST( RequestRate, AcceptsAnInFlightLimitWithoutARate )
+{
+	const auto rate { parseRate( R"({"concurrency":3})" ) };
+	EXPECT_FALSE( rate.m_requests.has_value() );
+	EXPECT_FALSE( rate.m_seconds.has_value() );
+	EXPECT_EQ( rate.m_concurrency, 3u );
+}
+
+TEST( RequestRate, RejectsIncompleteRates )
+{
+	EXPECT_THROW( parseRate( R"({"requests":2})" ), std::runtime_error );
+	EXPECT_THROW( parseRate( R"({"seconds":2})" ), std::runtime_error );
+	EXPECT_THROW( parseRate( R"({})" ), std::runtime_error );
+	EXPECT_THROW( parseRate( R"({"concurrency":0})" ), std::runtime_error );
+}
+
+class HostLaneScheduling : public ::testing::Test
+{
+  protected:
+
+	FetchHTTPFixture m_http {};
+	std::shared_ptr< NetworkContext > m_network { std::make_shared< NetworkContext >() };
+	folly::CPUThreadPoolExecutor m_pool { 1 };
+
+	void SetUp() override
+	{
+		static const bool initialized {
+			[]
+			{
+				folly::SingletonVault::singleton()->registrationComplete();
+				return true;
+			}()
+		};
+		(void)initialized;
+	}
+
+	void TearDown() override { m_network->shutdown(); }
+
+	void useLocalPolicy( const HostLanePolicy policy )
+	{
+		m_network->setHostLanes( FetchHTTPFixture::loopbackLanes( policy ) );
+	}
+
+	NetworkContext::Response fetch( const std::string& path )
+	{
+		auto response_e { folly::coro::blockingWait( m_network->get( m_http.origin() + path ) ) };
+		EXPECT_TRUE( response_e.has_value() ) << ( response_e.has_value() ? "" : response_e.error() );
+		return std::move( response_e.value() );
+	}
+
+	folly::SemiFuture< std::expected< NetworkContext::Response, std::string > > startFetch( const std::string& path )
+	{
+		return folly::coro::co_withExecutor(
+				   folly::getKeepAliveToken( m_pool ), m_network->get( m_http.origin() + path ) )
+		    .start();
+	}
+
+	std::chrono::steady_clock::duration timeRequests( const std::string& path, const int count = 1 )
+	{
+		const auto started { std::chrono::steady_clock::now() };
+		for ( int index {}; index < count; ++index )
+		{
+			const auto response { fetch( path ) };
+			EXPECT_LT( response.status, 300 );
+			response.body->cancel();
+		}
+
+		return std::chrono::steady_clock::now() - started;
+	}
+};
+
+TEST_F( HostLaneScheduling, AllowsABurstThenWaitsForTheWindow )
+{
+	useLocalPolicy( HostLanePolicy { .rate = HostLaneRate { .requests = 2, .window = 1s } } );
+
+	EXPECT_LT( timeRequests( "/small", 2 ), 500ms );
+	EXPECT_GE( timeRequests( "/small" ), 700ms );
+}
+
+TEST_F( HostLaneScheduling, SpreadSpacesRequestStarts )
+{
+	useLocalPolicy( HostLanePolicy { .rate = HostLaneRate { .requests = 4, .window = 1s, .spread = true } } );
+
+	EXPECT_GE( timeRequests( "/small", 3 ), 450ms );
+}
+
+TEST_F( HostLaneScheduling, UnlimitedLanesStartImmediately )
+{
+	useLocalPolicy( HostLanePolicy {} );
+
+	EXPECT_LT( timeRequests( "/small", 4 ), 1s );
+}
+
+TEST_F( HostLaneScheduling, BacksOffExponentiallyWithoutRetryAfter )
+{
+	useLocalPolicy( HostLanePolicy {} );
+
+	const auto elapsed { timeRequests( "/limited" ) };
+	EXPECT_GE( elapsed, 2900ms );
+	EXPECT_LT( elapsed, 6s );
+}
+
+TEST_F( HostLaneScheduling, FollowsRetryAfterSeconds )
+{
+	useLocalPolicy( HostLanePolicy {} );
+
+	const auto elapsed { timeRequests( "/retry-after" ) };
+	EXPECT_GE( elapsed, 1900ms );
+	EXPECT_LT( elapsed, 4s );
+}
+
+TEST_F( HostLaneScheduling, FollowsRetryAfterDate )
+{
+	useLocalPolicy( HostLanePolicy {} );
+
+	const auto elapsed { timeRequests( "/retry-date" ) };
+	EXPECT_GE( elapsed, 1500ms );
+	EXPECT_LT( elapsed, 5s );
+}
+
+TEST_F( HostLaneScheduling, PausesTheWholeLaneAfterARateLimit )
+{
+	useLocalPolicy( HostLanePolicy { .concurrency = 2 } );
+
+	auto limited { startFetch( "/retry-after" ) };
+	std::this_thread::sleep_for( 300ms );
+
+	EXPECT_GE( timeRequests( "/small" ), 1500ms );
+
+	const auto limited_e { std::move( limited ).get( 5s ) };
+	ASSERT_TRUE( limited_e.has_value() ) << limited_e.error();
+	EXPECT_EQ( limited_e.value().status, 200 );
+}
+
+TEST_F( HostLaneScheduling, ConcurrencyHoldsRequestsUntilATransferEnds )
+{
+	useLocalPolicy( HostLanePolicy {} );
+
+	auto gated { fetch( "/gated" ) };
+	auto release { startFetch( "/release" ) };
+	std::this_thread::sleep_for( 200ms );
+	EXPECT_FALSE( release.isReady() );
+
+	gated.body->cancel();
+	const auto release_e { std::move( release ).get( 3s ) };
+	ASSERT_TRUE( release_e.has_value() ) << release_e.error();
+	EXPECT_EQ( release_e.value().status, 204 );
+}
+
+} // namespace idhan::js::tests

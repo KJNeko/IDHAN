@@ -1,15 +1,22 @@
+#include <folly/CancellationToken.h>
 #include <folly/ScopeGuard.h>
 #include <folly/Singleton.h>
+#include <folly/coro/AsyncScope.h>
+#include <folly/coro/Baton.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Sleep.h>
+#include <folly/coro/WithCancellation.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/SerialExecutor.h>
 #include <json/json.h>
+#include <spdlog/pattern_formatter.h>
 #include <spdlog/spdlog.h>
+#include <unistd.h>
 
 #include <ada.h>
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <deque>
@@ -22,6 +29,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 #include "idhan/SHA256Hasher.hpp"
 #include "idhan/downloader/ParserInstance.hpp"
@@ -31,6 +39,9 @@
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 #include "idhan/io/IOUring.hpp"
+#include "RunStatus.hpp"
+#include "RunStatusSink.hpp"
+#include "StatusView.hpp"
 
 namespace idhan::downloader::tester
 {
@@ -38,6 +49,7 @@ namespace idhan::downloader::tester
 using namespace idhan::js;
 using Network = network::NetworkContext;
 using Clock = std::chrono::steady_clock;
+using Stage = RunStatus::Stage;
 
 static ada::url_aggregator parseUrl( std::string_view url, const ada::url_aggregator* base = nullptr )
 {
@@ -209,14 +221,17 @@ struct Run
 	std::map< std::pair< std::string, std::string >, KeyValue > kv;
 	std::mutex import_mutex;
 	std::set< SHA256 > hashes;
-	std::size_t imports {};
 	std::atomic_bool failed {};
+	std::shared_ptr< RunStatus > status { std::make_shared< RunStatus >() };
+	std::size_t jobs { 4 };
+	std::size_t running {};
+	folly::coro::Baton changed {};
 
 	ImportOutcome report( SHA256 hash, std::size_t bytes, const std::string& filename )
 	{
 		const std::scoped_lock lock { import_mutex };
 		const bool inserted { hashes.insert( hash ).second };
-		++imports;
+		status->imported();
 		spdlog::info( "SHA-256 {}  {} bytes  {}", hash.hex(), bytes, filename );
 		return { .existing = !inserted };
 	}
@@ -517,6 +532,7 @@ static folly::coro::Task< JSValueHandle > settle( std::shared_ptr< IDHANJSRuntim
 static folly::coro::Task< bool > invoke(
 	std::shared_ptr< IDHANJSRuntime > runtime,
 	std::shared_ptr< Run > run,
+	const std::size_t status_run,
 	const ParserScript& script,
 	const ada::url_aggregator& url,
 	const std::optional< URLMatch >& match )
@@ -598,6 +614,7 @@ static folly::coro::Task< bool > invoke(
 static folly::coro::Task< bool > attempt(
 	JSExecutors executors,
 	const std::shared_ptr< Run >& run,
+	const std::size_t status_run,
 	const ParserScript& script,
 	const ada::url_aggregator& url,
 	std::optional< URLMatch > match )
@@ -612,59 +629,110 @@ static folly::coro::Task< bool > attempt(
 			auto text_e { value.toString() };
 			spdlog::error( "Uncaught parser job exception ({})", text_e.has_value() ? *text_e : "<unprintable>" );
 		} );
-	const auto result { co_await folly::coro::co_awaitTry( invoke( runtime, run, script, url, match ) ) };
+	const auto result { co_await folly::coro::co_awaitTry( invoke( runtime, run, status_run, script, url, match ) ) };
 	co_await runtime->shutdown();
 	runtime->enter();
 	co_return result.value();
 }
 
-static folly::coro::Task< int > process( JSExecutors executors, ParserRegistry& parsers, std::shared_ptr< Run > run )
+static folly::coro::Task<> processUrl(
+	JSExecutors executors,
+	ParserRegistry& parsers,
+	std::shared_ptr< Run > run,
+	std::vector< std::shared_ptr< ParserScript > > discoveries,
+	std::string url )
 {
-	const auto discoveries { parsers.discoveryScripts() };
-	while ( !run->urls.empty() )
+	const auto finished { folly::makeGuard(
+		[ run ]
+		{
+			--run->running;
+			run->changed.post();
+		} ) };
+	const auto status_run { run->status->begin( url ) };
+	try
 	{
+		const auto parsed { parseUrl( url ) };
+		auto match { parsers.tryParseUrl( url ) };
+		if ( match )
+		{
+			co_await attempt( executors, run, status_run, *match->script, parsed, std::move( match->match ) );
+			run->status->end( status_run, Stage::finished );
+			co_return;
+		}
+
+		bool discovered {};
+		for ( const auto& script : discoveries )
+		{
+			discovered = co_await attempt( executors, run, status_run, *script, parsed, std::nullopt );
+			if ( discovered ) break;
+		}
+
+		if ( !discovered )
+		{
+			spdlog::info( "No parser claimed {}. Trying a direct download.", url );
+			run->status->stage( status_run, Stage::downloading, "direct" );
+			co_await download( run, { .url = url }, std::string { parsed.get_pathname() } );
+		}
+
+		run->status->end( status_run, Stage::finished );
+	}
+	catch ( const std::exception& error )
+	{
+		spdlog::error( "Parser run failed for {} ({})", url, error.what() );
+		run->failed = true;
+		run->status->end( status_run, Stage::failed, error.what() );
+	}
+}
+
+static void launch(
+	folly::coro::CancellableAsyncScope& scope,
+	const JSExecutors& executors,
+	ParserRegistry& parsers,
+	const std::shared_ptr< Run >& run,
+	const std::vector< std::shared_ptr< ParserScript > >& discoveries,
+	const folly::CancellationToken& token )
+{
+	while ( run->running < run->jobs )
+	{
+		if ( token.isCancellationRequested() ) return;
+
+		if ( run->urls.empty() ) return;
+
 		auto url { std::move( run->urls.front() ) };
 		run->urls.pop_front();
 		if ( !run->seen.insert( url ).second ) continue;
 
-		try
-		{
-			const auto parsed { parseUrl( url ) };
-			auto match { parsers.tryParseUrl( url ) };
-			if ( match )
-			{
-				co_await attempt( executors, run, *match->script, parsed, std::move( match->match ) );
-				continue;
-			}
+		++run->running;
+		scope.add(
+			folly::coro::co_withExecutor(
+				executors.js, processUrl( executors, parsers, run, discoveries, std::move( url ) ) ) );
+	}
+}
 
-			bool discovered {};
-			for ( const auto& script : discoveries )
-			{
-				discovered = co_await attempt( executors, run, *script, parsed, std::nullopt );
-				if ( discovered ) break;
-			}
+static folly::coro::Task< int > process( JSExecutors executors, ParserRegistry& parsers, std::shared_ptr< Run > run )
+{
+	const auto& token { co_await folly::coro::co_current_cancellation_token };
+	const auto discoveries { parsers.discoveryScripts() };
+	folly::coro::CancellableAsyncScope scope { folly::CancellationToken { token } };
+	for ( ;; )
+	{
+		launch( scope, executors, parsers, run, discoveries, token );
+		run->status->queue( run->urls.size() );
+		if ( run->running == 0 ) break;
 
-			if ( !discovered )
-			{
-				spdlog::info( "No parser claimed the URL. Trying a direct download." );
-				co_await download( run, { .url = std::move( url ) }, std::string { parsed.get_pathname() } );
-			}
-		}
-		catch ( const std::exception& error )
-		{
-			spdlog::error( "Parser run failed ({})", error.what() );
-			run->failed = true;
-		}
+		run->changed.reset();
+		co_await run->changed;
 	}
 
-	spdlog::info( "Processed {} URL(s) and hashed {} import(s)", run->seen.size(), run->imports );
+	co_await scope.joinAsync();
+	spdlog::info( "Processed {} URL(s) and hashed {} import(s)", run->seen.size(), run->status->imports() );
 	co_return run->failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 static void usage( std::ostream& output )
 {
-	output << "Usage: IDHANDownloaderScriptTester [--parser-dir PATH] [--secrets FILE] "
-			  "[--option PARSER.NAME=JSON]... URL\n";
+	output << "Usage: IDHANDownloaderScriptTester [--parser-dir PATH] [--secrets FILE] [--no-tui] "
+			  "[--jobs N] [--option PARSER.NAME=JSON]... URL...\n";
 }
 
 static void addParserOption( Json::Value& overrides, std::string_view argument )
@@ -685,6 +753,16 @@ static void addParserOption( Json::Value& overrides, std::string_view argument )
 		throw std::invalid_argument { "Expected a JSON value for --option " + std::string { key } };
 
 	overrides[ std::string { key.substr( 0, dot ) } ][ std::string { key.substr( dot + 1 ) } ] = std::move( value );
+}
+
+static std::size_t parseJobs( const std::string_view text )
+{
+	std::size_t jobs {};
+	const auto [ end, error ] { std::from_chars( text.data(), text.data() + text.size(), jobs ) };
+	if ( error != std::errc {} || end != text.data() + text.size() || jobs == 0 )
+		throw std::invalid_argument { "Expected a positive count after --jobs" };
+
+	return jobs;
 }
 
 static std::filesystem::path defaultSecretsPath( const char* executable )
@@ -717,12 +795,72 @@ static Json::Value readSecrets( const std::filesystem::path& file )
 	return secrets;
 }
 
+static int runInteractive( const JSExecutors& executors, ParserRegistry& parsers, const std::shared_ptr< Run >& run )
+{
+	const auto previous { spdlog::default_logger() };
+	const auto logger {
+		std::make_shared< spdlog::logger >( "tester", std::make_shared< RunStatusSink >( run->status ) )
+	};
+	logger->set_level( previous->level() );
+	logger->set_formatter(
+		std::make_unique< spdlog::pattern_formatter >(
+			"[%H:%M:%S.%e] [%l] %v", spdlog::pattern_time_type::local, "" ) );
+	spdlog::set_default_logger( logger );
+	network::ctx()->setTransferListener( [ status = run->status ]( network::NetworkStatus::Transfer transfer )
+	                                     { status->request( std::move( transfer ) ); } );
+
+	folly::CancellationSource cancellation {};
+	std::atomic_bool done {};
+	int exit_code { EXIT_FAILURE };
+	std::thread worker {
+		[ & ]
+		{
+			try
+			{
+				exit_code = folly::coro::blockingWait(
+					folly::coro::co_withExecutor(
+						executors.js,
+						folly::coro::co_withCancellation(
+							cancellation.getToken(), process( executors, parsers, run ) ) ) );
+			}
+			catch ( const std::exception& error )
+			{
+				spdlog::error( "Run stopped ({})", error.what() );
+			}
+
+			run->status->finish( exit_code );
+			done = true;
+		}
+	};
+
+	runStatusView( *run->status );
+	const bool interrupted { !done };
+	if ( interrupted )
+	{
+		cancellation.requestCancellation();
+		network::ctx()->shutdown();
+	}
+
+	worker.join();
+	network::ctx()->setTransferListener( {} );
+	spdlog::set_default_logger( previous );
+	for ( const auto& line : run->status->logs() ) std::cout << line.text << '\n';
+
+	if ( interrupted )
+	{
+		spdlog::warn( "Interrupted before the run finished" );
+		return EXIT_FAILURE;
+	}
+
+	return exit_code;
+}
+
 static int runMain( int argc, char** argv )
 {
 	auto run { std::make_shared< Run >() };
 	std::filesystem::path parser_dir { IDHAN_DOWNLOADER_PARSER_DIR };
 	std::filesystem::path secrets;
-	std::optional< std::string > url;
+	bool tui { true };
 	for ( int index { 1 }; index < argc; ++index )
 	{
 		const std::string_view argument { argv[ index ] };
@@ -741,6 +879,20 @@ static int runMain( int argc, char** argv )
 			continue;
 		}
 
+		if ( argument == "--jobs" )
+		{
+			if ( ++index == argc ) throw std::invalid_argument { "Expected a count after --jobs" };
+
+			run->jobs = parseJobs( argv[ index ] );
+			continue;
+		}
+
+		if ( argument == "--no-tui" )
+		{
+			tui = false;
+			continue;
+		}
+
 		if ( argument == "--option" )
 		{
 			if ( ++index == argc ) throw std::invalid_argument { "Expected --option PARSER.NAME=JSON" };
@@ -752,29 +904,31 @@ static int runMain( int argc, char** argv )
 		if ( argument.starts_with( '-' ) )
 			throw std::invalid_argument { "Unknown argument " + std::string { argument } };
 
-		if ( url ) throw std::invalid_argument { "Expected one HTTP or HTTPS URL" };
-
-		url = argument;
+		run->urls.emplace_back( parseUrl( argument ).get_href() );
 	}
 
-	if ( !url )
+	if ( run->urls.empty() )
 	{
 		usage( std::cerr );
 		return EXIT_FAILURE;
 	}
 
-	run->urls.emplace_back( parseUrl( *url ).get_href() );
 	run->secrets = readSecrets( secrets.empty() ? defaultSecretsPath( argv[ 0 ] ) : secrets );
 
 	folly::SingletonVault::singleton()->registrationComplete();
 	IOUring::init();
 	ParserRegistry parsers { std::move( parser_dir ) };
+	network::ctx()->setHostLanes( parsers.hostLanes() );
 	folly::CPUThreadPoolExecutor pool { 4 };
 	const auto work { folly::getKeepAliveToken( pool ) };
 	const auto js { folly::SerialExecutor::create( work ) };
 	const auto cleanup { folly::makeGuard( network::deinit ) };
-	return folly::coro::blockingWait(
-		folly::coro::co_withExecutor( js, process( JSExecutors { js, work }, parsers, run ) ) );
+	const JSExecutors executors { js, work };
+	const bool interactive { tui && isatty( STDIN_FILENO ) == 1 && isatty( STDOUT_FILENO ) == 1 };
+	if ( !interactive )
+		return folly::coro::blockingWait( folly::coro::co_withExecutor( js, process( executors, parsers, run ) ) );
+
+	return runInteractive( executors, parsers, run );
 }
 
 } // namespace idhan::downloader::tester

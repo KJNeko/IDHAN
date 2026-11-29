@@ -4,11 +4,40 @@
 
 #include <spdlog/spdlog.h>
 
+#include <chrono>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 
 #include "ParserInstance.hpp"
 #include "ParserScript.hpp"
+
+static constexpr idhan::network::HostLaneRate unrated_class_rate {
+	.requests = 1,
+	.window = std::chrono::seconds { 5 }
+};
+
+static idhan::network::HostLanePolicy lanePolicy( const RequestRatePolicy& rate )
+{
+	idhan::network::HostLanePolicy policy {};
+	if ( std::holds_alternative< std::monostate >( rate ) ) policy.rate = unrated_class_rate;
+
+	const auto* configured { std::get_if< RequestRate >( &rate ) };
+	if ( configured )
+	{
+		policy.concurrency = configured->m_concurrency.value_or( policy.concurrency );
+		if ( configured->m_requests )
+		{
+			policy.rate = idhan::network::HostLaneRate {
+				.requests = *configured->m_requests,
+				.window = std::chrono::seconds { *configured->m_seconds },
+				.spread = configured->m_spread
+			};
+		}
+	}
+
+	return policy;
+}
 
 ParserRegistry::ParserRegistry( std::filesystem::path search_dir ) : m_dir( std::move( search_dir ) )
 {
@@ -87,4 +116,25 @@ std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts(
 	}
 
 	return scripts;
+}
+
+idhan::network::HostLanes ParserRegistry::hostLanes() const
+{
+	idhan::network::HostLanes lanes {};
+	for ( const auto& entry : m_parsers )
+	{
+		for ( const auto& url_class : entry.url_classes )
+		{
+			for ( const auto& host : url_class.m_hosts )
+			{
+				const bool host_rated { !std::holds_alternative< std::monostate >( host.m_request_rate ) };
+				const auto& rate { host_rated ? host.m_request_rate : url_class.m_request_rate };
+				const auto* configured { std::get_if< RequestRate >( &rate ) };
+				const bool share_subdomains { configured != nullptr && configured->m_shared_subdomains };
+				lanes.add( host.name, share_subdomains, lanePolicy( rate ) );
+			}
+		}
+	}
+
+	return lanes;
 }

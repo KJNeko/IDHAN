@@ -33,6 +33,7 @@ class DownloaderFetch : public ::testing::Test
 			}()
 		};
 		(void)initialized;
+		network::ctx()->setHostLanes( FetchHTTPFixture::loopbackLanes( network::HostLanePolicy { .concurrency = 4 } ) );
 	}
 
 	void TearDown() override { network::deinit(); }

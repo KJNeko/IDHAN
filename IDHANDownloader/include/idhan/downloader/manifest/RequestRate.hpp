@@ -9,8 +9,8 @@ struct RequestRate
 {
 	explicit RequestRate( simdjson::dom::element json );
 
-	std::uint16_t m_requests { 1 };
-	std::uint16_t m_seconds { 2 };
+	std::optional< std::uint16_t > m_requests {};
+	std::optional< std::uint16_t > m_seconds {};
 	bool m_shared_subdomains { false };
 	bool m_spread { false };
 	std::optional< std::uint32_t > m_concurrency {};

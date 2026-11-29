@@ -2,6 +2,7 @@
 
 #include <folly/File.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -11,6 +12,8 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#include "idhan/downloader/bindings/fetch/HostLanes.hpp"
 
 namespace idhan::js::tests
 {
@@ -24,6 +27,7 @@ class FetchHTTPFixture
 	std::mutex m_gate_mutex {};
 	std::condition_variable_any m_gate {};
 	bool m_released {};
+	std::atomic< int > m_rate_limit_hits {};
 	std::vector< std::jthread > m_connections {};
 	std::jthread m_acceptor {};
 
@@ -36,6 +40,7 @@ class FetchHTTPFixture
 	~FetchHTTPFixture();
 
 	[[nodiscard]] std::string origin() const;
+	[[nodiscard]] static network::HostLanes loopbackLanes( network::HostLanePolicy policy );
 };
 
 } // namespace idhan::js::tests
