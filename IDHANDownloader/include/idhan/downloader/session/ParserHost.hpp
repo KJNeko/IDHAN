@@ -1,0 +1,57 @@
+#pragma once
+
+#include <folly/coro/Task.h>
+#include <json/json.h>
+
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace idhan::js::fetch
+{
+class ReadableStream;
+}
+
+namespace idhan::downloader
+{
+
+struct ParserImport
+{
+	std::shared_ptr< js::fetch::ReadableStream > stream;
+	std::string filename;
+	Json::Value metadata;
+};
+
+struct ImportOutcome
+{
+	bool existing {};
+};
+
+class ParserHost
+{
+  public:
+
+	ParserHost() = default;
+	ParserHost( const ParserHost& ) = delete;
+	ParserHost& operator=( const ParserHost& ) = delete;
+	virtual ~ParserHost() = default;
+
+	[[nodiscard]] virtual std::string userAgent() const = 0;
+	[[nodiscard]] virtual Json::Value secrets( std::string_view hostname ) = 0;
+	[[nodiscard]] virtual std::optional< std::string > loadValue(
+		const std::string& parser,
+		const std::string& key ) = 0;
+	virtual void storeValue(
+		const std::string& parser,
+		const std::string& key,
+		std::string json,
+		std::chrono::seconds lifetime ) = 0;
+	virtual bool eraseValue( const std::string& parser, const std::string& key ) = 0;
+	virtual void follow( std::string url, Json::Value tags ) = 0;
+	virtual void learnHost( const std::string& origin, const std::string& url_class ) = 0;
+	[[nodiscard]] virtual folly::coro::Task< ImportOutcome > importFile( ParserImport file ) = 0;
+};
+
+} // namespace idhan::downloader

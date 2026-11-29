@@ -91,6 +91,11 @@ static folly::coro::Task< std::shared_ptr< ImportableFile > > createFile( std::s
 	co_return std::make_shared< ImportableFile >( std::move( writable ) );
 }
 
+folly::coro::Task< std::shared_ptr< ImportableFile > > ImportableFile::create()
+{
+	return createFile( {} );
+}
+
 static JSValue createFileCallback( JSContext* context, JSValueConst, int argc, JSValueConst* argv )
 {
 	std::shared_ptr< Blob > source {};

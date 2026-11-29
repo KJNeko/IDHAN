@@ -3,7 +3,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include "crypto/Crypto.hpp"
 #include "fetch/fetch.hpp"
+#include "idhan/downloader/session/installSessionBindings.hpp"
 #include "file/Blob.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "misc/Headers.hpp"
@@ -41,6 +43,14 @@ std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings(
 	auto blob_e { installClassBindings< Blob >( ctx ) };
 
 	if ( !blob_e.has_value() ) return std::unexpected { std::move( blob_e.error() ) };
+
+	auto crypto_e { crypto::installCrypto( ctx ) };
+
+	if ( !crypto_e.has_value() ) return std::unexpected { std::move( crypto_e.error() ) };
+
+	auto session_e { downloader::installSessionBindings( ctx ) };
+
+	if ( !session_e.has_value() ) return std::unexpected { std::move( session_e.error() ) };
 
 	auto api_e { installIDHANApi( ctx, std::move( lookup ) ) };
 

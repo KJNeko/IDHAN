@@ -25,6 +25,11 @@ std::optional< URLMatch > URLClass::tryMatch( const ada::url_aggregator& url )
 		return std::nullopt;
 	}
 
+	return matchPatterns( url );
+}
+
+std::optional< URLMatch > URLClass::matchPatterns( const ada::url_aggregator& url )
+{
 	for ( auto& pattern : m_url_patterns )
 	{
 		auto captures { pattern.tryMatch( url ) };

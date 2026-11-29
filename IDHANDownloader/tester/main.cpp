@@ -35,9 +35,10 @@
 #include "idhan/downloader/ParserInstance.hpp"
 #include "idhan/downloader/ParserRegistry.hpp"
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
-#include "idhan/downloader/bindings/file/Blob.hpp"
-#include "idhan/downloader/bindings/file/ImportableFile.hpp"
-#include "idhan/downloader/bindings/reflect/install.hpp"
+#include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
+#include "idhan/downloader/session/ParserDispatcher.hpp"
+#include "idhan/downloader/session/ParserHost.hpp"
+#include "idhan/downloader/session/SessionRequests.hpp"
 #include "idhan/io/IOUring.hpp"
 #include "RunStatus.hpp"
 #include "RunStatusSink.hpp"
@@ -61,148 +62,6 @@ static ada::url_aggregator parseUrl( std::string_view url, const ada::url_aggreg
 		throw std::invalid_argument { "Expected an HTTP or HTTPS URL" };
 
 	return std::move( parsed );
-}
-
-static JSObject asObject( JSValueHandle value )
-{
-	return requireJS( JSObject::fromValue( std::move( value ) ) );
-}
-
-static std::string stringProperty( const JSObject& object, const char* name, std::string fallback = {} )
-{
-	const auto value { requireJS( object.getProperty( name ) ) };
-	if ( value.isUndefined() ) return fallback;
-
-	if ( !value.isString() ) throw std::invalid_argument { std::string { "Expected a string property " } + name };
-
-	return requireJS( value.toString() );
-}
-
-static void setString( const JSObject& object, const char* name, std::string_view text )
-{
-	const auto& context { object.context() };
-	const JSValueHandle value { context, JS_NewStringLen( context.get(), text.data(), text.size() ) };
-	if ( value.isException() ) throw std::runtime_error { JSException::take( context ).describe() };
-
-	requireJS( object.defineProperty( name, value ) );
-}
-
-static void addHeader( Network::Request& request, std::string name, std::string value )
-{
-	constexpr std::string_view token {
-		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^`_|~"
-	};
-	if ( name.empty() || name.find_first_not_of( token ) != std::string::npos )
-		throw std::invalid_argument { "Invalid HTTP header name" };
-
-	if ( std::ranges::any_of( value, []( unsigned char ch ) { return ( ch < 32 && ch != '\t' ) || ch == 127; } ) )
-		throw std::invalid_argument { "Invalid HTTP header value" };
-
-	request.headers.emplace_back( std::move( name ), std::move( value ) );
-}
-
-static std::string lowercase( std::string name )
-{
-	for ( auto& ch : name )
-	{
-		if ( ch >= 'A' && ch <= 'Z' ) ch = static_cast< char >( ch - 'A' + 'a' );
-	}
-
-	return name;
-}
-
-static folly::coro::Task< Network::Response > get( Network::Request request )
-{
-	auto network { network::ctx() };
-	if ( std::ranges::none_of(
-			 request.headers, []( const auto& header ) { return lowercase( header.first ) == "user-agent"; } ) )
-		addHeader( request, "User-Agent", "IDHANDownloaderScriptTester/1.0" );
-
-	for ( unsigned redirects {};; ++redirects )
-	{
-		auto response_e { co_await network->request( request ) };
-		if ( !response_e.has_value() ) throw std::runtime_error { response_e.error() };
-
-		auto& response { response_e.value() };
-		if ( response.status != 301 && response.status != 302 && response.status != 303 && response.status != 307
-		     && response.status != 308 )
-			co_return std::move( response );
-
-		const auto location { std::ranges::find_if(
-			response.headers, []( const auto& header ) { return lowercase( header.first ) == "location"; } ) };
-		if ( location == response.headers.end() ) co_return std::move( response );
-
-		response.body->cancel();
-		if ( redirects == 10 ) throw std::runtime_error { "Too many HTTP redirects" };
-
-		const auto current { parseUrl( response.url ) };
-		const auto target { parseUrl( location->second, &current ) };
-		if ( current.get_origin() != target.get_origin() )
-		{
-			request.headers.clear();
-			addHeader( request, "User-Agent", "IDHANDownloaderScriptTester/1.0" );
-		}
-
-		request.url = target.get_href();
-	}
-}
-
-static void checkStatus( long status )
-{
-	if ( status < 200 || status >= 300 ) throw std::runtime_error { "HTTP " + std::to_string( status ) };
-}
-
-struct TextResponse
-{
-	Network::Response response;
-	std::string text;
-};
-
-static folly::coro::Task< TextResponse > requestText( Network::Request request, bool allow_errors )
-{
-	auto response { co_await get( std::move( request ) ) };
-	auto cancel { folly::makeGuard( [ &response ] { response.body->cancel(); } ) };
-	if ( !allow_errors ) checkStatus( response.status );
-
-	std::string text;
-	for ( auto chunk = co_await response.body->read(); !chunk.empty(); chunk = co_await response.body->read() )
-		text.append( reinterpret_cast< const char* >( chunk.data() ), chunk.size() );
-
-	cancel.dismiss();
-	co_return TextResponse { std::move( response ), std::move( text ) };
-}
-
-static JSValue convertFromNative( JSContext* context, TextResponse&& result )
-{
-	const auto runtime { IDHANJSRuntime::fromContext( context ) };
-	auto object { requireJS( JSObject::create( runtime->sharedContext() ) ) };
-	const auto headers { requireJS( JSObject::create( runtime->sharedContext() ) ) };
-	for ( const auto& [ name, value ] : result.response.headers )
-		setString( headers, lowercase( name ).c_str(), value );
-
-	requireJS( object.defineProperty( "headers", headers ) );
-	requireJS( object.defineProperty( "status", runtime->wrap( JS_NewInt64( context, result.response.status ) ) ) );
-	setString( object, "url", result.response.url );
-	setString( object, "body", result.text );
-	return object.release();
-}
-
-struct ImportOutcome
-{
-	bool existing {};
-};
-
-static JSValue convertFromNative( JSContext* context, ImportOutcome result )
-{
-	JSValueHandle object { context, JS_NewObject( context ) };
-	if ( object.isException() ) return object.release();
-
-	if ( JS_DefinePropertyValueStr(
-			 context, object.get(), "existing", JS_NewBool( context, result.existing ), JS_PROP_C_W_E )
-	     < 0 )
-		return JS_EXCEPTION;
-
-	return object.release();
 }
 
 struct KeyValue
@@ -237,16 +96,7 @@ struct Run
 	}
 };
 
-static folly::coro::Task< std::shared_ptr< fetch::ReadableStream > > openResponseStream( Network::Request request )
-{
-	auto response { co_await get( std::move( request ) ) };
-	auto cancel { folly::makeGuard( [ &response ] { response.body->cancel(); } ) };
-	checkStatus( response.status );
-
-	auto stream { std::make_shared< fetch::ReadableStream >( response.body ) };
-	cancel.dismiss();
-	co_return stream;
-}
+static constexpr std::string_view user_agent { "IDHANDownloaderScriptTester/1.0" };
 
 static folly::coro::Task< ImportOutcome > hashImport(
 	std::shared_ptr< Run > run,
@@ -256,6 +106,8 @@ static folly::coro::Task< ImportOutcome > hashImport(
 	try
 	{
 		auto source { stream->consume() };
+		if ( !source ) throw std::runtime_error { "The import body is unavailable" };
+
 		auto cancel { folly::makeGuard( [ &source ] { source->cancel(); } ) };
 		SHA256Hasher hasher;
 		std::size_t bytes {};
@@ -278,255 +130,95 @@ static folly::coro::Task< ImportOutcome > hashImport(
 
 static folly::coro::Task<> download( std::shared_ptr< Run > run, Network::Request request, std::string filename )
 {
-	auto stream { co_await openResponseStream( std::move( request ) ) };
+	auto stream { co_await openStream( std::move( request ), std::string { user_agent } ) };
 	co_await hashImport( std::move( run ), std::move( stream ), std::move( filename ) );
 }
 
-class ParserHost
+class TesterHost final : public ParserHost
 {
 	std::shared_ptr< Run > m_run;
-	ada::url_aggregator m_url;
-	std::map< std::string, std::string > m_cookies {};
-
-	Network::Request requestFor( const JSObject& options ) const
-	{
-		const auto url { parseUrl( stringProperty( options, "url" ), &m_url ) };
-		Network::Request request { .url = std::string { url.get_href() } };
-		auto referer { stringProperty( options, "referer" ) };
-		if ( !referer.empty() ) addHeader( request, "Referer", std::move( referer ) );
-
-		auto header_value { requireJS( options.getProperty( "headers" ) ) };
-		if ( !header_value.isUndefined() )
-		{
-			const auto headers { asObject( std::move( header_value ) ) };
-			for ( const auto& atom : requireJS( headers.ownKeys() ) )
-			{
-				if ( !requireJS( headers.isOwnEnumerable( atom.get() ) ) ) continue;
-
-				const auto key { requireJS( atom.toValue() ) };
-				if ( !key.isString() ) continue;
-
-				const auto value { requireJS( headers.getProperty( atom.get() ) ) };
-				addHeader( request, requireJS( key.toString() ), requireJS( value.toString() ) );
-			}
-		}
-
-		std::string cookies;
-		if ( url.get_origin() == m_url.get_origin() )
-		{
-			for ( const auto& [ name, value ] : m_cookies )
-			{
-				if ( !cookies.empty() ) cookies += "; ";
-				cookies += name + "=" + value;
-			}
-		}
-
-		if ( !cookies.empty() ) addHeader( request, "Cookie", std::move( cookies ) );
-
-		return request;
-	}
 
   public:
 
-	ParserHost( std::shared_ptr< Run > run, ada::url_aggregator url ) :
-	  m_run( std::move( run ) ),
-	  m_url( std::move( url ) )
-	{}
+	explicit TesterHost( std::shared_ptr< Run > run ) : m_run( std::move( run ) ) {}
 
-	[[= Method( "parserState" )]] JSValueHandle parserState( const JSObject& receiver ) const
-	{
-		return requireJS( receiver.getProperty( "state" ) );
-	}
+	[[nodiscard]] std::string userAgent() const override { return std::string { user_agent }; }
 
-	[[= Method( "secrets" )]] JSValueHandle secrets( const JSObject& receiver ) const
+	[[nodiscard]] Json::Value secrets( const std::string_view hostname ) override
 	{
-		std::string host { m_url.get_hostname() };
+		std::string host { hostname };
 		while ( !m_run->secrets.isMember( host ) )
 		{
 			const auto dot { host.find( '.' ) };
-			if ( dot == std::string::npos ) return requireJS( JSObject::create( receiver.context() ) );
+			if ( dot == std::string::npos ) return Json::Value { Json::objectValue };
 
 			host.erase( 0, dot + 1 );
 		}
 
-		const auto json { Json::writeString( Json::StreamWriterBuilder {}, m_run->secrets[ host ] ) };
-		return JSValueHandle {
-			receiver.context(), JS_ParseJSON( receiver.context().get(), json.c_str(), json.size(), "<secrets>" )
-		};
+		return m_run->secrets[ host ];
 	}
 
-	[[= Method( "kv" )]] JSValueHandle kv(
-		const JSObject& receiver,
-		std::string operation,
-		std::string parser,
-		std::string key,
-		std::optional< JSValueHandle > value,
-		std::optional< JSValueHandle > duration )
+	[[nodiscard]] std::optional< std::string > loadValue( const std::string& parser, const std::string& key ) override
 	{
-		const auto& context { receiver.context() };
-		auto entry_key { std::pair { std::move( parser ), std::move( key ) } };
 		const auto now { Clock::now() };
-		auto entry { m_run->kv.find( entry_key ) };
-		if ( entry != m_run->kv.end() && entry->second.expires <= now )
+		const auto entry { m_run->kv.find( { parser, key } ) };
+		if ( entry == m_run->kv.end() ) return std::nullopt;
+
+		auto& stored { entry->second };
+		if ( stored.expires <= now )
 		{
 			m_run->kv.erase( entry );
-			entry = m_run->kv.end();
+			return std::nullopt;
 		}
 
-		if ( operation == "delete" )
-			return JSValueHandle { context, JS_NewBool( context.get(), m_run->kv.erase( entry_key ) != 0 ) };
-
-		if ( operation == "get" )
-		{
-			if ( entry == m_run->kv.end() ) return JSValueHandle { context };
-
-			auto& stored { entry->second };
-			stored.expires = now + stored.lifetime;
-			return JSValueHandle {
-				context, JS_ParseJSON( context.get(), stored.json.c_str(), stored.json.size(), "<kv>" )
-			};
-		}
-
-		if ( operation != "set" || !value ) throw std::invalid_argument { "Invalid parser key-value operation" };
-
-		auto json { requireJS( value->stringifyJson() ) };
-		if ( json.isUndefined() ) throw std::invalid_argument { "Parser key-value entries must be JSON" };
-
-		auto lifetime { std::chrono::seconds { 86400 } };
-		if ( duration )
-		{
-			const auto seconds { requireJS( convertFromJS< std::int64_t >( context.get(), duration->get() ) ) };
-			lifetime = std::chrono::seconds { std::clamp< std::int64_t >( seconds, 0, 3155760000LL ) };
-		}
-
-		m_run->kv.insert_or_assign(
-			std::move( entry_key ), KeyValue { requireJS( json.toString() ), lifetime, now + lifetime } );
-		return JSValueHandle { context };
+		stored.expires = now + stored.lifetime;
+		return stored.json;
 	}
 
-	[[= Method( "setCookie" )]] void setCookie( std::string name, std::string value )
+	void storeValue(
+		const std::string& parser,
+		const std::string& key,
+		std::string json,
+		const std::chrono::seconds lifetime ) override
 	{
-		m_cookies.insert_or_assign( std::move( name ), std::move( value ) );
+		m_run->kv.insert_or_assign(
+			{ parser, key }, KeyValue { std::move( json ), lifetime, Clock::now() + lifetime } );
 	}
 
-	[[= Method( "learnHost" )]] void learnHost( std::string origin, std::string url_class )
+	bool eraseValue( const std::string& parser, const std::string& key ) override
+	{
+		const auto entry { m_run->kv.find( { parser, key } ) };
+		if ( entry == m_run->kv.end() ) return false;
+
+		const bool live { entry->second.expires > Clock::now() };
+		m_run->kv.erase( entry );
+		return live;
+	}
+
+	void follow( std::string url, Json::Value ) override
+	{
+		spdlog::info( "Queued follow {}", url );
+		m_run->urls.push_back( std::move( url ) );
+		m_run->changed.post();
+	}
+
+	void learnHost( const std::string& origin, const std::string& url_class ) override
 	{
 		spdlog::info( "Discovered {} at {}", url_class, origin );
 	}
 
-	[[= Method( "follow" )]] void follow( JSValueHandle options )
+	[[nodiscard]] folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override
 	{
-		const auto target { parseUrl( stringProperty( asObject( std::move( options ) ), "url" ), &m_url ) };
-		m_run->urls.emplace_back( target.get_href() );
-	}
-
-	[[= Method( "request" )]] JSValueHandle request( JSValueHandle options )
-	{
-		const auto object { asObject( std::move( options ) ) };
-		const auto& context { object.context() };
-		const bool allow_errors { requireJS( object.getProperty( "allowHttpErrors" ) ).toBool() };
-		return JSValueHandle {
-			context, startPromise( context.get(), requestText( requestFor( object ), allow_errors ), {} )
-		};
-	}
-
-	[[= Method( "delay" )]] folly::coro::Task<> delay( std::int64_t milliseconds ) const
-	{
-		co_await folly::coro::sleep(
-			std::chrono::milliseconds { std::clamp< std::int64_t >( milliseconds, 0, 300000 ) } );
-	}
-
-	[[= Method( "requestStream" )]] JSValueHandle requestStream( JSValueHandle options )
-	{
-		const auto object { asObject( std::move( options ) ) };
-		const auto& context { object.context() };
-		return JSValueHandle { context, startPromise( context.get(), openResponseStream( requestFor( object ) ), {} ) };
-	}
-
-	[[= Method( "import" )]] JSValueHandle importFile( std::shared_ptr< ImportableFile > file, JSValueHandle metadata )
-	{
-		try
-		{
-			if ( !file ) throw std::invalid_argument { "Import requires an ImportableFile" };
-
-			const auto object { asObject( std::move( metadata ) ) };
-			auto filename { stringProperty( object, "filename", file->name() ) };
-			auto stream { file->finish()->stream() };
-			const auto& context { object.context() };
-			JSValueHandle promise {
-				context,
-				startPromise( context.get(), hashImport( m_run, std::move( stream ), std::move( filename ) ), {} )
-			};
-			if ( promise.isException() ) m_run->failed = true;
-
-			return promise;
-		}
-		catch ( const std::exception& error )
-		{
-			m_run->failed = true;
-			spdlog::error( "Import failed ({})", error.what() );
-			throw;
-		}
+		return hashImport( m_run, std::move( file.stream ), std::move( file.filename ) );
 	}
 };
 
-static JSObject bindHost(
-	const std::shared_ptr< IDHANJSRuntime >& runtime,
-	const std::shared_ptr< ParserHost >& native )
+static Json::Value parserOptions( const Run& run, const std::string& parser )
 {
-	const auto class_id { requireJS( registerBindingClass< ParserHost >( runtime, "ParserTesterHost" ) ) };
-	const auto prototype { requireJS( JSObject::create( runtime->sharedContext() ) ) };
-	requireJS( installPrototypeBindings< ParserHost >( prototype ) );
-	requireJS( runtime->setClassProto( class_id, prototype ) );
+	const auto& selected { run.parser_options[ parser ] };
+	if ( !selected.isObject() ) return Json::Value { Json::objectValue };
 
-	auto host { asObject( runtime->wrap( js::convertFromNative( runtime->context(), native ) ) ) };
-	requireJS( host.defineProperty( "state", requireJS( JSObject::create( runtime->sharedContext() ) ) ) );
-	return host;
-}
-
-static JSValue getOnlyFetch(
-	JSContext* context,
-	JSValueConst receiver,
-	int argc,
-	JSValueConst* argv,
-	int,
-	JSValue* data )
-{
-	if ( argc > 1 && !JS_IsUndefined( argv[ 1 ] ) )
-		return JS_ThrowTypeError(
-			context, "This runtime supports fetch(url) only; request options need streaming upload support" );
-
-	return JS_Call( context, data[ 0 ], receiver, argc, argv );
-}
-
-static void limitFetch( const std::shared_ptr< IDHANJSRuntime >& runtime )
-{
-	const auto global { requireJS( JSObject::global( runtime->sharedContext() ) ) };
-	const auto fetch { requireJS( global.getProperty( "fetch" ) ) };
-	JSValueConst original[] { fetch.get() };
-	const auto wrapper { runtime->wrap( JS_NewCFunctionData( runtime->context(), getOnlyFetch, 1, 0, 1, original ) ) };
-	if ( wrapper.isException() ) throw std::runtime_error { JSException::take( runtime->sharedContext() ).describe() };
-
-	requireJS( global.setProperty( "fetch", wrapper ) );
-}
-
-static folly::coro::Task< JSValueHandle > settle( std::shared_ptr< IDHANJSRuntime > runtime, JSValueHandle value )
-{
-	auto promise { JSPromise::tryFromValue( value.duplicate() ) };
-	runtime->drainJobs();
-	co_await runtime->waitIdle();
-	runtime->enter();
-
-	if ( !promise ) co_return std::move( value );
-
-	if ( promise->state() == JS_PROMISE_PENDING )
-		throw std::runtime_error { "Parser promise is pending with no native work" };
-
-	auto result { std::move( *promise->settledValue() ) };
-	if ( promise->state() == JS_PROMISE_REJECTED )
-		throw std::runtime_error { JSException { std::move( result ) }.describe() };
-
-	co_return result;
+	return selected;
 }
 
 static folly::coro::Task< bool > invoke(
@@ -538,76 +230,50 @@ static folly::coro::Task< bool > invoke(
 	const std::optional< URLMatch >& match )
 {
 	const auto parser { script.createInstance( runtime, {} ) };
-	limitFetch( runtime );
-	const auto native { std::make_shared< ParserHost >( run, url ) };
-	const auto host { bindHost( runtime, native ) };
-	const auto input { requireJS( JSObject::create( runtime->sharedContext() ) ) };
-	const auto options { requireJS( JSObject::create( runtime->sharedContext() ) ) };
-	setString( input, "url", url.get_href() );
-	setString( input, "domain", url.get_origin() );
-	setString( input, "operation", "__confirmed" );
-	requireJS( input.defineProperty( "options", options ) );
-
-	if ( !run->parser_options.empty() )
+	if ( !parser->hasManifest() )
 	{
-		const auto json { Json::writeString( Json::StreamWriterBuilder {}, run->parser_options ) };
-		const auto parser_options {
-			runtime->wrap( JS_ParseJSON( runtime->context(), json.c_str(), json.size(), "<options>" ) )
-		};
-		if ( parser_options.isException() )
-			throw std::runtime_error { JSException::take( runtime->sharedContext() ).describe() };
+		if ( !match ) co_return false;
 
-		requireJS( input.defineProperty( "parserOptions", parser_options ) );
+		spdlog::info( "Matched URL class {}", match->url_class );
+		run->status->stage( status_run, Stage::running, "unnamed", match->url_class );
+		if ( !match->pattern.empty() ) throw std::runtime_error { "URL class has no executable parser" };
+
+		run->status->stage( status_run, Stage::downloading );
+		co_await download( run, { .url = std::string { url.get_href() } }, std::string { url.get_pathname() } );
+		co_return true;
 	}
 
+	ParserDispatcher dispatcher { parser, std::make_shared< TesterHost >( run ) };
+	const auto parser_name { dispatcher.manifest().m_id };
+	auto options { parserOptions( *run, parser_name ) };
+	ParserInvocation invocation { .url = url, .domain = parseUrl( url.get_origin() ), .options = options };
 	if ( match )
 	{
 		spdlog::info( "Matched URL class {}", match->url_class );
-		if ( !parser->hasEntry( "run" ) )
-		{
-			if ( !match->pattern.empty() ) throw std::runtime_error { "URL class has no executable parser" };
-
-			co_await download( run, { .url = std::string { url.get_href() } }, std::string { url.get_pathname() } );
-			co_return true;
-		}
-
-		setString( input, "urlClass", match->url_class );
-		if ( !run->parser_options.empty() && parser->hasManifest() )
-		{
-			const auto id { parser->manifest().m_id };
-			const auto overrides { asObject( requireJS( input.getProperty( "parserOptions" ) ) ) };
-			const auto selected { requireJS( overrides.getProperty( id.c_str() ) ) };
-			if ( selected.isObject() ) requireJS( input.defineProperty( "options", selected ) );
-		}
+		run->status->stage( status_run, Stage::running, parser_name, match->url_class );
+		invocation.url_class = match->url_class;
 	}
 	else
 	{
-		if ( !parser->hasEntry( "probe" ) ) co_return false;
+		if ( dispatcher.manifest().m_discoveries.empty() ) co_return false;
 
-		auto result {
-			co_await folly::coro::co_awaitTry( settle( runtime, requireJS( parser->invoke( "probe", input, host ) ) ) )
-		};
+		run->status->stage( status_run, Stage::probing, parser_name );
+		auto result { co_await folly::coro::co_awaitTry( dispatcher.discover( url, std::move( options ) ) ) };
 		if ( result.hasException() )
 		{
 			spdlog::debug( "Discovery probe failed ({})", result.exception().what() );
 			co_return false;
 		}
 
-		auto& value { result.value() };
-		if ( value.isNull() ) co_return false;
+		const auto& discovered { result.value() };
+		if ( !discovered ) co_return false;
 
-		const auto discovery { asObject( std::move( value ) ) };
-		const auto origin { stringProperty( discovery, "origin" ) };
-		const auto url_class { stringProperty( discovery, "urlClass" ) };
-		native->learnHost( origin, url_class );
-		setString( input, "domain", origin );
-		setString( input, "urlClass", url_class );
-		const auto selected { requireJS( discovery.getProperty( "options" ) ) };
-		if ( selected.isObject() ) requireJS( input.defineProperty( "options", selected ) );
+		run->status->stage( status_run, Stage::running, {}, discovered->url_class );
+		invocation.domain = parseUrl( discovered->origin );
+		invocation.url_class = discovered->url_class;
 	}
 
-	co_await settle( runtime, requireJS( parser->invoke( "run", input, host ) ) );
-
+	co_await dispatcher.run( std::move( invocation ) );
 	co_return true;
 }
 

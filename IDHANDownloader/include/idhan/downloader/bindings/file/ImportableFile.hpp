@@ -1,5 +1,7 @@
 #pragma once
 
+#include <folly/coro/Task.h>
+
 #include <memory>
 #include <string>
 
@@ -30,6 +32,8 @@ class ImportableFile final
 	[[= Getter( "writable" )]] const std::shared_ptr< WritableStream >& writable() const noexcept { return m_writable; }
 
 	[[= Method( "finish" )]] std::shared_ptr< Blob > finish();
+
+	static folly::coro::Task< std::shared_ptr< ImportableFile > > create();
 
 	static std::expected< void, JSException > install(
 		const std::shared_ptr< IDHANJSRuntime >& runtime,

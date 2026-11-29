@@ -22,6 +22,7 @@ struct URLMatch
 struct URLClass
 {
 	std::optional< URLMatch > tryMatch( const ada::url_aggregator& url );
+	std::optional< URLMatch > matchPatterns( const ada::url_aggregator& url );
 	explicit URLClass( simdjson::dom::element json );
 
 	std::string m_id;

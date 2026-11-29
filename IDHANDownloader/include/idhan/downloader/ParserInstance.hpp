@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "IDHANJSRuntime.hpp"
+#include "idhan/downloader/handles/JSFunc.hpp"
 #include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "ParserScript.hpp"
 #include "manifest/ParserManifest.hpp"
@@ -44,11 +45,10 @@ class ParserInstance
 
   public:
 
-	[[nodiscard]] std::expected< idhan::js::JSValueHandle, idhan::js::JSException > invoke(
-		const char* entry,
-		const idhan::js::JSObject& input,
-		const idhan::js::JSObject& host ) const;
-	[[nodiscard]] bool hasEntry( const char* entry ) const;
+	[[nodiscard]] std::expected< idhan::js::JSFunc, idhan::js::JSException > parserClass() const;
+
+	[[nodiscard]] const std::shared_ptr< idhan::js::IDHANJSRuntime >& runtime() const noexcept { return m_runtime; }
+
 	[[nodiscard]] ParserManifest manifest();
 	[[nodiscard]] std::vector< URLClass > urlClasses() const;
 	[[nodiscard]] bool hasManifest() const;

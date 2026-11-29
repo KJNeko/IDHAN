@@ -215,25 +215,7 @@ bool ParserInstance::hasUrlClass() const
 	return !urlClasses.isUndefined() && !urlClasses.isNull();
 }
 
-bool ParserInstance::hasEntry( const char* entry ) const
+std::expected< idhan::js::JSFunc, idhan::js::JSException > ParserInstance::parserClass() const
 {
-	return idhan::js::requireJS( m_module.findExport( entry ) ).isFunction();
-}
-
-std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance::invoke(
-	const char* entry,
-	const idhan::js::JSObject& input,
-	const idhan::js::JSObject& host ) const
-{
-	if ( input.context().get() != m_runtime->context() || host.context().get() != m_runtime->context() )
-		return std::unexpected { idhan::js::JSException { "Parser arguments must belong to its runtime" } };
-
-	return m_module.getExport( entry )
-	    .and_then( idhan::js::JSFunc::fromValue )
-	    .and_then(
-			[ &input, &host ]( const idhan::js::JSFunc& function )
-			{
-				JSValueConst arguments[] { input.get(), host.get() };
-				return function.call( 2, arguments );
-			} );
+	return m_module.getExport( "default" ).and_then( idhan::js::JSFunc::fromValue );
 }
