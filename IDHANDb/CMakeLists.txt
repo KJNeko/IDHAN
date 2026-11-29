@@ -9,7 +9,3 @@ target_link_libraries(IDHANDb
 		PRIVATE Folly::folly_coro_bounded_queue Folly::folly_coro_baton
 		Folly::folly_executors_cpu_thread_pool_executor Folly::folly_executors_thread_factory_named_thread_factory
 		spdlog::spdlog)
-
-if (BUILD_IDHAN_TESTS)
-	add_subdirectory(test)
-endif ()

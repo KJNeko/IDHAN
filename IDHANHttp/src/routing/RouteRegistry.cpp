@@ -305,13 +305,9 @@ HTTPTask< std::optional< Response > > RouteRegistry::validateRequest(
 		auto allowed { metadata.parameters->query };
 		for ( const auto& parameter : metadata.path_parameters ) allowed.push_back( parameter.name );
 		const auto unknown { unknownQueryParameters( parameters, allowed ) };
-		auto rejection { handleUnknownParameters(
-			unknown,
+		warnUnknownParameters( unknown,
 			"query",
-			message.getMethod().value_or( metadata.method ),
-			metadata.path,
-			metadata.parameters->unknown ) };
-		if ( rejection ) co_return Response::error( 400, std::move( *rejection ) );
+			message.getMethod().value_or( metadata.method ), metadata.path );
 	}
 	co_return std::nullopt;
 }

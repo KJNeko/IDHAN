@@ -45,35 +45,4 @@ struct PositiveInteger : Integer< T >
 	}
 };
 
-struct UUID
-{
-	using Value = std::string;
-	static constexpr std::string_view format { "uuid" };
-
-	[[nodiscard]] static std::expected< void, ParseError > validate(
-		const std::string_view name,
-		const std::string_view text )
-	{
-		if ( text.size() != 36 ) return std::unexpected( ParseError { std::string { name }, "must be a uuid" } );
-
-		for ( std::size_t index {}; index < text.size(); ++index )
-		{
-			const auto character { text[ index ] };
-			if ( index == 8 || index == 13 || index == 18 || index == 23 )
-			{
-				if ( character != '-' ) return std::unexpected( ParseError { std::string { name }, "must be a uuid" } );
-
-				continue;
-			}
-
-			const bool hexadecimal {
-				( character >= '0' && character <= '9' ) || ( character >= 'a' && character <= 'f' )
-				|| ( character >= 'A' && character <= 'F' )
-			};
-			if ( !hexadecimal ) return std::unexpected( ParseError { std::string { name }, "must be a uuid" } );
-		}
-		return {};
-	}
-};
-
 } // namespace idhan::http::validation

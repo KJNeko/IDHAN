@@ -7,6 +7,8 @@
 #include "IDHANTypes.hpp"
 #include "idhan/http/openapi/RouteDocumentation.hpp"
 #include "idhan/http/json/possiblyMissing.hpp"
+#include "idhan/http/reflection/ReflectedFields.hpp"
+#include "idhan/http/reflection/RequestBounds.hpp"
 
 namespace idhan::httpapi
 {

@@ -55,9 +55,7 @@ std::expected< std::string, http::Response > readValidatedJsonBody( http::Reques
 		const auto unknown { http::unknownJsonParameters( *document, rules->json ) };
 		const auto method { context.message().getMethod() };
 		const auto path { context.message().getPathAsStringPiece() };
-		auto rejection { http::handleUnknownParameters(
-			unknown, "JSON", *method, std::string_view { path.data(), path.size() }, rules->unknown ) };
-		if ( rejection ) return std::unexpected( http::Response::error( 400, std::move( *rejection ) ) );
+		http::warnUnknownParameters( unknown, "JSON", *method, std::string_view { path.data(), path.size() } );
 	}
 	return std::move( *text );
 }

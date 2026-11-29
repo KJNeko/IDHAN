@@ -63,11 +63,8 @@ struct[ [= http::SchemaName { "ClusterInfo" }] ] ClusterInfoResponse
 	struct Size
 	{
 		[[= http::Minimum { 0 }]] std::int64_t used;
-		[[= http::Description {
-			"Storage limit in bytes; zero means unlimited." }]][ [= http::Minimum { 0 }] ] std::int64_t limit;
-		[[= http::Description {
-			"Remaining bytes, clamped to zero when usage reaches the limit. Unlimited clusters report the maximum signed 64-bit integer." }]]
-			[ [= http::Minimum { 0 }] ] std::int64_t available;
+		[[= http::Minimum { 0 }]] std::int64_t limit;
+		[[= http::Minimum { 0 }]] std::int64_t available;
 	};
 
 	struct MimeUsage

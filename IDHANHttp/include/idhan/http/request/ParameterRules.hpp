@@ -2,7 +2,6 @@
 
 #include <proxygen/lib/http/HTTPMethod.h>
 
-#include <optional>
 #include <simdjson.h>
 #include <span>
 #include <string>
@@ -13,12 +12,6 @@
 
 namespace idhan::http
 {
-
-enum class UnknownParameterPolicy
-{
-	warn,
-	reject
-};
 
 struct JsonParameterObject
 {
@@ -32,7 +25,6 @@ struct ParameterRules
 {
 	std::vector< std::string > query {};
 	std::vector< JsonParameterObject > json {};
-	UnknownParameterPolicy unknown { UnknownParameterPolicy::warn };
 };
 
 [[nodiscard]] std::vector< std::string > unknownQueryParameters(
@@ -43,13 +35,10 @@ struct ParameterRules
 	simdjson::dom::element document,
 	std::span< const JsonParameterObject > declarations );
 
-//! Returns a rejection message only in reject mode. Diagnostics contain names,
-//! never submitted values, and are escaped so control characters stay on one line.
-[[nodiscard]] std::optional< std::string > handleUnknownParameters(
+void warnUnknownParameters(
 	std::span< const std::string > names,
 	std::string_view location,
 	proxygen::HTTPMethod method,
-	std::string_view path,
-	UnknownParameterPolicy policy );
+	std::string_view path );
 
 } // namespace idhan::http

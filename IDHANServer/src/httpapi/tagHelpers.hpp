@@ -10,6 +10,8 @@
 #include "IDHANTypes.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/http/openapi/RouteDocumentation.hpp"
+#include "idhan/http/reflection/ReflectedFields.hpp"
+#include "idhan/http/reflection/RequestBounds.hpp"
 #include "idhan/http/routing/RouteSpec.hpp"
 #include "idhan/runtime/Task.hpp"
 

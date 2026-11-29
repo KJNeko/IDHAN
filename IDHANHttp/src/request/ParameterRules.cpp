@@ -101,14 +101,13 @@ std::vector< std::string > unknownJsonParameters(
 	return unknown;
 }
 
-std::optional< std::string > handleUnknownParameters(
+void warnUnknownParameters(
 	const std::span< const std::string > names,
 	const std::string_view location,
 	const proxygen::HTTPMethod method,
-	const std::string_view path,
-	const UnknownParameterPolicy policy )
+	const std::string_view path )
 {
-	if ( names.empty() ) return std::nullopt;
+	if ( names.empty() ) return;
 
 	std::string fields;
 	for ( const auto& name : names )
@@ -117,10 +116,7 @@ std::optional< std::string > handleUnknownParameters(
 		fields += fmt::format( "{:?}", name );
 	}
 	const auto message { fmt::format( "Unknown {} parameters: {}", location, fields ) };
-	if ( policy == UnknownParameterPolicy::reject ) return message;
-
 	spdlog::warn( "{} {}: {} (accepted)", proxygen::methodToString( method ), path, message );
-	return std::nullopt;
 }
 
 } // namespace idhan::http

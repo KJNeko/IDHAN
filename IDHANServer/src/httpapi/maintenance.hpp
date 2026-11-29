@@ -68,7 +68,7 @@ struct[ [= http::SchemaName { "MimeMetadata" }] ] MimeMetadataResponse
 	std::string name;
 	http::possiblyMissing< std::size_t > count;
 	http::possiblyMissing< std::size_t > uncompressed_size;
-	[[= http::Description { "Metadata supplied by the selected parser module." }]] http::JsonDocument extra;
+	http::JsonDocument extra;
 };
 
 struct[ [= http::SchemaName { "MimeMetadataError" }] ] MimeMetadataErrorResponse

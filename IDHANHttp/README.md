@@ -77,10 +77,17 @@ Handlers receive an owned `RequestContext` and return `HTTPTask<Response>`.
 or supply an executor explicitly. Keep blocking work out of route handlers.
 
 Native server routes use reflected declarations in `IDHANServer/src/httpapi/`.
-`ReflectedRoutes.hpp` builds route definitions from annotated handlers, validates
-parameters, and converts reflected response values. Declare JSON success payloads
-with `JsonResponse<T>` or `JsonResult<T>`; return failures with
-`Response::error(status, message)`.
+`ReflectedRoutes.hpp` builds route definitions and invokes handlers.
+`RouteDiscovery.hpp` finds annotated functions, `BindRequestArguments.hpp`
+decodes handler arguments, and `ReflectedResponses.hpp` serializes return values.
+`OpenAPICompiler.hpp` compiles route fragments using the operation, response,
+and schema headers. `OpenAPIDocument.hpp` assembles those fragments into the
+document.
+
+Declare JSON success payloads with `JsonResponse<T>` or `JsonResult<T>`.
+Return failures with `Response::error(status, message)` and document extra
+error statuses with `Output<T>`. File responses can also return range and
+conditional statuses.
 
 For stored files, obtain an owning `folly::File` through the application storage
 layer and pass it with `FileMetadata` to `FileResponse::create()`. The response
@@ -91,11 +98,14 @@ compression filters. SSE support lives in `streaming/SSEBodySource.hpp` and
 
 ## Tests
 
+Configure with `BUILD_IDHAN_HTTP=ON` and `BUILD_IDHAN_TESTS=ON`. For an HTTP-only
+build, disable `BUILD_IDHAN_SERVER` and `BUILD_IDHAN_DOCS` as well. From the project root:
+
 ```sh
-cmake --build build/debug --target IDHANHttpTests IDHANParameterTests
-./build/debug/bin/IDHANHttpTests
-./build/debug/bin/IDHANParameterTests
+cmake --build build/debug --target IDHANParameterTests
+ctest --test-dir build/debug -R '^IDHANHttp\.' --no-tests=error --output-on-failure
 ```
 
-HTTP tests exercise event streams and compression. Parameter tests cover reflected
-request validation, JSON codecs, response serialization, and handler dispatch.
+The suite checks reflected query and JSON field bounds, including nested arrays and
+optional values, and calls the validator installed for a route placeholder. It also checks
+typed JSON decoding and the body rules for raw uploads. No server or database is needed.

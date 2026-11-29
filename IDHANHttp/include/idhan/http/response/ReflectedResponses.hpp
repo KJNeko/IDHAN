@@ -1,6 +1,11 @@
 #pragma once
 
-#include "idhan/http/reflection/RequestReflection.hpp"
+#include <simdjson.h>
+
+#include "idhan/http/json/ValidatedJson.hpp"
+#include "idhan/http/reflection/JsonDocument.hpp"
+#include "idhan/http/reflection/JsonTypeTraits.hpp"
+#include "idhan/http/reflection/ReflectedFields.hpp"
 #include "idhan/http/response/EmptyResponse.hpp"
 #include "idhan/http/response/EncodedResponse.hpp"
 #include "idhan/http/response/ErrorResponse.hpp"
@@ -19,14 +24,10 @@ template < typename T >
 		return true;
 }
 
-//! JsonCodec<T>::encode(builder, value) can customize output independently of
-//! decoding. It must return expected<void, ParseError> and append one JSON value.
 template < typename T >
 std::expected< void, ParseError > appendResponseJson( simdjson::builder::string_builder& builder, const T& value )
 {
-	if constexpr ( requires { JsonCodec< T >::encode( builder, value ); } )
-		return JsonCodec< T >::encode( builder, value );
-	else if constexpr ( std::same_as< T, JsonDocument > )
+	if constexpr ( std::same_as< T, JsonDocument > )
 	{
 		auto document_e { ValidatedJson::parse( value.text ) };
 		if ( !document_e.has_value() )
@@ -49,7 +50,7 @@ std::expected< void, ParseError > appendResponseJson( simdjson::builder::string_
 		else
 			return appendResponseJson( builder, value.value() );
 	}
-	else if constexpr ( std::same_as< T, std::string > || std::same_as< T, std::string_view > )
+	else if constexpr ( std::same_as< T, std::string > )
 	{
 		if ( !simdjson::validate_utf8( value ) )
 			return std::unexpected( ParseError { "response", "Response contains invalid UTF-8", 500 } );
@@ -65,18 +66,6 @@ std::expected< void, ParseError > appendResponseJson( simdjson::builder::string_
 	}
 	else if constexpr ( std::integral< T > )
 		builder.append( value );
-	else if constexpr ( std::is_enum_v< T > )
-	{
-		template for ( constexpr auto enumerator : std::define_static_array( std::meta::enumerators_of( ^^T ) ) )
-		{
-			if ( value == [:enumerator:] )
-			{
-				builder.escape_and_append_with_quotes( std::meta::identifier_of( enumerator ) );
-				return {};
-			}
-		}
-		return std::unexpected( ParseError { "response", "Response contains an unknown enum value", 500 } );
-	}
 	else if constexpr ( VectorTraits< T >::value )
 	{
 		builder.start_array();
@@ -86,15 +75,8 @@ std::expected< void, ParseError > appendResponseJson( simdjson::builder::string_
 			if ( !first ) builder.append_comma();
 
 			first = false;
-			using Element = typename VectorTraits< T >::Value;
-			// vector<bool> exposes proxy references rather than bool references.
-			if constexpr ( std::same_as< Element, bool > )
-				builder.append( static_cast< bool >( item ) );
-			else
-			{
-				auto item_e { appendResponseJson( builder, item ) };
-				if ( !item_e.has_value() ) return std::unexpected( std::move( item_e.error() ) );
-			}
+			auto item_e { appendResponseJson( builder, item ) };
+			if ( !item_e.has_value() ) return std::unexpected( std::move( item_e.error() ) );
 		}
 		builder.end_array();
 	}
@@ -123,11 +105,10 @@ std::expected< void, ParseError > appendResponseJson( simdjson::builder::string_
 		return std::visit( [ &builder ]( const auto& item ) { return appendResponseJson( builder, item ); }, value );
 	else
 	{
-		static_assert( std::is_aggregate_v< T >, "Provide JsonCodec<T>::encode for this response type" );
+		static_assert( std::is_aggregate_v< T >, "Unsupported reflected JSON response type" );
 		builder.start_object();
 		bool first { true };
-		template for ( constexpr auto member : std::define_static_array(
-						   std::meta::nonstatic_data_members_of( ^^T, std::meta::access_context::current() ) ) )
+		template for ( constexpr auto member : reflectedFields< T >() )
 		{
 			if ( responseFieldPresent( value.[:member:] ) )
 			{

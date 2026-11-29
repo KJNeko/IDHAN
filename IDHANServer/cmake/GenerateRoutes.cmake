@@ -69,7 +69,7 @@ function(idhan_has_route_annotations TEXT OUTPUT)
 	set(WHITESPACE "[ \t\r\n]")
 	# Fast candidate check: matches supported annotation types, e.g. Get{"/health"}
 	# for http://localhost:16609/health, before lexing the file.
-	if (NOT TEXT MATCHES "(Endpoint|Get|Post|Put|Patch|Delete)${WHITESPACE}*[{(]")
+	if (NOT TEXT MATCHES "(Endpoint|Get|Post)${WHITESPACE}*[{(]")
 		set(${OUTPUT} FALSE PARENT_SCOPE)
 		return()
 	endif ()
@@ -80,7 +80,7 @@ function(idhan_has_route_annotations TEXT OUTPUT)
 	foreach (ANNOTATION IN LISTS ANNOTATIONS)
 		# Matches qualified or unqualified endpoint annotations, including combined
 		# annotations such as [[= Public{}, = Get{"/health"}]].
-		if (ANNOTATION MATCHES "(\\[${WHITESPACE}*\\[|,)${WHITESPACE}*=${WHITESPACE}*((idhan::)?http::)?(Endpoint|Get|Post|Put|Patch|Delete)${WHITESPACE}*[{(]")
+		if (ANNOTATION MATCHES "(\\[${WHITESPACE}*\\[|,)${WHITESPACE}*=${WHITESPACE}*((idhan::)?http::)?(Endpoint|Get|Post)${WHITESPACE}*[{(]")
 			set(${OUTPUT} TRUE PARENT_SCOPE)
 			return()
 		endif ()
