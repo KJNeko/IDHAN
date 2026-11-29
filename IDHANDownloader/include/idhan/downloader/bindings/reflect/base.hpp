@@ -3,6 +3,8 @@
 #include <memory>
 #include <meta>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 #include "GetSet.hpp"
 #include "Method.hpp"
@@ -29,6 +31,41 @@ consteval auto getSetterAnnotations( const std::meta::info info )
 consteval auto getGetterAnnotations( const std::meta::info info )
 {
 	return std::define_static_array( std::meta::annotations_of_with_type( info, ^^::idhan::js::Getter ) );
+}
+
+consteval bool hasDuplicateMethodNames( const std::meta::info type )
+{
+	std::vector< std::string_view > names;
+
+	for ( const auto member : getPublicMembers( type ) )
+	{
+		for ( const auto annotation : getMethodAnnotations( member ) )
+		{
+			const auto method { std::meta::extract< Method >( annotation ) };
+			const std::string_view name { method.m_name };
+
+			for ( const auto existing : names )
+			{
+				if ( existing == name ) return true;
+			}
+
+			names.push_back( name );
+		}
+	}
+
+	return false;
+}
+
+consteval bool hasStaticMethodBindingsWithoutReceiver( const std::meta::info type )
+{
+	for ( const auto member : getPublicMembers( type ) )
+	{
+		if ( std::meta::annotations_of_with_type( member, ^^Method ).empty() ) continue;
+
+		if ( std::meta::is_static_member( member ) && methodReceiverParameterCount( member ) == 0 ) return true;
+	}
+
+	return false;
 }
 
 template < typename T, std::meta::info member >
@@ -180,11 +217,16 @@ inline std::expected< void, JSException > exposeBindingConstructor(
 }
 
 // Omit the constructor only for bindings without static methods exposed on the constructor.
-template < typename T >
+template < typename T, bool HasConstructor = false >
 std::expected< void, JSException > installPrototypeBindings(
 	const JSObject& proto,
 	const JSFunc* constructor = nullptr )
 {
+	static_assert( !hasDuplicateMethodNames( ^^T ), "JavaScript method names must be unique within a class" );
+	static_assert(
+		HasConstructor || !hasStaticMethodBindingsWithoutReceiver( ^^T ),
+		"Static JavaScript methods require a class constructor" );
+
 	template for ( constexpr auto member : getPublicMembers( ^^T ) )
 	{
 		auto methods_e { installMethodBindings< T, member >( proto, constructor ) };

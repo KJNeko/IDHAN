@@ -1,13 +1,18 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
+#include "idhan/downloader/handles/JSValueHandle.hpp"
 
 namespace idhan::downloader::tests::objects
 {
@@ -49,6 +54,94 @@ struct BindingHiddenOwner
 	[[= js::Getter( "hidden" )]] std::shared_ptr< BindingHiddenChild > m_hidden {
 		std::make_shared< BindingHiddenChild >()
 	};
+};
+
+struct BindingConversion
+{
+	[[= js::Constructor {}]] BindingConversion(
+		bool enabled,
+		double ratio,
+		int count,
+		std::vector< int > values,
+		std::optional< std::string > label ) :
+	  m_enabled( enabled ),
+	  m_ratio( ratio ),
+	  m_count( count ),
+	  m_values( std::move( values ) ),
+	  m_label( std::move( label ) )
+	{}
+
+	[[= js::Method( "enabled" )]] bool enabled() const { return m_enabled; }
+
+	[[= js::Method( "ratio" )]] double ratio() const { return m_ratio; }
+
+	[[= js::Method( "count" )]] int count() const { return m_count; }
+
+	[[= js::Method( "values" )]] std::vector< int > values() const { return m_values; }
+
+	[[= js::Method( "label" )]] std::optional< std::string > label() const { return m_label; }
+
+	[[= js::Method( "setEnabled" )]] void setEnabled( bool enabled ) { m_enabled = enabled; }
+
+	[[= js::Method( "setRatio" )]] void setRatio( double ratio ) { m_ratio = ratio; }
+
+	[[= js::Method( "setCount" )]] void setCount( int count ) { m_count = count; }
+
+	[[= js::Method( "sumValues" )]] int sumValues( std::vector< int > values ) const
+	{
+		int result {};
+		for ( const auto value : values ) result += value;
+		return result;
+	}
+
+	[[= js::Method( "optionalOrDefault" )]] std::string optionalOrDefault( std::optional< std::string > value ) const
+	{
+		return value.value_or( "missing" );
+	}
+
+	[[= js::Method( "largeValue" )]] std::uint64_t largeValue() const
+	{
+		return std::numeric_limits< std::uint64_t >::max();
+	}
+
+	bool m_enabled {};
+	double m_ratio {};
+	int m_count {};
+	std::vector< int > m_values;
+	std::optional< std::string > m_label;
+};
+
+struct BindingOverload
+{
+	[[= js::Constructor {}]] explicit BindingOverload( std::string ) : m_kind( "string" ) {}
+
+	[[= js::Constructor {}]] explicit BindingOverload( int ) : m_kind( "int" ) {}
+
+	[[= js::Constructor {}]] explicit BindingOverload( bool ) : m_kind( "bool" ) {}
+
+	[[= js::Constructor {}]] explicit BindingOverload( std::shared_ptr< BindingChild > ) : m_kind( "object" ) {}
+
+	[[= js::Method( "kind" )]] std::string kind() const { return m_kind; }
+
+	std::string m_kind;
+};
+
+struct BindingAmbiguousOverload
+{
+	[[= js::Constructor {}]] explicit BindingAmbiguousOverload( std::string ) {}
+
+	[[= js::Constructor {}]] explicit BindingAmbiguousOverload( std::optional< std::string > ) {}
+
+	[[= js::Method( "noop" )]] void noop() {}
+};
+
+struct BindingNoMatchingOverload
+{
+	[[= js::Constructor {}]] explicit BindingNoMatchingOverload( int ) {}
+
+	[[= js::Constructor {}]] explicit BindingNoMatchingOverload( bool ) {}
+
+	[[= js::Method( "noop" )]] void noop() {}
 };
 
 } // namespace idhan::downloader::tests::objects
@@ -259,12 +352,38 @@ std::shared_ptr< idhan::js::IDHANJSRuntime > createObjectRuntime()
 	return runtime;
 }
 
+std::shared_ptr< idhan::js::IDHANJSRuntime > createConversionRuntime()
+{
+	auto runtime { createObjectRuntime() };
+	idhan::js::requireJS( js::installClassBindings< objects::BindingConversion >( runtime ) );
+	idhan::js::requireJS( js::installClassBindings< objects::BindingOverload >( runtime ) );
+	idhan::js::requireJS( js::installClassBindings< objects::BindingAmbiguousOverload >( runtime ) );
+	idhan::js::requireJS( js::installClassBindings< objects::BindingNoMatchingOverload >( runtime ) );
+
+	return runtime;
+}
+
 void checkObjectScript( std::string_view script )
 {
 	auto runtime { createObjectRuntime() };
 
 	idhan::js::JSValueHandle result {
 		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<object-test>", JS_EVAL_TYPE_GLOBAL )
+	};
+
+	if ( result.isException() )
+	{
+		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
+
+		FAIL() << error.toString().value_or( "Failed to format JavaScript error" );
+	}
+}
+
+void checkConversionScript( std::string_view script )
+{
+	auto runtime { createConversionRuntime() };
+	idhan::js::JSValueHandle result {
+		runtime, JS_Eval( runtime->context(), script.data(), script.size(), "<conversion-test>", JS_EVAL_TYPE_GLOBAL )
 	};
 
 	if ( result.isException() )
@@ -368,6 +487,96 @@ TEST( DownloaderBindings, ReturnedObjectsAreWrapped )
     )JS";
 
 	checkObjectScript( script );
+}
+
+TEST( DownloaderBindings, CachedObjectMemberDoesNotKeepRuntimeAlive )
+{
+	std::weak_ptr< idhan::js::IDHANJSRuntime > runtime_weak;
+
+	{
+		auto runtime { createObjectRuntime() };
+		runtime_weak = runtime;
+		const std::string_view script { "const parent = new BindingParent(); parent.replaceChild(); parent.child;" };
+		JSValue result {
+			JS_Eval( runtime->context(), script.data(), script.size(), "<cache-teardown>", JS_EVAL_TYPE_GLOBAL )
+		};
+
+		ASSERT_FALSE( JS_IsException( result ) );
+		JS_FreeValue( runtime->context(), result );
+		runtime.reset();
+	}
+
+	EXPECT_TRUE( runtime_weak.expired() );
+}
+
+TEST( DownloaderBindings, ConstructorOverloadsPreferExactMatches )
+{
+	checkConversionScript( R"JS(
+        function check(condition, message) {
+            if (!condition) throw new Error(message);
+        }
+
+        check(new BindingOverload("value").kind() === "string", "String constructor failed");
+        check(new BindingOverload(42).kind() === "int", "Exact integer constructor did not win over string coercion");
+        check(new BindingOverload(true).kind() === "bool", "Exact boolean constructor did not win over string coercion");
+        check(new BindingOverload(new BindingChild()).kind() === "object", "Bound-object constructor failed");
+
+        function expectTypeError(callback) {
+            try {
+                callback();
+            } catch (error) {
+                if (error instanceof TypeError) return;
+                throw error;
+            }
+            throw new Error("Expected TypeError");
+        }
+
+        expectTypeError(() => new BindingAmbiguousOverload(42));
+        expectTypeError(() => new BindingNoMatchingOverload("not a number or boolean"));
+    )JS" );
+}
+
+TEST( DownloaderBindings, ConvertsScalarsOptionalAndVectorsSafely )
+{
+	checkConversionScript( R"JS(
+        function check(condition, message) {
+            if (!condition) throw new Error(message);
+        }
+
+        function expectTypeError(callback) {
+            try {
+                callback();
+            } catch (error) {
+                if (error instanceof TypeError) return;
+                throw error;
+            }
+            throw new Error("Expected TypeError");
+        }
+
+        const binding = new BindingConversion(true, 1.25, 4, [1, 2, 3]);
+        check(binding.enabled() === true, "Boolean conversion failed");
+        check(binding.ratio() === 1.25, "Floating-point conversion failed");
+        check(binding.count() === 4, "Integer conversion failed");
+        check(binding.values().join(",") === "1,2,3", "Vector conversion failed");
+        check(binding.label() === null, "Missing optional constructor argument failed");
+        check(binding.optionalOrDefault() === "missing", "Missing optional method argument failed");
+        check(binding.optionalOrDefault("present") === "present", "Present optional method argument failed");
+        check(binding.sumValues([4, 5, 6]) === 15, "Vector method argument failed");
+
+        binding.setEnabled(false);
+        binding.setRatio(-0.5);
+        binding.setCount(-2147483648);
+        check(binding.enabled() === false && binding.ratio() === -0.5, "Scalar setters failed");
+        check(binding.count() === -2147483648, "Valid integer boundary failed");
+        check(typeof binding.largeValue() === "number", "uint64_t did not return a Number");
+
+        expectTypeError(() => binding.setEnabled(1));
+        expectTypeError(() => binding.setRatio("1.5"));
+        expectTypeError(() => binding.setCount(1.5));
+        expectTypeError(() => binding.setCount(Number.NaN));
+        expectTypeError(() => binding.setCount(2147483648));
+        expectTypeError(() => binding.sumValues([1, "2"]));
+    )JS" );
 }
 
 TEST( DownloaderBindings, DataMemberConversionFailuresThrow )

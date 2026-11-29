@@ -57,10 +57,6 @@ JSValue invokeMethodConverted(
 	constexpr auto receiver_count { methodReceiverParameterCount( member ) };
 	constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
 
-	if ( argument_count < static_cast< int >( required_count ) )
-		return JS_ThrowTypeError(
-			ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count );
-
 	if constexpr ( ParamIndex == parameters.size() )
 	{
 		if constexpr ( return_type == ^^void )
@@ -118,9 +114,16 @@ JSValue invokeMethodWithInstance(
 	JSValueConst* arguments,
 	const std::shared_ptr< T >& instance )
 {
+	constexpr auto receiver_count { methodReceiverParameterCount( member ) };
+	constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
+
+	if ( argument_count < static_cast< int >( required_count ) )
+		return JS_ThrowTypeError(
+			ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count );
+
 	if constexpr ( methodReceiverParameterCount( member ) != 0 )
 	{
-		auto receiver_e { JSObject::fromValue( JSValueHandle { ctx, JS_DupValue( ctx, this_value ) } ) };
+		auto receiver_e { JSObject::fromValue( JSValueHandle::duplicateOf( ctx, this_value ) ) };
 
 		if ( !receiver_e.has_value() ) return std::move( receiver_e.error() ).raise( ctx );
 
@@ -167,51 +170,51 @@ consteval void checkDataMemberBinding()
 }
 
 template < typename T, std::meta::info member >
-JSValue getCachedMember( JSContext* ctx, BindingHandle< T >& handle )
+JSValueHandle getCachedMember( JSContext* ctx, BindingHandle< T >& handle )
 {
 	constexpr auto index { cachedMemberIndex( ^^T, member ) };
 	static_assert( index < cachedMembers( ^^T ).size(), "Member is not a cached object member" );
 	using Object = typename std::remove_cvref_t< typename[:std::meta::type_of( member ):] >::element_type;
 
-	JSValueHandle& cached { handle.m_cached[ index ] };
+	JSMemberValue& cached { handle.m_cached[ index ] };
 	const auto& native { handle.m_instance.get()->[:member:] };
 
 	if ( !native )
 	{
-		cached = JSValueHandle {};
-		return JS_NULL;
+		cached = JSMemberValue {};
+		return JSValueHandle { ctx, JS_NULL };
 	}
 
 	const auto* cached_handle { bindingHandle< Object >( cached.get() ) };
 	const bool is_current { cached_handle != nullptr && cached_handle->m_instance == native };
 
-	if ( is_current ) return cached.dupValue();
+	if ( is_current ) return cached.duplicate( ctx );
 
 	JSValueHandle object { ctx, wrapNativeObject< Object >( ctx, native ) };
 
-	if ( object.isException() ) return object.release();
+	if ( object.isException() ) return object;
 
-	cached = std::move( object );
+	cached = JSMemberValue { object };
 
-	return cached.dupValue();
+	return object;
 }
 
 template < typename T, std::meta::info member >
-JSValue setCachedMember( JSContext* ctx, BindingHandle< T >& handle, JSValueConst value )
+JSValueHandle setCachedMember( JSContext* ctx, BindingHandle< T >& handle, const JSValueHandle& value )
 {
 	constexpr auto index { cachedMemberIndex( ^^T, member ) };
 	static_assert( index < cachedMembers( ^^T ).size(), "Member is not a cached object member" );
 	using Member = std::remove_cvref_t< typename[:std::meta::type_of( member ):] >;
 
-	auto native_e { convertFromJS< Member >( ctx, value ) };
+	auto native_e { convertFromJS< Member >( ctx, value.get() ) };
 
-	if ( !native_e.has_value() ) return std::move( native_e.error() ).raise( ctx );
+	if ( !native_e.has_value() ) return JSValueHandle { ctx, std::move( native_e.error() ).raise( ctx ) };
 
 	handle.m_instance.get()->[:member:] = std::move( *native_e );
 
-	handle.m_cached[ index ] = JS_IsNull( value ) ? JSValueHandle {} : JSValueHandle { ctx, JS_DupValue( ctx, value ) };
+	handle.m_cached[ index ] = value.isNull() ? JSMemberValue {} : JSMemberValue { value };
 
-	return JS_UNDEFINED;
+	return JSValueHandle { ctx, JS_UNDEFINED };
 }
 
 template < typename T, std::meta::info member >
@@ -225,7 +228,7 @@ JSValue invokeGenericGetMemberUnchecked( JSContext* ctx, JSValueConst this_value
 
 	if constexpr ( isCachedMember( member ) )
 	{
-		return getCachedMember< T, member >( ctx, *handle );
+		return getCachedMember< T, member >( ctx, *handle ).release();
 	}
 	else
 	{
@@ -247,7 +250,8 @@ JSValue invokeGenericSetMemberUnchecked( JSContext* ctx, JSValueConst this_value
 
 	if constexpr ( isCachedMember( member ) )
 	{
-		return setCachedMember< T, member >( ctx, *handle, argv[ 0 ] );
+		auto value { JSValueHandle::duplicateOf( ctx, argv[ 0 ] ) };
+		return setCachedMember< T, member >( ctx, *handle, value ).release();
 	}
 	else
 	{

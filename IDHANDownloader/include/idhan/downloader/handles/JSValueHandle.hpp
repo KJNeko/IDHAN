@@ -47,6 +47,7 @@ class JSValueHandle
 
 	[[nodiscard]] const std::shared_ptr< JSContext >& context() const noexcept;
 	[[nodiscard]] JSValueConst get() const noexcept;
+	[[nodiscard]] static JSValueHandle duplicateOf( JSContext* context, JSValueConst value );
 	[[nodiscard]] JSValueHandle duplicate() const;
 	[[nodiscard]] JSValue dupValue() const;
 	[[nodiscard]] JSValue release() noexcept;

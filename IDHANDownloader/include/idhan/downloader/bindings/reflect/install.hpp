@@ -54,6 +54,8 @@ std::expected< void, JSException > installClassBindings(
 	int constructor_length = static_cast< int >( constructorLength< T >() ) )
 {
 	static_assert( std::is_class_v< T >, "Class bindings must be installed from a class" );
+	static_assert(
+		getBindingBases( ^^T ).empty(), "JavaScript binding classes cannot inherit from other binding classes" );
 	const auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
 	auto class_id_e { registerBindingClass< T >( runtime, class_name ) };
 
@@ -74,43 +76,9 @@ std::expected< void, JSException > installClassBindings(
 
 	auto& constructor { *constructor_e };
 
-	auto bindings_e { installPrototypeBindings< T >( prototype, &constructor ) };
+	auto bindings_e { installPrototypeBindings< T, true >( prototype, &constructor ) };
 
 	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
-
-	static constexpr auto bases { getBindingBases( ^^T ) };
-	static_assert( bases.size() <= 1, "A JavaScript binding can have only one base class" );
-
-	if constexpr ( !bases.empty() )
-	{
-		using Base = typename[:bases.front():];
-		static_assert( std::is_convertible_v< T*, Base* >, "The binding base must be public and unambiguous" );
-
-		JSContext* ctx { runtime->context() };
-
-		if ( !isInstalledBindingClass< Base >( ctx ) )
-		{
-			return std::unexpected { JSException { "Install the JavaScript base class before its derived class" } };
-		}
-
-		auto base_proto_e { runtime->getClassProto( BindingClassID< Base >::class_id ) };
-
-		if ( !base_proto_e.has_value() ) return std::unexpected { std::move( base_proto_e.error() ) };
-
-		const auto& base_proto { *base_proto_e };
-		auto base_constructor_e { base_proto.getProperty( "constructor" ) };
-
-		if ( !base_constructor_e.has_value() ) return std::unexpected { std::move( base_constructor_e.error() ) };
-
-		const auto& base_constructor { *base_constructor_e };
-		const int prototype_result { JS_SetPrototype( ctx, prototype.get(), base_proto.get() ) };
-
-		if ( prototype_result < 0 ) return std::unexpected { JSException::take( runtime->sharedContext() ) };
-
-		const int constructor_result { JS_SetPrototype( ctx, constructor.get(), base_constructor.get() ) };
-
-		if ( constructor_result < 0 ) return std::unexpected { JSException::take( runtime->sharedContext() ) };
-	}
 
 	auto exposed_e { exposeBindingConstructor( runtime, class_id, class_name, constructor, prototype ) };
 

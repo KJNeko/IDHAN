@@ -121,8 +121,7 @@ JSValue convertFromNative( JSContext* ctx, T&& value )
 	}
 	else if constexpr ( std::same_as< CleanT, std::uint64_t > )
 	{
-		// Bigint specific
-		return JS_NewBigUint64( ctx, value );
+		return JS_NewFloat64( ctx, static_cast< double >( value ) );
 	}
 	else if constexpr ( std::is_integral_v< CleanT > )
 	{

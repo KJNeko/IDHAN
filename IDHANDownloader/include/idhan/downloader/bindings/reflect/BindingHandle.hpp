@@ -7,7 +7,7 @@
 #include <utility>
 
 #include "BindingClassID.hpp"
-#include "idhan/downloader/handles/JSValueHandle.hpp"
+#include "idhan/downloader/handles/JSMemberValue.hpp"
 #include "quickjs.h"
 #include "traits.hpp"
 
@@ -18,7 +18,7 @@ template < typename T >
 struct BindingHandle
 {
 	std::shared_ptr< T > m_instance;
-	std::array< JSValueHandle, cachedMembers( ^^T ).size() > m_cached {};
+	std::array< JSMemberValue, cachedMembers( ^^T ).size() > m_cached;
 
 	explicit BindingHandle( std::shared_ptr< T > instance ) : m_instance( std::move( instance ) ) {}
 };

@@ -193,6 +193,11 @@ JSValueConst JSValueHandle::get() const noexcept
 	return m_value;
 }
 
+JSValueHandle JSValueHandle::duplicateOf( JSContext* context, JSValueConst value )
+{
+	return { context, JS_DupValue( context, value ) };
+}
+
 JSValueHandle JSValueHandle::duplicate() const
 {
 	return { m_context, dupValue() };
