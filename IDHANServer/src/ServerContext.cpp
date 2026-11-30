@@ -20,7 +20,11 @@
 #include <fstream>
 #include <paths.hpp>
 
+#include <folly/executors/SerialExecutor.h>
+
 #include "ConnectionArguments.hpp"
+#include "downloader/ServerParserHost.hpp"
+#include "idhan/downloader/DownloadService.hpp"
 #include "NET_CONSTANTS.hpp"
 #include "auth/authKeys.hpp"
 #include "idhan/SHA256.hpp"
@@ -32,6 +36,7 @@
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
 #include "httpapi/events.hpp"
+#include "httpapi/downloadSession.hpp"
 #include "httpapi/embeddings.hpp"
 #include "httpapi/fileMetadata.hpp"
 #include "httpapi/generateApiKey.hpp"
@@ -247,10 +252,26 @@ void ServerContext::startReplacementStack()
 	httpapi::registerNativeRoutes( routes, *m_db_context );
 	for ( auto& route : httpapi::hydrusRoutes( *m_db_context ) ) routes.add( std::move( route ) );
 
+	if ( config::getSilentDefault< bool >( "downloader", "enabled", false ) )
+	{
+		const auto parser_dir {
+			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
+		};
+		const auto queue_path {
+			config::getSilentDefault< std::string >( "downloader", "queue_path", "downloader-queue.json" )
+		};
+		m_download_executor = std::make_unique< folly::CPUThreadPoolExecutor >( 4 );
+		const auto work { folly::getKeepAliveToken( *m_download_executor ) };
+		const auto js_executor { folly::SerialExecutor::create( work ) };
+		m_downloads = std::make_unique< downloader::DownloadService >(
+			parser_dir, queue_path, js::JSExecutors { js_executor, work }, downloader::createServerParserHost() );
+	}
+
 	routes.seal();
 
 	m_http_server = std::make_unique< http::HTTPServer >( http_config, std::move( routes ) );
 	m_http_server->start();
+	httpapi::setDownloadSessionService( m_downloads.get() );
 
 	log::info( "IDHAN initialization finished" );
 	log::info( "Server available at http://localhost:{}", m_http_server->port() );
@@ -315,12 +336,34 @@ void ServerContext::run()
 	log::info( "Exiting runtime" );
 }
 
+void ServerContext::submitDownloadSession( std::vector< std::string > urls )
+{
+	if ( !m_downloads ) throw std::runtime_error { "Downloader is disabled" };
+
+	m_downloads->submit( std::move( urls ) );
+}
+
 ServerContext::~ServerContext()
 {
 	if ( m_heartbeat != nullptr ) m_heartbeat->shutdown();
 	if ( m_http_server != nullptr ) m_http_server->stopAdmission();
+	httpapi::setDownloadSessionService( nullptr );
 	server::events().shutdown();
 	if ( m_http_server != nullptr ) m_http_server->stop();
+
+	if ( m_downloads )
+	{
+		try
+		{
+			m_downloads->shutdownSync();
+		}
+		catch ( const std::exception& error )
+		{
+			log::error( "Failed to save downloader sessions: {}", error.what() );
+		}
+
+		m_downloads.reset();
+	}
 
 	m_tag_count_maintenance.reset();
 	m_hash_maintenance.reset();

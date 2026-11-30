@@ -247,7 +247,8 @@ static JSValue constructURLPattern( JSContext* ctx, JSValueConst new_target, int
 	}
 
 	ada::url_pattern_options options;
-	const auto option_value { has_base ? ( argc > 2 ? argv[ 2 ] : JS_UNDEFINED ) : second };
+	const int options_index { has_base ? 2 : 1 };
+	const auto option_value { argc > options_index ? argv[ options_index ] : JS_UNDEFINED };
 	if ( !JS_IsUndefined( option_value ) && !JS_IsNull( option_value ) )
 	{
 		if ( !JS_IsObject( option_value ) ) return JS_ThrowTypeError( ctx, "Expected URLPattern options" );

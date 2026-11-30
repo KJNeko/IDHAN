@@ -223,6 +223,40 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 		return;
 	}
 
+	if ( path == "/large-buffered" )
+	{
+		const std::string chunk( 64 * 1024, 'x' );
+		const std::size_t repeats { 1024 };
+		const auto length { chunk.size() * repeats + 1 };
+		if ( !sendBytes(
+				 socket, std::format( "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", length ) ) )
+			return;
+
+		for ( std::size_t index {}; index < repeats; ++index )
+		{
+			if ( !sendBytes( socket, chunk ) ) return;
+		}
+
+		if ( sendBytes( socket, "y" ) )
+		{
+			const std::lock_guard lock { m_gate_mutex };
+			m_large_buffered_sent = true;
+		}
+		m_gate.notify_all();
+		return;
+	}
+
+	if ( path == "/large-buffered-status" )
+	{
+		std::unique_lock lock { m_gate_mutex };
+		const bool sent {
+			m_gate.wait_for( lock, stop, std::chrono::seconds { 10 }, [ this ] { return m_large_buffered_sent; } )
+		};
+		lock.unlock();
+		sendBody( socket, sent ? "sent" : "blocked" );
+		return;
+	}
+
 	if ( path.starts_with( "/throughput/" ) )
 	{
 		const auto requested { path.substr( std::string_view { "/throughput/" }.size() ) };

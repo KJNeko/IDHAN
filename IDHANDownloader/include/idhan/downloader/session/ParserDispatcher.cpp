@@ -49,11 +49,23 @@ static js::JSValueHandle wrapNative( const std::shared_ptr< JSContext >& context
 
 static folly::coro::Task< js::JSValueHandle > settle(
 	std::shared_ptr< js::IDHANJSRuntime > runtime,
-	js::JSValueHandle value )
+	js::JSValueHandle value,
+	const bool shared_runtime )
 {
 	auto promise { js::JSPromise::tryFromValue( value.duplicate() ) };
 	runtime->drainJobs();
-	co_await runtime->waitIdle();
+	if ( shared_runtime )
+	{
+		while ( promise && promise->state() == JS_PROMISE_PENDING )
+		{
+			co_await runtime->waitForProgress();
+			runtime->enter();
+		}
+	}
+	else
+	{
+		co_await runtime->waitIdle();
+	}
 	runtime->enter();
 	if ( !promise ) co_return std::move( value );
 
@@ -166,10 +178,14 @@ static js::JSValueHandle parameterValues(
 	return result.duplicate();
 }
 
-ParserDispatcher::ParserDispatcher( std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host ) :
+ParserDispatcher::ParserDispatcher(
+	std::shared_ptr< ParserInstance > parser,
+	std::shared_ptr< ParserHost > host,
+	const bool shared_runtime ) :
   m_parser( std::move( parser ) ),
   m_manifest( m_parser->manifest() ),
-  m_host( std::move( host ) )
+  m_host( std::move( host ) ),
+  m_shared_runtime( shared_runtime )
 {}
 
 void ParserDispatcher::construct( Site& site, const ada::url_aggregator& domain, const Json::Value& options )
@@ -203,7 +219,7 @@ folly::coro::Task<> ParserDispatcher::configure( Site& site )
 	if ( !configure.isFunction() ) co_return;
 
 	const auto method { js::requireJS( parser.getMethod( "configure" ) ) };
-	co_await settle( m_parser->runtime(), js::requireJS( method.call() ) );
+	co_await settle( m_parser->runtime(), js::requireJS( method.call() ), m_shared_runtime );
 }
 
 folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare(
@@ -233,10 +249,15 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 	co_return entry;
 }
 
-js::JSValueHandle ParserDispatcher::sessionFor( const Site& site, const ada::url_aggregator& url ) const
+js::JSValueHandle ParserDispatcher::sessionFor(
+	const Site& site,
+	const ada::url_aggregator& url,
+	InvocationHooks hooks ) const
 {
 	const auto context { m_parser->runtime()->sharedContext() };
-	const auto session { objectOf( wrapNative( context, std::make_shared< ParserSession >( site.native, url ) ) ) };
+	const auto session {
+		objectOf( wrapNative( context, std::make_shared< ParserSession >( site.native, url, std::move( hooks ) ) ) )
+	};
 	const auto source { objectOf( site.object.duplicate() ) };
 	for ( const auto* property : site_properties )
 		js::requireJS(
@@ -257,7 +278,7 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 
 	const auto handler { js::requireJS( parser.getMethod( method.c_str() ) ) };
 	JSValueConst arguments[] { input.get(), session.get() };
-	co_return co_await settle( m_parser->runtime(), js::requireJS( handler.call( 2, arguments ) ) );
+	co_return co_await settle( m_parser->runtime(), js::requireJS( handler.call( 2, arguments ) ), m_shared_runtime );
 }
 
 std::optional< URLMatch > ParserDispatcher::matchUrl( const ParserInvocation& invocation )
@@ -307,7 +328,7 @@ folly::coro::Task< bool > ParserDispatcher::run( ParserInvocation invocation )
 	js::requireJS( input.defineProperty( "domain", stringValue( context, invocation.domain.get_origin() ) ) );
 	js::requireJS(
 		input.defineProperty( "params", parameterValues( context, match->captures, handler.m_parameters ) ) );
-	auto session { sessionFor( entry->second, invocation.url ) };
+	auto session { sessionFor( entry->second, invocation.url, std::move( invocation.hooks ) ) };
 	co_await call( entry->second, handler.m_method, input.duplicate(), std::move( session ) );
 	co_return true;
 }

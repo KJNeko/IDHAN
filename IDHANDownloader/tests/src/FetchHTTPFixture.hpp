@@ -27,6 +27,7 @@ class FetchHTTPFixture
 	std::mutex m_gate_mutex {};
 	std::condition_variable_any m_gate {};
 	bool m_released {};
+	bool m_large_buffered_sent {};
 	std::atomic< int > m_rate_limit_hits {};
 	std::vector< std::jthread > m_connections {};
 	std::jthread m_acceptor {};

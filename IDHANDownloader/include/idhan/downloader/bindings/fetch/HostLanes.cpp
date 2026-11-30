@@ -25,6 +25,11 @@ void HostLanes::add( std::string_view host, const bool share_subdomains, const H
 		std::move( name ), Entry { .include_subdomains = wildcard || share_subdomains, .policy = policy } );
 }
 
+void HostLanes::merge( HostLanes lanes )
+{
+	m_hosts.merge( lanes.m_hosts );
+}
+
 HostLanes::Assignment HostLanes::resolve( const std::string_view hostname ) const
 {
 	const auto requested { downloader::normalizeHostname( hostname ) };

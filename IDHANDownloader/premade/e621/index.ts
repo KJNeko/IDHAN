@@ -215,7 +215,7 @@ export default class E621 {
 			);
 
 			for (const id of ids) {
-				await session.follow(
+				session.queueFollow(
 					{
 						url: postUrl(site, id).href
 					}
@@ -282,7 +282,7 @@ export default class E621 {
 			siblings.delete(id);
 
 			for (const sibling of siblings) {
-				await session.follow(
+				session.queueFollow(
 					{
 						url: postUrl(site, sibling).href
 					}

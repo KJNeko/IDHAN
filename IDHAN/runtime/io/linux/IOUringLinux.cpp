@@ -2,6 +2,10 @@
 
 #include "idhan/io/linux/IOUringLinux.hpp"
 
+#include <atomic>
+#include <fcntl.h>
+#include <linux/falloc.h>
+
 #include <folly/coro/CurrentExecutor.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -121,17 +125,27 @@ runtime::Task< void > FileIOUring::write( const std::span< const std::byte > dat
 	co_await IOUring::getInstance().write( nativeHandle(), data, offset );
 }
 
-static IOUringLinux* g_linux_instance { nullptr };
+static std::atomic< IOUringLinux* > g_linux_instance { nullptr };
 
 IOUring& IOUring::getInstance()
 {
-	if ( !g_linux_instance ) throw std::runtime_error( "IOUring not initialised. Call IOUring::init() at startup" );
-	return *g_linux_instance;
+	auto* instance { g_linux_instance.load( std::memory_order_acquire ) };
+	if ( !instance ) throw std::runtime_error( "IOUring not initialised. Call IOUring::init() at startup" );
+
+	return *instance;
 }
 
 void IOUring::init()
 {
-	g_linux_instance = new IOUringLinux();
+	static const auto* const initialized {
+		[]
+		{
+			auto* instance { new IOUringLinux() };
+			g_linux_instance.store( instance, std::memory_order_release );
+			return instance;
+		}()
+	};
+	(void)initialized;
 }
 
 int IOUringLinux::setupUring()
@@ -669,6 +683,20 @@ runtime::Task< int > IOUringLinux::syncFile( const NativeHandle handle )
 	}
 
 	co_return ::fsync( static_cast< int >( handle ) ) == 0 ? 0 : -errno;
+}
+
+runtime::Task< int > IOUringLinux::reserveFile(
+	const NativeHandle handle,
+	const std::size_t offset,
+	const std::size_t size )
+{
+	if ( !m_iouring_setup ) co_return -EOPNOTSUPP;
+
+	auto* executor { co_await folly::coro::co_current_executor };
+	io_uring_sqe sqe {};
+	io_uring_prep_fallocate( &sqe, static_cast< int >( handle ), FALLOC_FL_KEEP_SIZE, offset, size );
+	sqe.flags |= IOSQE_ASYNC;
+	co_return co_await sendOp( sqe, executor );
 }
 
 runtime::Task< int > IOUringLinux::renameFile( const std::filesystem::path from, const std::filesystem::path to )

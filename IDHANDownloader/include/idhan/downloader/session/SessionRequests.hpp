@@ -1,6 +1,7 @@
 #pragma once
 
 #include <folly/coro/Task.h>
+#include <json/json.h>
 
 #include <ada.h>
 #include <memory>
@@ -9,15 +10,11 @@
 
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
 
-namespace idhan::js::fetch
-{
-class ReadableStream;
-}
-
 namespace idhan::downloader
 {
 
 class ParserHost;
+class FollowState;
 
 struct TextResponse
 {
@@ -35,7 +32,7 @@ void addHeader( network::NetworkContext::Request& request, std::string name, std
 	std::string user_agent,
 	bool allow_errors );
 
-[[nodiscard]] folly::coro::Task< std::shared_ptr< js::fetch::ReadableStream > > openStream(
+[[nodiscard]] folly::coro::Task< std::shared_ptr< network::ResponseBody > > openResponseBody(
 	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
 	std::string user_agent );
@@ -43,6 +40,8 @@ void addHeader( network::NetworkContext::Request& request, std::string name, std
 [[nodiscard]] folly::coro::Task<> importDirectUrl(
 	std::shared_ptr< network::NetworkContext > network,
 	std::shared_ptr< ParserHost > host,
-	ada::url_aggregator url );
+	ada::url_aggregator url,
+	std::shared_ptr< FollowState > completion = {},
+	Json::Value tags = {} );
 
 } // namespace idhan::downloader

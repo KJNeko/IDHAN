@@ -22,6 +22,7 @@ class HostLanes
 	};
 
 	void add( std::string_view host, bool share_subdomains, HostLanePolicy policy );
+	void merge( HostLanes lanes );
 	[[nodiscard]] Assignment resolve( std::string_view hostname ) const;
 
   private:

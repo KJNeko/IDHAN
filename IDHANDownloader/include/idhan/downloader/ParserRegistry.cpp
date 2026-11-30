@@ -102,13 +102,25 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const std::string& url 
 	return tryParseUrl( parsed_url );
 }
 
-std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregator& url )
+std::optional< ParserInfo > ParserRegistry::tryParseUrl(
+	const ada::url_aggregator& url,
+	const std::string_view selected_parser,
+	const std::string_view selected_class,
+	const bool discovered )
 {
+	const auto normalized { idhan::downloader::normalizeQuery( url, true ) };
 	for ( auto& entry : m_parsers )
 	{
 		for ( auto& url_class : entry.url_classes )
 		{
-			auto match { url_class.tryMatch( url ) };
+			if ( !selected_parser.empty() && url_class.m_parser != selected_parser ) continue;
+
+			if ( !selected_class.empty() && url_class.m_id != selected_class ) continue;
+
+			const auto& candidate { url_class.m_sort_query ? normalized : url };
+			auto match { discovered && entry.supports_discovery ?
+			                 url_class.matchPatterns( candidate ) :
+			                 url_class.tryMatch( candidate ) };
 			if ( match.has_value() )
 			{
 				return ParserInfo { .script = entry.script, .match = std::move( match.value() ) };
@@ -117,6 +129,15 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregat
 	}
 
 	return std::nullopt;
+}
+
+std::vector< std::shared_ptr< ParserScript > > ParserRegistry::scripts() const
+{
+	std::vector< std::shared_ptr< ParserScript > > result;
+	result.reserve( m_parsers.size() );
+	for ( const auto& parser : m_parsers ) result.push_back( parser.script );
+
+	return result;
 }
 
 std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts() const

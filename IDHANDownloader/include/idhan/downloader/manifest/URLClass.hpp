@@ -10,6 +10,7 @@
 #include "URLClassHost.hpp"
 #include "URLGenerator.hpp"
 #include "URLPattern.hpp"
+#include "idhan/downloader/URLIdentity.hpp"
 
 struct URLMatch
 {
@@ -17,6 +18,7 @@ struct URLMatch
 	std::string pattern;
 	std::optional< std::string > generator;
 	URLCaptures captures;
+	idhan::downloader::URLIdentity identity;
 };
 
 struct URLClass
@@ -32,4 +34,8 @@ struct URLClass
 	std::optional< std::string > m_parser {};
 	std::vector< URLPattern > m_url_patterns;
 	std::vector< URLGenerator > m_generators;
+	bool m_sort_query;
+	bool m_compare_fragment;
+	std::vector< std::string > m_remove_query;
+	std::vector< std::string > m_ephemeral_query;
 };

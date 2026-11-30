@@ -28,6 +28,11 @@ the user explicitly asks, and only within the scope they named.
 
 ## C++ conventions
 
+- Write C++ that a new C++ developer can follow. Use direct operations and
+  familiar control flow. Use `clear()` to discard a vector's contents. With
+  the default allocator, swap with an empty vector when its storage must
+  also be released. `shrink_to_fit()` is a non-binding request. Optimize
+  only when there is a demonstrated need.
 - Coroutine APIs use unsuffixed names; synchronous counterparts take `Sync`.
   Use `Async` only where an external API requires it or the distinction has a
   concrete benefit.

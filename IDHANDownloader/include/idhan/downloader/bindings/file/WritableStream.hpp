@@ -52,7 +52,6 @@ class WritableStream final : public std::enable_shared_from_this< WritableStream
 
 	[[= Method( "write" )]] JSValueHandle write( const JSValueHandle& bytes );
 	std::shared_ptr< Blob > finish();
-	folly::coro::Task<> appendFrom( std::shared_ptr< fetch::ByteStreamSource > source );
 	[[= Method( "abort" )]] JSValueHandle abort( const JSObject& receiver );
 	JSValueHandle pipeFrom( const JSObject& receiver, fetch::ReadableStream& stream );
 };

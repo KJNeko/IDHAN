@@ -28,6 +28,7 @@
 #include "idhan/downloader/bindings/reflect/install.hpp"
 #include "idhan/downloader/bindings/url/URLSearchParams.hpp"
 #include "idhan/downloader/handles/JSArray.hpp"
+#include "idhan/io/IOUring.hpp"
 
 namespace idhan::js::fetch
 {
@@ -53,16 +54,22 @@ static JSValue convertFromNative( JSContext* ctx, ResponseJson&& body )
 	return JS_ParseJSON( ctx, body.text.data(), body.text.size(), "<response body>" );
 }
 
-static folly::coro::Task< ResponseBuffer > readBuffer(
-	std::shared_ptr< ByteStreamSource > source,
-	const std::size_t limit )
+static folly::coro::Task< ResponseBuffer > readBuffer( std::shared_ptr< ByteStreamSource > source )
 {
-	co_return ResponseBuffer { co_await readResponseBytes( std::move( source ), limit ) };
+	co_return ResponseBuffer { co_await readResponseBytes( std::move( source ) ) };
 }
 
-static folly::coro::Task< ResponseJson > readJson( std::shared_ptr< ByteStreamSource > source, const std::size_t limit )
+static folly::coro::Task< ResponseJson > readJson( std::shared_ptr< ByteStreamSource > source )
 {
-	co_return ResponseJson { co_await readResponseText( std::move( source ), limit ) };
+	co_return ResponseJson { co_await readResponseText( std::move( source ) ) };
+}
+
+static folly::coro::Task< std::shared_ptr< Blob > > readBlob(
+	std::shared_ptr< network::ResponseBody > body,
+	std::string type )
+{
+	auto file { co_await body->takeFile() };
+	co_return std::make_shared< Blob >( std::move( file ), std::move( type ) );
 }
 
 struct Response
@@ -82,13 +89,13 @@ struct Response
 	template < typename T >
 	JSValueHandle consume(
 		const JSObject& receiver,
-		folly::coro::Task< T > ( *read )( std::shared_ptr< ByteStreamSource >, std::size_t ) )
+		folly::coro::Task< T > ( *read )( std::shared_ptr< ByteStreamSource > ) )
 	{
 		auto source { m_body->consume() };
 		if ( !source ) return rejectStreamPromise( receiver, "Response body is already used or locked" );
 
 		const auto& context { receiver.context() };
-		auto task { read( std::move( source ), buffered_response_limit ) };
+		auto task { read( std::move( source ) ) };
 		return JSValueHandle { context, startPromise( context.get(), std::move( task ), {} ) };
 	}
 
@@ -105,6 +112,20 @@ struct Response
 	}
 
 	[[= Method( "json" )]] JSValueHandle json( const JSObject& receiver ) { return consume( receiver, readJson ); }
+
+	[[= Method( "blob" )]] JSValueHandle blob( const JSObject& receiver )
+	{
+		auto source { m_body->consume() };
+		if ( !source ) return rejectStreamPromise( receiver, "Response body is already used or locked" );
+
+		auto type { m_headers->get( "content-type" ).value_or( "" ) };
+		folly::toLowerAscii( type );
+		const auto& context { receiver.context() };
+		auto task {
+			readBlob( std::static_pointer_cast< network::ResponseBody >( std::move( source ) ), std::move( type ) )
+		};
+		return JSValueHandle { context, startPromise( context.get(), std::move( task ), {} ) };
+	}
 };
 
 using NetworkRequest = network::NetworkContext::Request;

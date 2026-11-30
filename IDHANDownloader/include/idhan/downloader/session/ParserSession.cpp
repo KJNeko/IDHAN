@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "FollowAwaitable.hpp"
+#include "FollowState.hpp"
 #include "JsonBridge.hpp"
 #include "ParserHost.hpp"
 #include "ParserSite.hpp"
@@ -18,7 +20,8 @@
 #include "idhan/downloader/bindings/fetch/fetch.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
-#include "idhan/downloader/bindings/file/WritableStream.hpp"
+#include "idhan/io/IOUring.hpp"
+#include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 
 namespace idhan::downloader
@@ -88,18 +91,16 @@ static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile
 	network::NetworkContext::Request request,
 	std::string user_agent )
 {
-	auto file { co_await js::ImportableFile::create() };
-	auto stream { co_await openStream( std::move( network ), std::move( request ), std::move( user_agent ) ) };
-	auto source { stream->consume() };
-	if ( !source ) throw std::runtime_error { "The download body is unavailable" };
-
-	co_await file->writable()->appendFrom( std::move( source ) );
-	co_return file;
+	auto body { co_await openResponseBody( std::move( network ), std::move( request ), std::move( user_agent ) ) };
+	auto file { co_await body->takeFile() };
+	auto blob { std::make_shared< js::Blob >( std::move( file ), std::string {} ) };
+	co_return std::make_shared< js::ImportableFile >( std::move( blob ) );
 }
 
-ParserSession::ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url ) :
+ParserSession::ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url, InvocationHooks hooks ) :
   m_site( std::move( site ) ),
-  m_url( std::move( url ) )
+  m_url( std::move( url ) ),
+  m_hooks( std::move( hooks ) )
 {}
 
 network::NetworkContext::Request ParserSession::requestFor( const js::JSObject& options ) const
@@ -164,8 +165,67 @@ folly::coro::Task<> ParserSession::delay( const std::int64_t milliseconds ) cons
 	co_await folly::coro::sleep( std::chrono::milliseconds { clamped } );
 }
 
+static void mergeTags( Json::Value& destination, const Json::Value& inherited )
+{
+	if ( !inherited.isObject() ) return;
+
+	if ( destination.isNull() ) destination = Json::Value { Json::objectValue };
+
+	if ( !destination.isObject() ) throw std::invalid_argument { "Expected a tag object" };
+
+	for ( const auto& name : inherited.getMemberNames() )
+	{
+		const auto& values { inherited[ name ] };
+		if ( !values.isArray() ) continue;
+
+		auto& tags { destination[ name ] };
+		for ( const auto& tag : values )
+		{
+			if ( !tags.isNull() && !tags.isArray() ) throw std::invalid_argument { "Expected a tag array" };
+
+			if ( std::find( tags.begin(), tags.end(), tag ) == tags.end() ) tags.append( tag );
+		}
+	}
+}
+
+js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
+{
+	if ( !m_hooks.enqueue ) return follow( std::move( options ) );
+
+	const auto context { options.context() };
+	std::optional< std::string > url;
+	Json::Value tags;
+	if ( options.isString() )
+	{
+		url = js::requireJS( options.toString() );
+	}
+	else
+	{
+		const auto object { objectOf( std::move( options ) ) };
+		url = stringProperty( object, "url" );
+		tags = jsonFromJS( js::requireJS( object.getProperty( "tags" ) ) );
+	}
+
+	if ( !url ) throw std::invalid_argument { "A follow requires a url" };
+
+	mergeTags( tags, m_hooks.tags );
+	const auto target { parseHttpUrl( *url, &m_url ) };
+	auto state { m_hooks.enqueue( std::string { target.get_href() }, std::move( tags ) ) };
+	return { context,
+	         js::convertFromNative( context.get(), std::make_shared< FollowAwaitable >( std::move( state ) ) ) };
+}
+
 js::JSValueHandle ParserSession::follow( js::JSValueHandle options ) const
 {
+	if ( m_hooks.enqueue )
+	{
+		const auto context { options.context() };
+		const auto queued { queueFollow( std::move( options ) ) };
+		if ( queued.isException() ) return queued.duplicate();
+
+		return js::fetch::completeStreamPromise( context, js::JSValueHandle { context, JS_UNDEFINED } );
+	}
+
 	const auto object { objectOf( std::move( options ) ) };
 	const auto& context { object.context() };
 	const auto url_text { stringProperty( object, "url" ) };
@@ -194,6 +254,38 @@ js::JSValueHandle ParserSession::downloadFile(
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), {} ) };
 }
 
+class ImportRegistration
+{
+	std::shared_ptr< FollowState > m_completion;
+
+  public:
+
+	explicit ImportRegistration( std::shared_ptr< FollowState > completion ) : m_completion( std::move( completion ) )
+	{
+		if ( m_completion ) m_completion->beginImport();
+	}
+
+	~ImportRegistration()
+	{
+		if ( m_completion ) m_completion->endImport();
+	}
+
+	void imported( const ImportOutcome& outcome )
+	{
+		if ( m_completion ) m_completion->imported( outcome );
+	}
+};
+
+static folly::coro::Task< ImportOutcome > importFromSession(
+	std::shared_ptr< ParserHost > host,
+	ParserImport file,
+	std::unique_ptr< ImportRegistration > registration )
+{
+	const auto outcome { co_await host->importFile( std::move( file ) ) };
+	registration->imported( outcome );
+	co_return outcome;
+}
+
 js::JSValueHandle ParserSession::importFile( std::shared_ptr< js::ImportableFile > file, js::JSValueHandle metadata )
 	const
 {
@@ -209,7 +301,11 @@ js::JSValueHandle ParserSession::importFile( std::shared_ptr< js::ImportableFile
 	if ( !blob ) throw std::invalid_argument { "The file has no contents" };
 
 	const auto& host { m_site->host() };
-	auto task { host->importFile( ParserImport { blob->stream(), std::move( name ), std::move( description ) } ) };
+	mergeTags( description[ "tags" ], m_hooks.tags );
+	auto task { importFromSession(
+		host,
+		ParserImport { blob->stream(), std::move( name ), std::move( description ) },
+		std::make_unique< ImportRegistration >( m_hooks.completion ) ) };
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
 }
 

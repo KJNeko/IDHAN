@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <idhan/downloader/ParserRegistry.hpp>
+#include <idhan/downloader/URLIdentity.hpp>
 
 #include <ostream>
 #include <string>
@@ -30,6 +31,27 @@ ParserRegistry& sharedRegistry()
 {
 	static ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
 	return registry;
+}
+
+TEST( DownloaderURLIdentity, KeepsPostQueryForStorageAndFiltersTheComparison )
+{
+	auto& registry { sharedRegistry() };
+	const auto post { registry.tryParseUrl( "https://gelbooru.com/index.php?tags=wolf&s=view&page=post&id=42" ) };
+	ASSERT_TRUE( post );
+	EXPECT_EQ( post->match.identity.normalized, "https://gelbooru.com/index.php?id=42&page=post&s=view&tags=wolf" );
+	EXPECT_EQ( post->match.identity.comparison_key, "https://gelbooru.com/index.php?id=42&page=post&s=view" );
+
+	const auto search { registry.tryParseUrl( "https://gelbooru.com/index.php?tags=wolf&s=list&page=post" ) };
+	ASSERT_TRUE( search );
+	EXPECT_EQ( search->match.identity.comparison_key, "https://gelbooru.com/index.php?page=post&s=list&tags=wolf" );
+}
+
+TEST( DownloaderURLIdentity, SortsRepeatedParametersStablyAndKeepsTheFragment )
+{
+	const auto url_e { ada::parse< ada::url_aggregator >( "https://example.test/p?b=1&a=2&a=1#key" ) };
+	ASSERT_TRUE( url_e.has_value() );
+	const auto normalized { normalizeQuery( url_e.value(), true ) };
+	EXPECT_EQ( normalized.get_href(), "https://example.test/p?a=2&a=1&b=1#key" );
 }
 
 void checkMatch( ParserRegistry& registry, const URLCase& test )

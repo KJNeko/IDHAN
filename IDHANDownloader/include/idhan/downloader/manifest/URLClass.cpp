@@ -2,6 +2,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <utility>
+
 #include "JsonDecoding.hpp"
 #include "idhan/downloader/URLHostname.hpp"
 
@@ -30,13 +33,38 @@ std::optional< URLMatch > URLClass::tryMatch( const ada::url_aggregator& url )
 
 std::optional< URLMatch > URLClass::matchPatterns( const ada::url_aggregator& url )
 {
-	for ( auto& pattern : m_url_patterns )
+	for ( auto& route : m_url_patterns )
 	{
-		auto captures { pattern.tryMatch( url ) };
-		if ( captures.has_value() )
-		{
-			return URLMatch { m_id, pattern.m_name, pattern.m_generator, std::move( captures.value() ) };
-		}
+		auto match { route.tryMatch( url ) };
+		if ( !match ) continue;
+
+		const auto& declared { match->pattern->m_search_pattern.m_queries };
+		auto comparison { idhan::downloader::normalizeQuery(
+			url,
+			m_sort_query,
+			[ & ]( const std::string_view name )
+			{
+				if ( std::ranges::contains( m_ephemeral_query, name ) ) return false;
+
+				if ( std::ranges::contains( m_remove_query, name ) ) return false;
+
+				if ( std::ranges::contains( route.m_remove_query, name ) ) return false;
+
+				return std::ranges::contains( declared, name, &SearchParameter::m_key );
+			} ) };
+		if ( !m_compare_fragment ) comparison.set_hash( "" );
+
+		return URLMatch {
+			m_id,
+			route.m_name,
+			route.m_generator,
+			std::move( match->captures ),
+			{ std::string { url.get_href() },
+			  std::string { comparison.get_href() },
+			  m_parser.value_or( "" ),
+			  m_id,
+			  std::string { url.get_origin() } }
+		};
 	}
 
 	return std::nullopt;
@@ -49,7 +77,11 @@ URLClass::URLClass( element json ) :
   m_request_rate { rate( json ) },
   m_parser { optional< std::string >( json, "parser" ) },
   m_url_patterns { list< URLPattern >( json, "url_patterns" ) },
-  m_generators { list< URLGenerator >( json, "generators" ) }
+  m_generators { list< URLGenerator >( json, "generators" ) },
+  m_sort_query { optional< bool >( json, "sortQueryParameters" ).value_or( true ) },
+  m_compare_fragment { optional< bool >( json, "compareFragment" ).value_or( true ) },
+  m_remove_query { list< std::string >( json, "removeQuery" ) },
+  m_ephemeral_query { list< std::string >( json, "ephemeralQuery" ) }
 {
 	spdlog::debug(
 		"URL class {} v{}: {} hosts, {} URL rules, {} generators; parser={}",

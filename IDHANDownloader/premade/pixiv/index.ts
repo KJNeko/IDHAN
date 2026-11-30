@@ -241,7 +241,7 @@ export default class Pixiv {
 			throw new Error("Image filename has no Pixiv artwork ID");
 		}
 
-		await session.follow(
+		session.queueFollow(
 			{
 				url: new URL(`/artworks/${match[1]}`, "https://www.pixiv.net").href
 			}
@@ -268,7 +268,7 @@ export default class Pixiv {
 		);
 
 		for (const id of ids) {
-			await session.follow(
+			session.queueFollow(
 				{
 					url: new URL(`/artworks/${v.decimalId(id, "Artwork ID")}`, site).href
 				}

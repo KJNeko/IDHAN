@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 
+#include "InvocationHooks.hpp"
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
 #include "idhan/downloader/bindings/reflect/Method.hpp"
 #include "idhan/downloader/handles/JSObject.hpp"
@@ -26,12 +27,13 @@ class ParserSession
 {
 	std::shared_ptr< ParserSite > m_site;
 	ada::url_aggregator m_url;
+	InvocationHooks m_hooks;
 
 	[[nodiscard]] network::NetworkContext::Request requestFor( const js::JSObject& options ) const;
 
   public:
 
-	ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url );
+	ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url, InvocationHooks hooks );
 
 	[[= js::Method( "request" )]] js::JSValueHandle request( js::JSValueHandle options ) const;
 
@@ -40,6 +42,8 @@ class ParserSession
 		std::optional< js::JSValueHandle > init ) const;
 
 	[[= js::Method( "delay" )]] folly::coro::Task<> delay( std::int64_t milliseconds ) const;
+
+	[[= js::Method( "queueFollow" )]] js::JSValueHandle queueFollow( js::JSValueHandle options ) const;
 
 	[[= js::Method( "follow" )]] js::JSValueHandle follow( js::JSValueHandle options ) const;
 

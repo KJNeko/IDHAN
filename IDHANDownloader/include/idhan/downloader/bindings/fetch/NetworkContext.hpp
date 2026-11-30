@@ -59,6 +59,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	folly::coro::Task< std::expected< Response, std::string > > request( Request request );
 
 	void setHostLanes( HostLanes lanes );
+	void addHostLanes( HostLanes lanes );
 	void shutdown();
 
   private:
@@ -79,6 +80,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	static std::size_t writeHeader( char* bytes, std::size_t size, std::size_t count, void* data ) noexcept;
 	void enqueue( const std::shared_ptr< Transfer >& transfer ) noexcept;
 	void advance( HostLane& lane ) noexcept;
+	void refreshHostLanes();
 	[[nodiscard]] bool record( HostLane& lane, const std::shared_ptr< Transfer >& transfer ) noexcept;
 	void abandon( HostLane& lane ) noexcept;
 	void cancel( const std::shared_ptr< Transfer >& transfer );

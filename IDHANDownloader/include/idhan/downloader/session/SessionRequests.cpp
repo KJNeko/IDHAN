@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "FollowState.hpp"
 #include "ParserHost.hpp"
 #include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
@@ -111,7 +112,7 @@ folly::coro::Task< TextResponse > requestText(
 	co_return TextResponse { std::move( response ), std::move( text ) };
 }
 
-folly::coro::Task< std::shared_ptr< js::fetch::ReadableStream > > openStream(
+folly::coro::Task< std::shared_ptr< network::ResponseBody > > openResponseBody(
 	std::shared_ptr< network::NetworkContext > network,
 	Network::Request request,
 	std::string user_agent )
@@ -122,9 +123,8 @@ folly::coro::Task< std::shared_ptr< js::fetch::ReadableStream > > openStream(
 	auto cancel { folly::makeGuard( [ &response ] { response.body->cancel(); } ) };
 	checkStatus( response.status );
 
-	auto stream { std::make_shared< js::fetch::ReadableStream >( response.body ) };
 	cancel.dismiss();
-	co_return stream;
+	co_return std::move( response.body );
 }
 
 static std::string importFilename( const ada::url_aggregator& url )
@@ -139,10 +139,13 @@ static std::string importFilename( const ada::url_aggregator& url )
 folly::coro::Task<> importDirectUrl(
 	std::shared_ptr< network::NetworkContext > network,
 	std::shared_ptr< ParserHost > host,
-	ada::url_aggregator url )
+	ada::url_aggregator url,
+	std::shared_ptr< FollowState > completion,
+	Json::Value tags )
 {
 	const std::string href { url.get_href() };
-	auto stream { co_await openStream( std::move( network ), { .url = href }, host->userAgent() ) };
+	auto body { co_await openResponseBody( std::move( network ), { .url = href }, host->userAgent() ) };
+	auto stream { std::make_shared< js::fetch::ReadableStream >( std::move( body ) ) };
 	Json::Value metadata { Json::objectValue };
 	metadata[ "filename" ] = importFilename( url );
 	Json::Value source { Json::objectValue };
@@ -150,10 +153,13 @@ folly::coro::Task<> importDirectUrl(
 	source[ "type" ] = "file";
 	metadata[ "urls" ].append( source );
 	metadata[ "discoveredUrls" ] = Json::Value { Json::arrayValue };
-	metadata[ "tags" ] = Json::Value { Json::objectValue };
+	metadata[ "tags" ] = tags.isNull() ? Json::Value { Json::objectValue } : std::move( tags );
 	metadata[ "metadata" ] = Json::Value { Json::objectValue };
 	auto filename { metadata[ "filename" ].asString() };
-	co_await host->importFile( ParserImport { std::move( stream ), std::move( filename ), std::move( metadata ) } );
+	const auto outcome {
+		co_await host->importFile( ParserImport { std::move( stream ), std::move( filename ), std::move( metadata ) } )
+	};
+	if ( completion ) completion->imported( outcome );
 }
 
 } // namespace idhan::downloader

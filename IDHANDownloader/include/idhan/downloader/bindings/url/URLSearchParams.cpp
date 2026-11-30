@@ -1,5 +1,6 @@
 #include "URLSearchParams.hpp"
 
+#include <bit>
 #include <utility>
 
 void URLSearchParams::updateURL()
@@ -31,10 +32,14 @@ uint64_t URLSearchParams::size() const
 	return list().size();
 }
 
-bool isJSNumberOverflow( const std::uint64_t count )
+static bool isJSNumberOverflow( const std::uint64_t count )
 {
+	if ( count == 0 ) return false;
+
 	// JS number has 53 bits of integer precision.
-	return std::bit_width( count ) - std::countr_zero( count ) > 53;
+	constexpr int js_integer_precision { 53 };
+	const int significant_bits { std::bit_width( count ) - std::countr_zero( count ) };
+	return significant_bits > js_integer_precision;
 }
 
 double URLSearchParams::sizeJS() const

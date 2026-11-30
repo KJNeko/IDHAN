@@ -3,6 +3,7 @@ import type {
 	FileStream,
 	ImportableFile,
 	ImportOutcome,
+	FollowResult,
 	DomainContext,
 	FileImport,
 	MetadataValue,
@@ -160,6 +161,22 @@ class NativeSession implements Session {
 		}
 
 		return this.host.request(options);
+	}
+
+	queueFollow(input: string | {
+		url: string;
+		tags?: Readonly<Record<string, readonly string[]>>
+	}): PromiseLike<FollowResult> {
+		const options = typeof input === "string" ? {url: input} : input;
+		const result = this.host.follow(options);
+		return {
+			then(onfulfilled, onrejected) {
+				return Promise.resolve(result).then((value): FollowResult => {
+					if (value && typeof value === "object" && "status" in value) return value as FollowResult;
+					return {status: "unsupported", imports: []};
+				}).then(onfulfilled, onrejected);
+			}
+		};
 	}
 
 	async follow(options: { url: string; tags?: Readonly<Record<string, readonly string[]>> }): Promise<void> {

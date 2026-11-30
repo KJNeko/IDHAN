@@ -750,24 +750,39 @@ void NetworkContext::close( CURLcode result )
 	m_timer.reset();
 }
 
+void NetworkContext::refreshHostLanes()
+{
+	std::vector< std::string > keys {};
+	for ( const auto& [ key, lane ] : m_lanes ) keys.push_back( key );
+
+	for ( const auto& key : keys )
+	{
+		const auto found { m_lanes.find( key ) };
+		if ( found == m_lanes.end() ) continue;
+
+		auto& lane { *found->second };
+		lane.policy = m_host_lanes.resolve( lane.hostname ).policy;
+		advance( lane );
+	}
+}
+
 void NetworkContext::setHostLanes( HostLanes lanes )
 {
 	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
 		[ this, &lanes ]
 		{
 			m_host_lanes = std::move( lanes );
-			std::vector< std::string > keys {};
-			for ( const auto& [ key, lane ] : m_lanes ) keys.push_back( key );
+			refreshHostLanes();
+		} );
+}
 
-			for ( const auto& key : keys )
-			{
-				const auto found { m_lanes.find( key ) };
-				if ( found == m_lanes.end() ) continue;
-
-				auto& lane { *found->second };
-				lane.policy = m_host_lanes.resolve( lane.hostname ).policy;
-				advance( lane );
-			}
+void NetworkContext::addHostLanes( HostLanes lanes )
+{
+	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
+		[ this, &lanes ]
+		{
+			m_host_lanes.merge( std::move( lanes ) );
+			refreshHostLanes();
 		} );
 }
 

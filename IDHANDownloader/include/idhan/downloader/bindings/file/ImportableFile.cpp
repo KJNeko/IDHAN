@@ -1,29 +1,14 @@
 #include "ImportableFile.hpp"
 
-#include <fcntl.h>
-#include <folly/Random.h>
-
-#include <cerrno>
-#include <cstdlib>
-#include <filesystem>
-#include <format>
-#include <system_error>
 #include <utility>
 
 #include "Blob.hpp"
 #include "WritableStream.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
-#include "idhan/io/IOUring.hpp"
+#include "TemporaryFile.hpp"
 
 namespace idhan::js
 {
-
-static std::string randomFileName()
-{
-	const auto first { folly::Random::secureRand64() };
-	const auto second { folly::Random::secureRand64() };
-	return std::format( "{:016x}{:016x}", first, second );
-}
 
 ImportableFile::ImportableFile( std::shared_ptr< Blob > blob ) :
   m_name( randomFileName() ),
@@ -44,42 +29,6 @@ std::shared_ptr< Blob > ImportableFile::finish()
 	}
 
 	return m_blob;
-}
-
-static folly::coro::Task< folly::File > createNamedTemporaryFile( IOUring& io, const std::filesystem::path& directory )
-{
-	for ( int attempt {}; attempt < 8; ++attempt )
-	{
-		const auto path { directory / ( "idhan-parser-" + randomFileName() ) };
-		const int descriptor { co_await io.openFile( path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600 ) };
-		if ( descriptor == -EEXIST ) continue;
-
-		if ( descriptor < 0 )
-			throw std::system_error { -descriptor, std::generic_category(), "Creating temporary parser file" };
-
-		folly::File file { descriptor, true };
-		const int removed { co_await io.removeFile( path ) };
-		if ( removed == 0 || removed == -ENOENT ) co_return file;
-
-		(void)co_await io.closeFile( static_cast< IOUring::NativeHandle >( file.release() ) );
-		throw std::system_error { -removed, std::generic_category(), "Unlinking temporary parser file" };
-	}
-
-	throw std::system_error { EEXIST, std::generic_category(), "Creating temporary parser file" };
-}
-
-static folly::coro::Task< folly::File > createTemporaryFile()
-{
-	const auto* configured { std::getenv( "TMPDIR" ) };
-	const std::filesystem::path directory { configured && *configured ? configured : "/tmp" };
-	auto& io { IOUring::getInstance() };
-	const int descriptor { co_await io.openFile( directory, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600 ) };
-	if ( descriptor >= 0 ) co_return folly::File { descriptor, true };
-
-	if ( descriptor != -EOPNOTSUPP && descriptor != -EINVAL && descriptor != -EISDIR && descriptor != -ENOSYS )
-		throw std::system_error { -descriptor, std::generic_category(), "Creating temporary parser file" };
-
-	co_return co_await createNamedTemporaryFile( io, directory );
 }
 
 static folly::coro::Task< std::shared_ptr< ImportableFile > > createFile( std::shared_ptr< Blob > source )

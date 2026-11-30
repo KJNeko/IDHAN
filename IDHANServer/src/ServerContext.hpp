@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <memory>
 #include <thread>
+#include <string>
+#include <vector>
 
 #include "ConnectionArguments.hpp"
 #include "filesystem/clusters/ClusterManager.hpp"
@@ -16,6 +18,11 @@
 namespace folly
 {
 class CPUThreadPoolExecutor;
+}
+
+namespace idhan::downloader
+{
+class DownloadService;
 }
 
 namespace idhan::db
@@ -54,6 +61,8 @@ class ServerContext
 
 	std::shared_ptr< folly::CPUThreadPoolExecutor > m_db_executor {};
 	std::unique_ptr< db::DBContext > m_db_context {};
+	std::unique_ptr< folly::CPUThreadPoolExecutor > m_download_executor {};
+	std::unique_ptr< downloader::DownloadService > m_downloads {};
 
 	std::unique_ptr< maintenance::ModuleMaintenance > m_module_maintenance {};
 	std::unique_ptr< maintenance::HashMaintenance > m_hash_maintenance {};
@@ -72,6 +81,7 @@ class ServerContext
 
 	static std::shared_ptr< spdlog::logger > createLogger( const ConnectionArguments& arguments );
 	void run();
+	void submitDownloadSession( std::vector< std::string > urls );
 
 	~ServerContext();
 };

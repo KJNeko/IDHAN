@@ -1,7 +1,5 @@
 #include <folly/ScopeGuard.h>
 #include <folly/Singleton.h>
-#include <folly/coro/AsyncScope.h>
-#include <folly/coro/Baton.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/SerialExecutor.h>
@@ -10,10 +8,8 @@
 
 #include <ada.h>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <cstdlib>
-#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -24,9 +20,11 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "idhan/SHA256Hasher.hpp"
 #include "idhan/downloader/Downloader.hpp"
+#include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
@@ -47,9 +45,7 @@ struct KeyValue
 
 struct Run
 {
-	std::deque< std::string > urls {};
-	std::mutex queue_mutex {};
-	std::set< std::string > seen {};
+	std::vector< std::string > urls {};
 	Json::Value secrets {};
 	Json::Value parser_options { Json::objectValue };
 	std::map< std::pair< std::string, std::string >, KeyValue > kv {};
@@ -57,9 +53,6 @@ struct Run
 	std::set< SHA256 > hashes {};
 	std::atomic_bool failed {};
 	std::size_t imports {};
-	std::size_t jobs { 4 };
-	std::size_t running {};
-	folly::coro::Baton changed {};
 
 	ImportOutcome report( SHA256 hash, std::size_t bytes, const std::string& filename )
 	{
@@ -106,10 +99,14 @@ static folly::coro::Task< ImportOutcome > hashImport(
 class TesterHost final : public ParserHost
 {
 	std::shared_ptr< Run > m_run;
+	std::shared_ptr< Session > m_session;
 
   public:
 
-	explicit TesterHost( std::shared_ptr< Run > run ) noexcept : m_run( std::move( run ) ) {}
+	TesterHost( std::shared_ptr< Run > run, std::shared_ptr< Session > session ) noexcept :
+	  m_run( std::move( run ) ),
+	  m_session( std::move( session ) )
+	{}
 
 	[[nodiscard]] std::string userAgent() const override { return std::string { user_agent }; }
 
@@ -164,14 +161,9 @@ class TesterHost final : public ParserHost
 		return live;
 	}
 
-	folly::coro::Task<> follow( std::string url, Json::Value ) override
+	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
 	{
-		spdlog::info( "Queued follow {}", url );
-		{
-			const std::scoped_lock lock { m_run->queue_mutex };
-			m_run->urls.push_back( std::move( url ) );
-		}
-		m_run->changed.post();
+		(void)m_session->enqueue( { .url = std::move( url ), .tags = std::move( tags ) } );
 		co_return;
 	}
 
@@ -198,79 +190,19 @@ class TesterHost final : public ParserHost
 	}
 };
 
-static folly::coro::Task<> processUrl(
-	const Downloader& downloader,
-	std::shared_ptr< Run > run,
-	std::shared_ptr< TesterHost > host,
-	std::string url )
+static folly::coro::Task< int > process( const Downloader& downloader, std::shared_ptr< Run > run )
 {
-	const auto finished { folly::makeGuard(
-		[ run ]
-		{
-			--run->running;
-			run->changed.post();
-		} ) };
-	try
-	{
-		co_await downloader.run( url, std::move( host ), UnmatchedURL::import_directly );
-	}
-	catch ( const std::exception& error )
-	{
-		spdlog::error( "Parser run failed for {} ({})", url, error.what() );
-		run->failed = true;
-	}
-}
-
-static void launch(
-	folly::coro::AsyncScope& scope,
-	const JSExecutors& executors,
-	const Downloader& downloader,
-	const std::shared_ptr< Run >& run,
-	const std::shared_ptr< TesterHost >& host )
-{
-	while ( run->running < run->jobs )
-	{
-		std::string url;
-		{
-			const std::scoped_lock lock { run->queue_mutex };
-			if ( run->urls.empty() ) return;
-
-			url = std::move( run->urls.front() );
-			run->urls.pop_front();
-		}
-		if ( !run->seen.insert( url ).second ) continue;
-
-		++run->running;
-		scope.add(
-			folly::coro::co_withExecutor( executors.js, processUrl( downloader, run, host, std::move( url ) ) ) );
-	}
-}
-
-static folly::coro::Task< int > process(
-	JSExecutors executors,
-	const Downloader& downloader,
-	std::shared_ptr< Run > run )
-{
-	const auto host { std::make_shared< TesterHost >( run ) };
-	folly::coro::AsyncScope scope {};
-	for ( ;; )
-	{
-		run->changed.reset();
-		launch( scope, executors, downloader, run, host );
-		if ( run->running == 0 ) break;
-
-		co_await run->changed;
-	}
-
-	co_await scope.joinAsync();
-	spdlog::info( "Processed {} URL(s) and hashed {} import(s)", run->seen.size(), run->imports );
-	co_return run->failed ? EXIT_FAILURE : EXIT_SUCCESS;
+	const auto session { std::make_shared< Session >( downloader, std::move( run->urls ) ) };
+	const auto host { std::make_shared< TesterHost >( run, session ) };
+	co_await downloader.runSession( session, host, UnmatchedURL::import_directly );
+	spdlog::info( "Processed {} URL(s) and hashed {} import(s)", session->exploredCount(), run->imports );
+	co_return run->failed || session->failed() ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 static void usage( std::ostream& output )
 {
 	output << "Usage: IDHANDownloaderScriptTester [--parser-dir PATH] [--secrets FILE] "
-			  "[--jobs N] [--option PARSER.NAME=JSON]... URL...\n";
+			  "[--option PARSER.NAME=JSON]... URL...\n";
 }
 
 static void addParserOption( Json::Value& overrides, std::string_view argument )
@@ -291,16 +223,6 @@ static void addParserOption( Json::Value& overrides, std::string_view argument )
 		throw std::invalid_argument { "Expected a JSON value for --option " + std::string { key } };
 
 	overrides[ std::string { key.substr( 0, dot ) } ][ std::string { key.substr( dot + 1 ) } ] = std::move( value );
-}
-
-static std::size_t parseJobs( const std::string_view text )
-{
-	std::size_t jobs {};
-	const auto [ end, error ] { std::from_chars( text.data(), text.data() + text.size(), jobs ) };
-	if ( error != std::errc {} || end != text.data() + text.size() || jobs == 0 )
-		throw std::invalid_argument { "Expected a positive count after --jobs" };
-
-	return jobs;
 }
 
 static std::filesystem::path defaultSecretsPath( const char* executable )
@@ -356,13 +278,6 @@ static int runMain( int argc, char** argv )
 			continue;
 		}
 
-		if ( argument == "--jobs" )
-		{
-			if ( ++index == argc ) throw std::invalid_argument { "Expected a count after --jobs" };
-
-			run->jobs = parseJobs( argv[ index ] );
-			continue;
-		}
 
 		if ( argument == "--option" )
 		{
@@ -393,7 +308,7 @@ static int runMain( int argc, char** argv )
 	const auto js { folly::SerialExecutor::create( work ) };
 	const JSExecutors executors { js, work };
 	const Downloader downloader { std::move( parser_dir ), executors };
-	return folly::coro::blockingWait( folly::coro::co_withExecutor( js, process( executors, downloader, run ) ) );
+	return folly::coro::blockingWait( folly::coro::co_withExecutor( js, process( downloader, run ) ) );
 }
 
 } // namespace idhan::downloader::tester

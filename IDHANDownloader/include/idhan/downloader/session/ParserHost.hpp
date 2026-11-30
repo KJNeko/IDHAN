@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 
+#include "IDHANTypes.hpp"
 #include "idhan/downloader/bindings/IDHANApi.hpp"
 
 namespace idhan::js::fetch
@@ -29,6 +30,7 @@ struct ParserImport
 struct ImportOutcome
 {
 	bool existing {};
+	std::optional< RecordID > record_id {};
 };
 
 class ParserHost

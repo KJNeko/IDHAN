@@ -16,34 +16,11 @@
 #include "FetchHTTPFixture.hpp"
 #include "FetchScript.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
-#include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
 #include "idhan/downloader/bindings/installBindings.hpp"
 
 namespace idhan::js::tests
 {
-
-TEST( DownloaderFetchBuffer, ReadsExactlyTheLimit )
-{
-	auto body { std::make_shared< network::ResponseBody >() };
-	const std::array bytes { std::byte { 'o' }, std::byte { 'k' } };
-	ASSERT_EQ( body->push( bytes ), network::ResponseBody::PushResult::accepted );
-	body->finish();
-
-	EXPECT_EQ( folly::coro::blockingWait( fetch::readResponseText( body, bytes.size() ) ), "ok" );
-}
-
-TEST( DownloaderFetchBuffer, CancelsTheSourceWhenTheLimitIsExceeded )
-{
-	auto body { std::make_shared< network::ResponseBody >() };
-	bool aborted {};
-	body->abort = [ &aborted ] { aborted = true; };
-	const std::array bytes { std::byte { 'o' }, std::byte { 'k' } };
-	ASSERT_EQ( body->push( bytes ), network::ResponseBody::PushResult::accepted );
-
-	EXPECT_THROW( folly::coro::blockingWait( fetch::readResponseBytes( body, 1 ) ), std::length_error );
-	EXPECT_TRUE( aborted );
-}
 
 TEST( DownloaderFetchBuffer, ReportsCancellationInsteadOfEndOfStream )
 {
@@ -142,11 +119,36 @@ TEST_F( DownloaderFetch, ReadsSmallAndBoundaryBodies )
 )JS" );
 }
 
-TEST_F( DownloaderFetch, DrainsQueuedBodiesAndResumesPausedTransfers )
+TEST_F( DownloaderFetch, SpoolsTheResponseBeforeTheParserReadsIt )
+{
+	run( R"JS(
+    const response = await fetch(origin + "/large-buffered");
+    const status = await fetch(origin + "/large-buffered-status");
+    check(await status.text() === "sent", "The transfer stalled before the parser read it");
+    const blob = await response.blob();
+    check(blob.size === 64 * 1024 * 1024 + 1, "Large response was truncated");
+    check(await blob.slice(0, 1).text() === "x", "Large response lost its buffered prefix");
+    check(await blob.slice(-1).text() === "y", "Large response lost its final byte");
+)JS" );
+}
+
+TEST_F( DownloaderFetch, WrapsTheCompleteResponseAsAnImportableFile )
+{
+	run( R"JS(
+    const response = await fetch(origin + "/small");
+    const blob = await response.blob();
+    check(response.bodyUsed, "Reading a blob should consume the response");
+    const file = await idhan.createFile(blob);
+    check(file.writable === null || file.writable === undefined, "The downloaded file should already be complete");
+    check(await file.finish().text() === "small response", "The importable file lost response data");
+)JS" );
+}
+
+TEST_F( DownloaderFetch, DrainsQueuedBodiesInOrder )
 {
 	run( R"JS(
     const large = await fetch(origin + "/large");
-    check((await fetch(origin + "/small")).ok, "Another transfer should progress while a body is paused");
+    check((await fetch(origin + "/small")).ok, "Another transfer should progress while a body is unread");
     const stream = large.body;
     check(stream instanceof ReadableStream && stream === large.body, "Missing response stream");
     const reader = stream.getReader();

@@ -142,6 +142,7 @@ class IOUringLinux final : public IOUring
 	runtime::Task< int > openFile( std::filesystem::path path, int flags, unsigned int mode ) override;
 	runtime::Task< int > closeFile( NativeHandle handle ) override;
 	runtime::Task< int > syncFile( NativeHandle handle ) override;
+	runtime::Task< int > reserveFile( NativeHandle handle, std::size_t offset, std::size_t size ) override;
 	runtime::Task< int > renameFile( std::filesystem::path from, std::filesystem::path to ) override;
 	runtime::Task< int > createDirectory( std::filesystem::path path, unsigned int mode ) override;
 	runtime::Task< int > createDirectories( std::filesystem::path path ) override;

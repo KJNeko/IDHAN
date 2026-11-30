@@ -75,6 +75,7 @@ export interface URLClassPolicy {
 	}[];
 	/** Sorts query parameters by name when URLs are normalized. Defaults to true. */
 	readonly sortQueryParameters?: boolean;
+	readonly compareFragment?: boolean;
 	/** Classes without a request rate are limited to one request every five seconds. */
 	readonly requestRate?: RequestRateDefinition | false;
 	readonly removeQuery?: readonly string[];

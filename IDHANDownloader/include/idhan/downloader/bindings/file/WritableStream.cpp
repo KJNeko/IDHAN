@@ -74,13 +74,6 @@ folly::coro::Task<> WritableStream::writeChunk( Transfer transfer, std::vector< 
 	writer.m_failed = false;
 }
 
-folly::coro::Task<> WritableStream::appendFrom( std::shared_ptr< fetch::ByteStreamSource > source )
-{
-	auto input { std::make_unique< PipeSource >() };
-	input->source = std::move( source );
-	return pipe( beginTransfer(), std::move( input ) );
-}
-
 JSValueHandle WritableStream::write( const JSValueHandle& bytes )
 {
 	auto transfer { beginTransfer() };

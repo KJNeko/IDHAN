@@ -37,6 +37,7 @@ class IOUring
 	virtual runtime::Task< int > closeFile( NativeHandle handle ) = 0;
 
 	virtual runtime::Task< int > syncFile( NativeHandle handle ) = 0;
+	virtual runtime::Task< int > reserveFile( NativeHandle handle, std::size_t offset, std::size_t size ) = 0;
 
 	virtual runtime::Task< int > renameFile( std::filesystem::path from, std::filesystem::path to ) = 0;
 

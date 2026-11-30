@@ -391,7 +391,7 @@ async function importPosts(
 
 		if (followSource) {
 			for (const url of discoveredUrls) {
-				await context.follow(
+				context.queueFollow(
 					{
 						url,
 						tags: {[site.hostname]: creatorTags(post, types)}

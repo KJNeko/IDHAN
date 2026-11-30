@@ -2,10 +2,15 @@ import type {FileRequest, FileStream, ImportableFile, ImportWritable} from "./se
 
 type WritableFile = ImportableFile & { readonly writable: ImportWritable };
 
-declare const idhan: { createFile(): Promise<WritableFile> };
+declare const idhan: {
+	createFile(): Promise<WritableFile>;
+	createFile(body: Blob): Promise<ImportableFile>;
+};
 
-export function createFile(): Promise<WritableFile> {
-	return idhan.createFile();
+export function createFile(): Promise<WritableFile>;
+export function createFile(body: Blob): Promise<ImportableFile>;
+export function createFile(body?: Blob): Promise<ImportableFile> {
+	return body === undefined ? idhan.createFile() : idhan.createFile(body);
 }
 
 export async function downloadFile(
