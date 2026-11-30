@@ -55,7 +55,11 @@ class ParserDispatcher
 	Sites m_sites {};
 	bool m_shared_runtime;
 
-	void construct( Site& site, const ada::url_aggregator& domain, const Json::Value& options );
+	void construct(
+		Site& site,
+		const ada::url_aggregator& domain,
+		const Json::Value& options,
+		const Json::Value& secrets );
 	folly::coro::Task<> configure( Site& site );
 	folly::coro::Task< Sites::iterator > prepare( ada::url_aggregator domain, Json::Value options );
 	[[nodiscard]] js::JSValueHandle sessionFor(

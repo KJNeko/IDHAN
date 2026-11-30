@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -46,7 +45,6 @@ struct KeyValue
 struct Run
 {
 	std::vector< std::string > urls {};
-	Json::Value secrets {};
 	Json::Value parser_options { Json::objectValue };
 	std::map< std::pair< std::string, std::string >, KeyValue > kv {};
 	std::mutex import_mutex {};
@@ -110,18 +108,9 @@ class TesterHost final : public ParserHost
 
 	[[nodiscard]] std::string userAgent() const override { return std::string { user_agent }; }
 
-	[[nodiscard]] Json::Value secrets( const std::string_view hostname ) override
+	[[nodiscard]] folly::coro::Task< Json::Value > secrets( std::string ) override
 	{
-		std::string host { hostname };
-		while ( !m_run->secrets.isMember( host ) )
-		{
-			const auto dot { host.find( '.' ) };
-			if ( dot == std::string::npos ) return Json::Value { Json::objectValue };
-
-			host.erase( 0, dot + 1 );
-		}
-
-		return m_run->secrets[ host ];
+		co_return Json::Value { Json::objectValue };
 	}
 
 	[[nodiscard]] std::optional< std::string > loadValue( const std::string& parser, const std::string& key ) override
@@ -201,7 +190,7 @@ static folly::coro::Task< int > process( const Downloader& downloader, std::shar
 
 static void usage( std::ostream& output )
 {
-	output << "Usage: IDHANDownloaderScriptTester [--parser-dir PATH] [--secrets FILE] "
+	output << "Usage: IDHANDownloaderScriptTester [--parser-dir PATH] "
 			  "[--option PARSER.NAME=JSON]... URL...\n";
 }
 
@@ -225,41 +214,10 @@ static void addParserOption( Json::Value& overrides, std::string_view argument )
 	overrides[ std::string { key.substr( 0, dot ) } ][ std::string { key.substr( dot + 1 ) } ] = std::move( value );
 }
 
-static std::filesystem::path defaultSecretsPath( const char* executable )
-{
-#ifdef __linux__
-	std::error_code error;
-	const auto path { std::filesystem::read_symlink( "/proc/self/exe", error ) };
-	if ( !error ) return path.parent_path() / "secrets.json";
-
-#endif
-	return std::filesystem::weakly_canonical( executable ).parent_path() / "secrets.json";
-}
-
-static Json::Value readSecrets( const std::filesystem::path& file )
-{
-	std::ifstream input { file };
-	if ( !input ) throw std::runtime_error { "Cannot open parser secrets file " + file.string() };
-
-	Json::Value secrets;
-	std::string errors;
-	if ( !Json::parseFromStream( Json::CharReaderBuilder {}, input, &secrets, &errors ) || !secrets.isObject() )
-		throw std::runtime_error { "Expected a JSON object in the parser secrets file" };
-
-	for ( const auto& host : secrets.getMemberNames() )
-	{
-		if ( !secrets[ host ].isObject() )
-			throw std::runtime_error { "Expected an object for each host in the secrets file" };
-	}
-
-	return secrets;
-}
-
 static int runMain( int argc, char** argv )
 {
 	auto run { std::make_shared< Run >() };
 	std::filesystem::path parser_dir { IDHAN_DOWNLOADER_PARSER_DIR };
-	std::filesystem::path secrets;
 	for ( int index { 1 }; index < argc; ++index )
 	{
 		const std::string_view argument { argv[ index ] };
@@ -269,12 +227,11 @@ static int runMain( int argc, char** argv )
 			return EXIT_SUCCESS;
 		}
 
-		if ( argument == "--parser-dir" || argument == "--secrets" )
+		if ( argument == "--parser-dir" )
 		{
-			auto& target { argument == "--parser-dir" ? parser_dir : secrets };
 			if ( ++index == argc ) throw std::invalid_argument { "Expected a path after " + std::string { argument } };
 
-			target = argv[ index ];
+			parser_dir = argv[ index ];
 			continue;
 		}
 
@@ -298,8 +255,6 @@ static int runMain( int argc, char** argv )
 		usage( std::cerr );
 		return EXIT_FAILURE;
 	}
-
-	run->secrets = readSecrets( secrets.empty() ? defaultSecretsPath( argv[ 0 ] ) : secrets );
 
 	folly::SingletonVault::singleton()->registrationComplete();
 	IOUring::init();

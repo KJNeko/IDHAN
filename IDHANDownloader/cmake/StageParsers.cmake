@@ -15,6 +15,7 @@ list(FILTER FILES EXCLUDE REGEX "(^|/)(node_modules|dist)/")
 # Package manifests and TypeScript are authoring input only.
 list(FILTER FILES EXCLUDE REGEX "(^|/)package(-lock)?\\.json$")
 list(FILTER FILES EXCLUDE REGEX "\\.(ts|mts|cts|tsx)$")
+list(FILTER FILES EXCLUDE REGEX "(^|/)secrets(\\.example)?\\.json$")
 
 foreach (RELATIVE IN LISTS FILES)
 	get_filename_component(PARENT "${DESTINATION}/${RELATIVE}" DIRECTORY)

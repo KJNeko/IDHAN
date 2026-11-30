@@ -1,6 +1,7 @@
 #pragma once
 
 #include <folly/File.h>
+#include <folly/coro/Task.h>
 
 #include <cstddef>
 #include <cstdint>

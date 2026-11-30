@@ -32,7 +32,7 @@ export function nonempty(value: unknown, label: string): string {
 export function requiredSecrets(secrets: Record<string, unknown>, names: readonly string[]): void {
 	const missing = names.filter((name) => secrets[name] == null || secrets[name] === "");
 	if (missing.length > 0) {
-		throw `Missing downloader secrets: ${missing.join(", ")}. Add them for this domain in Downloader Secrets.`;
+		throw `Missing downloader secrets: ${missing.join(", ")}. Configure this hostname via POST /downloader/secrets.`;
 	}
 }
 

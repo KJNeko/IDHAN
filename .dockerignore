@@ -8,8 +8,9 @@ build/
 **/node_modules/
 IDHANDownloader/dist/
 docs/downloaders/examples/dist/
-# Local credentials are supplied at runtime rather than baked into parser assets.
+# Exclude legacy local credential files from the build context.
 IDHANDownloader/premade/secrets.json
+IDHANDownloader/secrets.json
 IDHANDownloader/premade/url-classes/private/
 
 # IDE and editor files

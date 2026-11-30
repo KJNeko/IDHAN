@@ -164,10 +164,6 @@ scan_concurrency = 12
 #user_agent = ""
 # Existing tag domain used for parser-supplied tags.
 #tag_domain = "default"
-# Secrets exposed through session.secrets are JSON objects keyed by configured root domain.
-# POST an object of domain objects to /downloader/secrets; GET returns the saved objects.
-# The configured root domain and its subdomains share one object; unrelated domains do not.
-#   {"gelbooru.com": {"apiKey": "...", "userID": "..."}}
 
 [parser.cbz]
 # Falls back to the .cbz extension when the archive's contents are inconclusive.

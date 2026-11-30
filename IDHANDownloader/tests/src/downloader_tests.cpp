@@ -28,7 +28,7 @@ class RecordingHost final : public ParserHost
 
 	std::string userAgent() const override { return "IDHANDownloaderTests"; }
 
-	Json::Value secrets( std::string_view ) override { return Json::Value { Json::objectValue }; }
+	folly::coro::Task< Json::Value > secrets( std::string ) override { co_return Json::Value { Json::objectValue }; }
 
 	std::optional< std::string > loadValue( const std::string&, const std::string& ) override { return std::nullopt; }
 

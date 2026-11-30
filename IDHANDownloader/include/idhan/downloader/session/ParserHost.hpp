@@ -43,7 +43,7 @@ class ParserHost
 	virtual ~ParserHost() = default;
 
 	[[nodiscard]] virtual std::string userAgent() const = 0;
-	[[nodiscard]] virtual Json::Value secrets( std::string_view hostname ) = 0;
+	[[nodiscard]] virtual folly::coro::Task< Json::Value > secrets( std::string hostname ) = 0;
 	[[nodiscard]] virtual std::optional< std::string > loadValue(
 		const std::string& parser,
 		const std::string& key ) = 0;

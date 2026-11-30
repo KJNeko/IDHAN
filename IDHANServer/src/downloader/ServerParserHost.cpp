@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "db/downloaderSecrets.hpp"
 #include "filesystem/hashFile.hpp"
 #include "httpapi/ImportBody.hpp"
 #include "httpapi/records.hpp"
@@ -65,7 +66,7 @@ static runtime::Task<> associateTags(
 	auto ids_e { co_await httpapi::createTagsFromPairs( std::move( pairs ), db ) };
 	if ( !ids_e.has_value() ) throw std::runtime_error { "Could not create downloaded file tags" };
 
-	auto& ids { ids_e.value() };
+	const auto& ids { *ids_e };
 	db::DBBindings bindings;
 	bindings.bind( domain );
 	bindings.bind( record );
@@ -109,7 +110,10 @@ class ServerParserHost final : public ParserHost
 
 	[[nodiscard]] std::string userAgent() const override { return "IDHANDownloader"; }
 
-	Json::Value secrets( std::string_view ) override { return Json::Value { Json::objectValue }; }
+	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
+	{
+		return db::findDownloaderSecrets( m_db, std::move( hostname ) );
+	}
 
 	Json::Value options( std::string_view ) override { return Json::Value { Json::objectValue }; }
 

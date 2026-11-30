@@ -188,7 +188,11 @@ ParserDispatcher::ParserDispatcher(
   m_shared_runtime( shared_runtime )
 {}
 
-void ParserDispatcher::construct( Site& site, const ada::url_aggregator& domain, const Json::Value& options )
+void ParserDispatcher::construct(
+	Site& site,
+	const ada::url_aggregator& domain,
+	const Json::Value& options,
+	const Json::Value& secrets )
 {
 	const auto& runtime { m_parser->runtime() };
 	const auto context { runtime->sharedContext() };
@@ -197,7 +201,6 @@ void ParserDispatcher::construct( Site& site, const ada::url_aggregator& domain,
 	const auto object { objectOf( wrapNative( context, site.native ) ) };
 	js::requireJS( object.defineProperty( "domain", stringValue( context, domain.get_origin() ), read_only_flags ) );
 	js::requireJS( object.defineProperty( "options", jsonToJS( context, options ), read_only_flags ) );
-	const auto secrets { m_host->secrets( domain.get_hostname() ) };
 	js::requireJS( object.defineProperty( "secrets", jsonToJS( context, secrets ), read_only_flags ) );
 	const auto kv { std::make_shared< ParserKeyValueStore >( m_host, m_manifest.m_id ) };
 	js::requireJS( object.defineProperty( "kv", wrapNative( context, kv ), read_only_flags ) );
@@ -232,7 +235,8 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 	{
 		try
 		{
-			construct( site, domain, options );
+			const auto secrets { co_await m_host->secrets( std::string { domain.get_hostname() } ) };
+			construct( site, domain, options, secrets );
 			co_await configure( site );
 		}
 		catch ( ... )
