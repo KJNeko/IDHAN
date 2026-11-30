@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "idhan/downloader/DownloadService.hpp"
 #include "idhan/downloader/Downloader.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
@@ -192,6 +193,62 @@ export default class Fixture {
 	folly::coro::blockingWait( downloader.runSession( detached, host ) );
 	EXPECT_FALSE( detached->hasPending() );
 	EXPECT_EQ( host->looked_up, "https://fixture.test/detached-finished" );
+	const auto progress { detached->progress() };
+	EXPECT_EQ( progress.running, 0u );
+	EXPECT_EQ( progress.pending, 0u );
+	ASSERT_EQ( progress.results.size(), 2u );
+	for ( const auto& result : progress.results ) EXPECT_EQ( result[ "status" ].asString(), "completed" );
+}
+
+TEST( Downloader, NamedSessionsSurviveShutdownAndDeletedSessionsStayGone )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	const ParserDirectory parsers;
+	const auto queue_path { parsers.path() / "queue.json" };
+	folly::CPUThreadPoolExecutor pool { 2 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const auto js_executor { folly::SerialExecutor::create( work ) };
+	const js::JSExecutors executors { js_executor, work };
+	const auto host { std::make_shared< RecordingHost >() };
+	DownloadSessionID saved_id {};
+	DownloadSessionID deleted_id {};
+	DownloadSessionID subscription_id {};
+	{
+		DownloadService service { parsers.path(), queue_path, executors, host };
+		saved_id = service.create( "Saved", {} ).id;
+		deleted_id = service.create( "Deleted", {} ).id;
+		const auto queued_e {
+			service.addUrls( deleted_id, { "https://fixture.test/one", "https://fixture.test/one" } )
+		};
+		ASSERT_TRUE( queued_e.has_value() );
+		EXPECT_EQ( queued_e.value(), 1u );
+		EXPECT_TRUE( service.remove( deleted_id ) );
+		EXPECT_FALSE( service.status( deleted_id ) );
+		subscription_id = service.createSubscription( "Subscription" ).id;
+	}
+
+	DownloadService restored { parsers.path(), queue_path, executors, host };
+	const auto sessions { restored.list() };
+	ASSERT_EQ( sessions.size(), 2u );
+	EXPECT_EQ( sessions.front().id, saved_id );
+	EXPECT_EQ( sessions.front().name, "Saved" );
+	EXPECT_FALSE( sessions.front().is_subscription );
+	EXPECT_EQ( sessions.back().id, subscription_id );
+	EXPECT_TRUE( sessions.back().is_subscription );
+	EXPECT_GT( restored.create( "New", {} ).id, subscription_id );
+
+	const auto subscription { restored.status( subscription_id ) };
+	ASSERT_TRUE( subscription.has_value() );
+	EXPECT_TRUE( subscription->info.is_subscription );
+	const auto delete_e { restored.remove( subscription_id ) };
+	ASSERT_FALSE( delete_e.has_value() );
+	EXPECT_EQ( delete_e.error(), DownloadSessionMutationError::server_managed );
+	const auto queue_e { restored.addUrls( subscription_id, { "https://fixture.test/one" } ) };
+	ASSERT_FALSE( queue_e.has_value() );
+	EXPECT_EQ( queue_e.error(), DownloadSessionMutationError::server_managed );
+	EXPECT_TRUE( restored.addUrls( subscription_id, { "https://fixture.test/one" }, DownloadSessionAccess::server ) );
+	EXPECT_TRUE( restored.remove( subscription_id, DownloadSessionAccess::server ) );
+	EXPECT_FALSE( restored.status( subscription_id ) );
 }
 
 } // namespace idhan::downloader::tests

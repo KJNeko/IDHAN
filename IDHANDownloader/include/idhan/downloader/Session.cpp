@@ -56,6 +56,7 @@ std::optional< SessionEntry > Session::claim()
 	} ) };
 	if ( next == m_pending.end() ) return std::nullopt;
 
+	m_running.insert( next->normalized_url );
 	auto entry { std::move( *next ) };
 	m_pending.erase( next );
 	return entry;
@@ -88,6 +89,21 @@ void Session::retainDeferred( SessionEntry entry )
 	m_pending.push_back( std::move( entry ) );
 }
 
+void Session::finish( const SessionEntry& entry, const std::string_view status, const std::string_view error )
+{
+	entry.completion->finish( status, error );
+	auto result { entry.completion->result() };
+	result[ "url" ] = entry.url;
+	const std::lock_guard lock { m_mutex };
+	m_results.append( std::move( result ) );
+}
+
+SessionProgress Session::progress() const
+{
+	const std::lock_guard lock { m_mutex };
+	return { m_pending.size(), m_running.size(), m_failed.load(), m_results };
+}
+
 Json::Value Session::snapshot() const
 {
 	const std::lock_guard lock { m_mutex };
@@ -95,6 +111,8 @@ Json::Value Session::snapshot() const
 	data[ "version" ] = 1;
 	data[ "pending" ] = Json::Value { Json::arrayValue };
 	data[ "explored" ] = Json::Value { Json::arrayValue };
+	data[ "results" ] = m_results;
+	data[ "failed" ] = m_failed.load();
 	for ( const auto& entry : m_pending )
 	{
 		Json::Value value { Json::objectValue };
@@ -146,6 +164,10 @@ std::shared_ptr< Session > Session::restore( Downloader downloader, const Json::
 
 		session->m_explored.insert( key.asString() );
 	}
+
+	if ( data[ "results" ].isArray() ) session->m_results = data[ "results" ];
+
+	if ( data[ "failed" ].isBool() ) session->m_failed = data[ "failed" ].asBool();
 
 	return session;
 }

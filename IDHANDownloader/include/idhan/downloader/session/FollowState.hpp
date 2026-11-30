@@ -36,6 +36,7 @@ class FollowState
 	folly::coro::Task<> waitImports();
 	void imported( const ImportOutcome& outcome );
 	void finish( std::string_view status, std::string_view error = {} );
+	[[nodiscard]] Json::Value result();
 	folly::coro::Task< Json::Value > wait();
 };
 

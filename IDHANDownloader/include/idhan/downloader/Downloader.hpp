@@ -39,7 +39,8 @@ class Downloader
 	[[nodiscard]] folly::coro::Task<> runSession(
 		std::shared_ptr< Session > session,
 		std::shared_ptr< ParserHost > host,
-		UnmatchedURL unmatched = UnmatchedURL::return_unhandled ) const;
+		UnmatchedURL unmatched = UnmatchedURL::return_unhandled,
+		bool keep_open = false ) const;
 
 	[[nodiscard]] URLIdentity identify( std::string_view url ) const;
 

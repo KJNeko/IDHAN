@@ -76,6 +76,12 @@ void FollowState::finish( const std::string_view status, const std::string_view 
 	if ( ready ) ready->post();
 }
 
+Json::Value FollowState::result()
+{
+	const std::lock_guard lock { m_mutex };
+	return m_result.value();
+}
+
 folly::coro::Task< Json::Value > FollowState::wait()
 {
 	folly::coro::Baton* ready {};

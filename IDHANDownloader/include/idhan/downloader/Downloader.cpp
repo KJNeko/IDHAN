@@ -27,13 +27,11 @@ struct Downloader::State
 	ParserRegistry registry;
 	std::mutex registry_mutex;
 	js::JSExecutors executors;
-	std::vector< std::shared_ptr< ParserScript > > scripts;
 	std::vector< std::shared_ptr< ParserScript > > discoveries;
 
 	State( std::filesystem::path parser_dir, js::JSExecutors configured ) :
 	  registry( std::move( parser_dir ) ),
 	  executors( std::move( configured ) ),
-	  scripts( registry.scripts() ),
 	  discoveries( registry.discoveryScripts() )
 	{
 		if ( !executors.js || !executors.work )
@@ -298,10 +296,6 @@ struct Downloader::SessionRun
 
 	folly::coro::Task<> process( SessionEntry entry )
 	{
-		{
-			const std::lock_guard lock { session->m_mutex };
-			session->m_running.insert( entry.normalized_url );
-		}
 		const auto finished { folly::makeGuard(
 			[ this, &entry ]
 			{
@@ -332,12 +326,12 @@ struct Downloader::SessionRun
 		{
 			session->m_failed = true;
 			const auto error { result.exception().what() };
-			entry.completion->finish( "failed", std::string_view { error.data(), error.size() } );
+			session->finish( entry, "failed", std::string_view { error.data(), error.size() } );
 			spdlog::error( "Downloader parser failed: {}", error.c_str() );
 			co_return;
 		}
 
-		entry.completion->finish( result.value() ? "completed" : "unsupported" );
+		session->finish( entry, result.value() ? "completed" : "unsupported" );
 	}
 
 	bool hasPendingParserWork() const
@@ -350,10 +344,9 @@ struct Downloader::SessionRun
 		return false;
 	}
 
-	static folly::coro::Task<> run( std::shared_ptr< SessionRun > execution )
+	static folly::coro::Task<> run( std::shared_ptr< SessionRun > execution, const bool keep_open )
 	{
 		auto& queue { *execution->session };
-		for ( const auto& script : execution->owner->scripts ) (void)execution->parserFor( *script );
 		folly::coro::AsyncScope work;
 		for ( ;; )
 		{
@@ -367,7 +360,8 @@ struct Downloader::SessionRun
 				co_await folly::coro::co_reschedule_on_current_executor;
 			}
 
-			if ( execution->active == 0 && !execution->hasPendingParserWork() ) break;
+			const bool stopping { !keep_open || queue.m_stopping.load() };
+			if ( stopping && execution->active == 0 && !execution->hasPendingParserWork() ) break;
 
 			co_await *queue.m_changed;
 		}
@@ -394,12 +388,13 @@ static folly::coro::Task<> runScheduledSession( folly::Executor::KeepAlive<> exe
 folly::coro::Task<> Downloader::runSession(
 	std::shared_ptr< Session > session,
 	std::shared_ptr< ParserHost > host,
-	const UnmatchedURL unmatched ) const
+	const UnmatchedURL unmatched,
+	const bool keep_open ) const
 {
 	if ( !session || !host ) throw std::invalid_argument { "Downloader requires a session and parser host" };
 
 	auto execution { std::make_shared< SessionRun >( m_state, std::move( session ), std::move( host ), unmatched ) };
-	return runScheduledSession( m_state->executors.js, SessionRun::run( std::move( execution ) ) );
+	return runScheduledSession( m_state->executors.js, SessionRun::run( std::move( execution ), keep_open ) );
 }
 
 URLIdentity Downloader::identify( const std::string_view url ) const
