@@ -24,9 +24,19 @@ struct[ [= http::SchemaName { "TagDomain" }] ] TagDomainInfo
 	[[= http::Name { "domain_name" }]] std::string name;
 };
 
+struct TagDomainCreation
+{
+	TagDomainInfo domain;
+	bool created;
+};
+
 [[nodiscard]] runtime::Task< std::optional< TagDomainInfo > > findTagDomain( TagDomainID id, db::DBContext& db );
 
 [[nodiscard]] runtime::Task< std::optional< TagDomainInfo > > findTagDomain( std::string_view name, db::DBContext& db );
+
+[[nodiscard]] runtime::Task< std::optional< TagDomainCreation > > ensureTagDomain(
+	std::string name,
+	db::DBContext& db );
 
 [[nodiscard]] runtime::Task< std::vector< TagDomainInfo > > listTagDomains( db::DBContext& db );
 

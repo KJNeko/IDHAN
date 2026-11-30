@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "ParserHost.hpp"
+#include "SessionPersistence.hpp"
 
 namespace idhan::downloader
 {
@@ -25,27 +26,70 @@ void FollowState::markAwaited()
 	if ( changed ) changed->post();
 }
 
-void FollowState::beginImport()
+void FollowState::beginWork()
 {
-	const std::lock_guard lock { m_mutex };
-	if ( m_result ) throw std::runtime_error { "Download task has completed" };
-
-	if ( m_pending_imports++ == 0 ) m_imports_ready.reset();
+	if ( !tryBeginWork() ) throw std::runtime_error { "Download task has completed" };
 }
 
-void FollowState::endImport()
+bool FollowState::tryBeginWork()
 {
 	const std::lock_guard lock { m_mutex };
-	if ( --m_pending_imports == 0 ) m_imports_ready.post();
+	if ( m_result ) return false;
+
+	if ( m_pending_work == 0 ) m_work_ready = std::make_shared< folly::coro::Baton >();
+
+	++m_pending_work;
+	return true;
 }
 
-folly::coro::Task<> FollowState::waitImports()
+void FollowState::endWork()
 {
+	std::shared_ptr< folly::coro::Baton > ready;
 	{
 		const std::lock_guard lock { m_mutex };
-		if ( m_pending_imports == 0 ) co_return;
+		if ( --m_pending_work == 0 ) ready = std::move( m_work_ready );
 	}
-	co_await m_imports_ready;
+	if ( ready ) ready->post();
+}
+
+void FollowState::failWork( std::string error )
+{
+	const std::lock_guard lock { m_mutex };
+	if ( m_work_error.empty() ) m_work_error = std::move( error );
+}
+
+folly::coro::Task< std::string > FollowState::waitForWork()
+{
+	for ( ;; )
+	{
+		std::shared_ptr< folly::coro::Baton > ready;
+		{
+			const std::lock_guard lock { m_mutex };
+			if ( m_pending_work == 0 ) co_return m_work_error;
+
+			ready = m_work_ready;
+		}
+		co_await *ready;
+	}
+}
+
+void FollowState::setPersistence( std::shared_ptr< SessionPersistence > persistence, const DownloadSessionUrlID id )
+{
+	m_persistence = std::move( persistence );
+	m_id = id;
+}
+
+folly::coro::Task<> FollowState::commitImport( const ImportOutcome& outcome )
+{
+	if ( m_persistence ) co_await m_persistence->recordImport( m_id, outcome );
+
+	imported( outcome );
+}
+
+folly::coro::Task<> FollowState::selectParser( std::string parser, std::string url_class, std::string origin )
+{
+	if ( m_persistence )
+		co_await m_persistence->selectParser( m_id, std::move( parser ), std::move( url_class ), std::move( origin ) );
 }
 
 void FollowState::imported( const ImportOutcome& outcome )
@@ -76,10 +120,12 @@ void FollowState::finish( const std::string_view status, const std::string_view 
 	if ( ready ) ready->post();
 }
 
-Json::Value FollowState::result()
+Json::Value FollowState::imports()
 {
 	const std::lock_guard lock { m_mutex };
-	return m_result.value();
+	if ( m_result ) return std::as_const( *m_result )[ "imports" ];
+
+	return m_imports;
 }
 
 folly::coro::Task< Json::Value > FollowState::wait()

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -14,11 +15,13 @@
 #include <vector>
 
 #include "Downloader.hpp"
+#include "IDHANTypes.hpp"
 
 namespace idhan::downloader
 {
 
 class FollowState;
+class SessionPersistence;
 
 struct SessionEntry
 {
@@ -30,6 +33,10 @@ struct SessionEntry
 	std::string url_class {};
 	std::string origin {};
 	bool deferred {};
+	DownloadSessionUrlID id {};
+	DownloadSessionUrlID parent_id {};
+	std::string comparison_key {};
+	bool parser_discovered {};
 };
 
 struct SessionProgress
@@ -38,38 +45,50 @@ struct SessionProgress
 	std::size_t running;
 	bool failed;
 	Json::Value results;
+	Json::Value urls;
 };
 
 class Session
 {
+	struct RunningUrl
+	{
+		std::string url;
+		std::shared_ptr< FollowState > completion;
+	};
+
 	Downloader m_downloader;
+	std::shared_ptr< SessionPersistence > m_persistence;
 	mutable std::mutex m_mutex;
 	std::deque< SessionEntry > m_pending;
 	std::unordered_set< std::string > m_explored;
-	std::unordered_set< std::string > m_running;
-	Json::Value m_results { Json::arrayValue };
+	std::map< DownloadSessionUrlID, RunningUrl > m_running;
+	Json::Value m_urls { Json::arrayValue };
 	std::shared_ptr< folly::coro::Baton > m_changed { std::make_shared< folly::coro::Baton >() };
 	std::atomic_bool m_stopping {};
 	std::atomic_bool m_failed {};
 
 	friend class Downloader;
 
+	void identify( SessionEntry& entry ) const;
+	void track( SessionEntry& entry, const char* status );
+	Json::Value& url( DownloadSessionUrlID id );
+
   public:
 
 	Session( Downloader downloader, std::vector< std::string > roots );
+	Session( Downloader downloader, std::shared_ptr< SessionPersistence > persistence );
 
 	[[nodiscard]] bool enqueue( SessionEntry entry );
+	void schedule( SessionEntry entry );
 	[[nodiscard]] std::optional< SessionEntry > claim();
 	void requestStop();
 	[[nodiscard]] bool hasPending() const;
 
 	[[nodiscard]] bool failed() const noexcept { return m_failed; }
 
-	void retainDeferred( SessionEntry entry );
+	void retainDeferred( SessionEntry entry, std::string_view error );
 	void finish( const SessionEntry& entry, std::string_view status, std::string_view error = {} );
 	[[nodiscard]] SessionProgress progress() const;
-	[[nodiscard]] Json::Value snapshot() const;
-	[[nodiscard]] static std::shared_ptr< Session > restore( Downloader downloader, const Json::Value& data );
 	[[nodiscard]] std::size_t exploredCount() const;
 };
 

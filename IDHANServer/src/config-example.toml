@@ -60,7 +60,7 @@ render_threads = 2
 scan_concurrency = 12
 
 [downloader]
-enabled = false
+#enabled = true
 #force_download = false
 #parser_path = "./downloaders/parsers"
 #watch_scripts = true

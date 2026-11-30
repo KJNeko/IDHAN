@@ -1,12 +1,14 @@
 #include "Session.hpp"
 
+#include <ada.h>
 #include <algorithm>
+#include <limits>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <utility>
 
 #include "session/FollowState.hpp"
-#include "session/SessionRequests.hpp"
+#include "session/SessionPersistence.hpp"
 
 namespace idhan::downloader
 {
@@ -17,32 +19,82 @@ Session::Session( Downloader downloader, std::vector< std::string > roots ) :
 	for ( auto& root : roots ) (void)enqueue( { .url = std::move( root ), .tags = {} } );
 }
 
-bool Session::enqueue( SessionEntry entry )
+Session::Session( Downloader downloader, std::shared_ptr< SessionPersistence > persistence ) :
+  m_downloader( std::move( downloader ) ),
+  m_persistence( std::move( persistence ) )
+{}
+
+void Session::identify( SessionEntry& entry ) const
 {
 	auto identity { m_downloader.identify( entry.url ) };
 	entry.normalized_url = std::move( identity.normalized );
+	if ( entry.comparison_key.empty() ) entry.comparison_key = std::move( identity.comparison_key );
+
 	if ( entry.parser.empty() )
 	{
 		entry.parser = std::move( identity.parser );
 		entry.url_class = std::move( identity.url_class );
 		entry.origin = std::move( identity.origin );
 	}
-	const std::lock_guard lock { m_mutex };
-	auto [ added, inserted ] { m_explored.insert( std::move( identity.comparison_key ) ) };
-	if ( !inserted ) return false;
+}
 
+void Session::track( SessionEntry& entry, const char* status )
+{
+	if ( m_urls.size() == static_cast< Json::ArrayIndex >( std::numeric_limits< DownloadSessionUrlID >::max() ) )
+		throw std::overflow_error { "No more download URL IDs are available in this session" };
+
+	entry.id = static_cast< DownloadSessionUrlID >( m_urls.size() + 1 );
+	Json::Value node { Json::objectValue };
+	node[ "id" ] = entry.id;
+	if ( entry.parent_id ) node[ "parent_id" ] = entry.parent_id;
+
+	node[ "url" ] = entry.url;
+	node[ "status" ] = status;
+	node[ "imports" ] = Json::Value { Json::arrayValue };
+	m_urls.append( std::move( node ) );
+}
+
+Json::Value& Session::url( const DownloadSessionUrlID id )
+{
+	return m_urls[ static_cast< Json::ArrayIndex >( id - 1 ) ];
+}
+
+bool Session::enqueue( SessionEntry entry )
+{
+	identify( entry );
+	const std::lock_guard lock { m_mutex };
+	auto [ added, inserted ] { m_explored.insert( entry.comparison_key ) };
+	if ( !inserted )
+	{
+		if ( entry.parent_id ) track( entry, "already_explored" );
+
+		return false;
+	}
+
+	const auto previous_size { m_urls.size() };
 	try
 	{
+		track( entry, "queued" );
 		m_pending.push_back( std::move( entry ) );
 	}
 	catch ( ... )
 	{
+		m_urls.resize( previous_size );
 		m_explored.erase( added );
 		throw;
 	}
 
 	m_changed->post();
 	return true;
+}
+
+void Session::schedule( SessionEntry entry )
+{
+	{
+		const std::lock_guard lock { m_mutex };
+		m_pending.push_back( std::move( entry ) );
+	}
+	m_changed->post();
 }
 
 std::optional< SessionEntry > Session::claim()
@@ -56,7 +108,18 @@ std::optional< SessionEntry > Session::claim()
 	} ) };
 	if ( next == m_pending.end() ) return std::nullopt;
 
-	m_running.insert( next->normalized_url );
+	if ( !next->completion ) next->completion = std::make_shared< FollowState >( m_changed );
+
+	if ( m_persistence )
+		next->completion->setPersistence( m_persistence, next->id );
+	else
+	{
+		auto& node { url( next->id ) };
+		node[ "status" ] = "running";
+		node.removeMember( "error" );
+	}
+
+	m_running.emplace( next->id, RunningUrl { next->normalized_url, next->completion } );
 	auto entry { std::move( *next ) };
 	m_pending.erase( next );
 	return entry;
@@ -73,18 +136,32 @@ void Session::requestStop()
 	{
 		const std::lock_guard lock { m_mutex };
 		m_stopping = true;
-		for ( const auto& url : m_running )
+		for ( const auto& [ id, running ] : m_running )
 		{
-			const auto parsed { parseHttpUrl( url ) };
+			const auto parsed_e { ada::parse< ada::url_aggregator >( running.url ) };
+			if ( !parsed_e.has_value() ) continue;
+
+			const auto& parsed { parsed_e.value() };
 			spdlog::info( "Waiting for downloader invocation at {}{}", parsed.get_origin(), parsed.get_pathname() );
 		}
 	}
 	m_changed->post();
 }
 
-void Session::retainDeferred( SessionEntry entry )
+static void appendImports( Json::Value& node, const Json::Value& imports )
+{
+	auto& saved { node[ "imports" ] };
+	for ( const auto& imported : imports ) saved.append( imported );
+}
+
+void Session::retainDeferred( SessionEntry entry, const std::string_view error )
 {
 	const std::lock_guard lock { m_mutex };
+	auto& node { url( entry.id ) };
+	node[ "status" ] = "deferred";
+	node[ "error" ] = std::string { error };
+	appendImports( node, entry.completion->imports() );
+	m_running.erase( entry.id );
 	entry.deferred = true;
 	m_pending.push_back( std::move( entry ) );
 }
@@ -92,84 +169,39 @@ void Session::retainDeferred( SessionEntry entry )
 void Session::finish( const SessionEntry& entry, const std::string_view status, const std::string_view error )
 {
 	entry.completion->finish( status, error );
-	auto result { entry.completion->result() };
-	result[ "url" ] = entry.url;
 	const std::lock_guard lock { m_mutex };
-	m_results.append( std::move( result ) );
+	auto& node { url( entry.id ) };
+	node[ "status" ] = std::string { status };
+	if ( status == "failed" ) m_failed = true;
+
+	if ( !error.empty() ) node[ "error" ] = std::string { error };
+
+	appendImports( node, entry.completion->imports() );
+	m_running.erase( entry.id );
 }
 
 SessionProgress Session::progress() const
 {
 	const std::lock_guard lock { m_mutex };
-	return { m_pending.size(), m_running.size(), m_failed.load(), m_results };
-}
-
-Json::Value Session::snapshot() const
-{
-	const std::lock_guard lock { m_mutex };
-	Json::Value data { Json::objectValue };
-	data[ "version" ] = 1;
-	data[ "pending" ] = Json::Value { Json::arrayValue };
-	data[ "explored" ] = Json::Value { Json::arrayValue };
-	data[ "results" ] = m_results;
-	data[ "failed" ] = m_failed.load();
-	for ( const auto& entry : m_pending )
+	SessionProgress progress {
+		m_pending.size(), m_running.size(), m_failed.load(), Json::Value { Json::arrayValue }, m_urls
+	};
+	for ( auto& node : progress.urls )
 	{
-		Json::Value value { Json::objectValue };
-		value[ "url" ] = entry.url;
-		value[ "tags" ] = entry.tags;
-		if ( !entry.parser.empty() )
+		const auto active { m_running.find( node[ "id" ].asInt() ) };
+		if ( active != m_running.end() ) appendImports( node, active->second.completion->imports() );
+
+		const auto status { node[ "status" ].asString() };
+		if ( status == "completed" || status == "unsupported" || status == "failed" )
 		{
-			value[ "parser" ] = entry.parser;
-			value[ "urlClass" ] = entry.url_class;
-			value[ "origin" ] = entry.origin;
+			auto result { node };
+			result.removeMember( "id" );
+			result.removeMember( "parent_id" );
+			progress.results.append( std::move( result ) );
 		}
-		data[ "pending" ].append( std::move( value ) );
 	}
 
-	for ( const auto& key : m_explored ) data[ "explored" ].append( key );
-
-	return data;
-}
-
-std::shared_ptr< Session > Session::restore( Downloader downloader, const Json::Value& data )
-{
-	if ( !data.isObject() || data[ "version" ] != Json::Value { 1 } )
-		throw std::invalid_argument { "Unsupported downloader session snapshot" };
-
-	if ( !data[ "pending" ].isArray() || !data[ "explored" ].isArray() )
-		throw std::invalid_argument { "Invalid downloader session snapshot" };
-
-	auto session { std::make_shared< Session >( std::move( downloader ), std::vector< std::string > {} ) };
-	for ( const auto& entry : data[ "pending" ] )
-	{
-		if ( !entry.isObject() || !entry[ "url" ].isString() )
-			throw std::invalid_argument { "Invalid pending downloader URL" };
-
-		const auto& parser { entry[ "parser" ] };
-		const auto& url_class { entry[ "urlClass" ] };
-		const auto& origin { entry[ "origin" ] };
-		(void)session->enqueue( {
-			.url = entry[ "url" ].asString(),
-			.tags = entry[ "tags" ],
-			.parser = parser.isString() ? parser.asString() : std::string {},
-			.url_class = url_class.isString() ? url_class.asString() : std::string {},
-			.origin = origin.isString() ? origin.asString() : std::string {}
-		} );
-	}
-
-	for ( const auto& key : data[ "explored" ] )
-	{
-		if ( !key.isString() ) throw std::invalid_argument { "Invalid downloader URL history" };
-
-		session->m_explored.insert( key.asString() );
-	}
-
-	if ( data[ "results" ].isArray() ) session->m_results = data[ "results" ];
-
-	if ( data[ "failed" ].isBool() ) session->m_failed = data[ "failed" ].asBool();
-
-	return session;
+	return progress;
 }
 
 std::size_t Session::exploredCount() const

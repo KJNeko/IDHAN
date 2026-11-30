@@ -293,25 +293,7 @@ static runtime::Task< std::expected< void, http::Response > > addTagsToRecord(
 {
 	try
 	{
-		db::DBBindings bindings {};
-		bindings.bind( record_id );
-		bindings.bind( tag_ids );
-		bindings.bind( tag_domain_id );
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
-					SELECT
-					    $1,
-					    t,
-					    $3
-					FROM UNNEST($2) AS t
-					ON CONFLICT
-					    DO NOTHING
-				)SQL",
-				std::move( bindings ) )
-			.result();
+		co_await db::addRecordTagMappings( db, record_id, tag_ids, tag_domain_id );
 	}
 	catch ( const std::exception& e )
 	{

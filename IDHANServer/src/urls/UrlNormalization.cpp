@@ -5,6 +5,8 @@
 #include <format>
 #include <utility>
 
+#include "idhan/downloader/URLIdentity.hpp"
+
 namespace idhan::helpers
 {
 
@@ -40,33 +42,14 @@ std::expected< std::string, UrlNormalizationError > normalizeUrlSync( const std:
 		}
 	}
 
-	const std::string_view search { parsed->get_search() };
-	std::string query {};
-	if ( !search.empty() )
+	if ( parsed->get_search().empty() )
 	{
-		std::vector< std::pair< std::string, std::string_view > > fields {};
-		std::size_t start { 1 };
-		while ( start < search.size() )
-		{
-			const auto end { std::min( search.find( '&', start ), search.size() ) };
-			const auto field { search.substr( start, end - start ) };
-			start = end + 1;
-			if ( field.empty() ) continue;
-
-			ada::url_search_params parameter { "name=" + std::string { field.substr( 0, field.find( '=' ) ) } };
-			fields.emplace_back( std::string { parameter.get( "name" ).value_or( std::string_view {} ) }, field );
-		}
-
-		std::ranges::stable_sort( fields, {}, &std::pair< std::string, std::string_view >::first );
-		for ( const auto& [ name, field ] : fields )
-		{
-			query += query.empty() ? '?' : '&';
-			query += field;
-		}
+		parsed->set_search( "" );
+		return std::string { parsed->get_href() };
 	}
 
-	parsed->set_search( query );
-	return std::string { parsed->get_href() };
+	const auto normalized { downloader::normalizeQuery( std::move( *parsed ), true ) };
+	return std::string { normalized.get_href() };
 }
 
 runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > normalizeUrls(

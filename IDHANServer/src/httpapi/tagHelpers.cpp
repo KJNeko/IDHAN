@@ -59,6 +59,37 @@ runtime::Task< std::optional< TagDomainInfo > > findTagDomain( const std::string
 	co_return TagDomainInfo { .id = domain_id, .name = domain_name };
 }
 
+runtime::Task< std::optional< TagDomainCreation > > ensureTagDomain( std::string name, db::DBContext& db )
+{
+	auto existing { co_await findTagDomain( name, db ) };
+	if ( existing ) co_return TagDomainCreation { std::move( *existing ), false };
+
+	db::DBBindings bindings;
+	bindings.bind( name );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+		INSERT INTO tag_domains (domain_name)
+		VALUES ($1)
+		ON CONFLICT (domain_name) DO NOTHING
+		RETURNING tag_domain_id, domain_name
+	)SQL",
+				std::move( bindings ) )
+			.rows< TagDomainID, std::string >()
+	};
+	if ( !rows.empty() )
+	{
+		const auto& [ id, saved_name ] { rows.row( 0 ) };
+		co_return TagDomainCreation { { id, saved_name }, true };
+	}
+
+	existing = co_await findTagDomain( name, db );
+	if ( !existing ) co_return std::nullopt;
+
+	co_return TagDomainCreation { std::move( *existing ), false };
+}
+
 runtime::Task< std::vector< TagDomainInfo > > listTagDomains( db::DBContext& db )
 {
 	const auto rows{

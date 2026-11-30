@@ -211,7 +211,8 @@ js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 
 	mergeTags( tags, m_hooks.tags );
 	const auto target { parseHttpUrl( *url, &m_url ) };
-	auto state { m_hooks.enqueue( std::string { target.get_href() }, std::move( tags ) ) };
+	const auto runtime { js::IDHANJSRuntime::fromContext( context.get() ) };
+	auto state { m_hooks.enqueue( std::string { target.get_href() }, std::move( tags ), runtime ) };
 	return { context,
 	         js::convertFromNative( context.get(), std::make_shared< FollowAwaitable >( std::move( state ) ) ) };
 }
@@ -263,17 +264,17 @@ class ImportRegistration
 
 	explicit ImportRegistration( std::shared_ptr< FollowState > completion ) : m_completion( std::move( completion ) )
 	{
-		if ( m_completion ) m_completion->beginImport();
+		if ( m_completion ) m_completion->beginWork();
 	}
 
 	~ImportRegistration()
 	{
-		if ( m_completion ) m_completion->endImport();
+		if ( m_completion ) m_completion->endWork();
 	}
 
-	void imported( const ImportOutcome& outcome )
+	folly::coro::Task<> imported( const ImportOutcome& outcome )
 	{
-		if ( m_completion ) m_completion->imported( outcome );
+		if ( m_completion && !outcome.reported ) co_await m_completion->commitImport( outcome );
 	}
 };
 
@@ -283,7 +284,9 @@ static folly::coro::Task< ImportOutcome > importFromSession(
 	std::unique_ptr< ImportRegistration > registration )
 {
 	const auto outcome { co_await host->importFile( std::move( file ) ) };
-	registration->imported( outcome );
+	co_await registration->imported( outcome );
+	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
+
 	co_return outcome;
 }
 
@@ -317,7 +320,7 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	mergeTags( description[ "tags" ], m_hooks.tags );
 	auto task { importFromSession(
 		host,
-		ParserImport { std::move( blob ), std::move( name ), std::move( description ) },
+		ParserImport { std::move( blob ), std::move( name ), std::move( description ), m_hooks.completion },
 		std::make_unique< ImportRegistration >( m_hooks.completion ) ) };
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
 }

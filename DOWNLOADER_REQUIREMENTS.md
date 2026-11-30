@@ -49,15 +49,14 @@
 - Drain running parsers and their native work. Resume queued children as soon as a parser awaits them. Leave other
   follows pending and report running invocations.
 - During shutdown, defer requests waiting on a host cooldown and save their unfinished invocations for replay.
-- Once drained, atomically save pending entries in queue order along with host cooldown deadlines, backoff, and
-  recent request starts. Restore host limits before starting workers and count time spent offline toward cooldowns.
-  Report save failures.
-- Save pending work by session in a versioned format. Keep URL, inherited tags, and parser ID when selected. Save URL
-  class and site origin when needed for dispatch.
-- Restore pending entries and session URL history before starting workers. Completed URLs stay in the history for
-  deduplication.
-- Persistence covers orderly shutdown. Crashes or forced exits can lose pending work. QuickJS checkpoints and snapshots
-  are out of scope.
+- Commit server session changes, URL submissions, and record associations to PostgreSQL during operation. Keep the
+  normalized URL, original request URL, comparison key, inherited tags, and selected parser, URL class, and site origin.
+- Restore pending work in queue order and requeue interrupted invocations before starting workers. Completed URLs stay
+  in
+  the history for deduplication. Replayed invocations start from the beginning of the URL and retain saved imports.
+- Save host cooldown deadlines, backoff, and recent request starts on orderly shutdown. Restore host limits before
+  starting workers and count time spent offline toward cooldowns. Report save failures.
+- QuickJS checkpoints and snapshots are out of scope.
 - Integration checks. An awaited follow chain completes in a shared parser instance. Shutdown drains awaited children
   and restores other follows with their tags.
 

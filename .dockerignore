@@ -50,3 +50,26 @@ docker-compose*.yml
 
 # Client library (BUILD_IDHAN_CLIENT=OFF in Docker build)
 IDHANClient/
+
+# Desktop tools (importer, downloader manager, and helper scripts are disabled in the Docker build)
+tools/
+
+# Postgres image has its own build context
+docker/
+
+# Local tooling, credentials, and environments
+.agents/
+.air/
+.aws/
+.benchmarks/
+.claude/
+.codex/
+.run/
+.venv/
+.clangd
+.clang-format
+.clang-format-ignore
+.gitignore
+.gitmodules
+LICENSE
+run-dev-remote.sh

@@ -4,7 +4,8 @@
 #include <stdexcept>
 #include <utility>
 
-#include "idhan/downloader/DownloadService.hpp"
+#include "downloader/DownloadService.hpp"
+#include "idhan/db/DBError.hpp"
 
 namespace idhan::httpapi
 {
@@ -43,8 +44,7 @@ http::HTTPTask< http::JsonResult< DownloadSessionResponse > > createDownloadSess
 	try
 	{
 		const bool queued { !body.value.urls.empty() };
-		auto name { std::move( body.value.name ).value_or( "Download session" ) };
-		auto session { service->create( std::move( name ), std::move( body.value.urls ) ) };
+		auto session { co_await service->create( std::move( body.value.name ), std::move( body.value.urls ) ) };
 		co_return http::JsonResponse< DownloadSessionResponse > {
 			{ session.id, std::move( session.name ), queued, session.is_subscription }
 		};
@@ -53,6 +53,12 @@ http::HTTPTask< http::JsonResult< DownloadSessionResponse > > createDownloadSess
 	{
 		co_return http::Response::error( 400, error.what() );
 	}
+	catch ( const db::DBConstraintError& error )
+	{
+		if ( error.diagnostics().constraint != "download_sessions_name_lower_idx" ) throw;
+
+		co_return http::Response::error( 409, "A download session with that name already exists" );
+	}
 }
 
 http::HTTPTask< http::JsonResult< std::vector< DownloadSessionSummary > > > listDownloadSessions()
@@ -60,7 +66,7 @@ http::HTTPTask< http::JsonResult< std::vector< DownloadSessionSummary > > > list
 	auto* service { download_service.load() };
 	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
 
-	auto sessions { service->list() };
+	auto sessions { co_await service->list() };
 	std::vector< DownloadSessionSummary > response;
 	response.reserve( sessions.size() );
 	for ( auto& session : sessions )
@@ -76,7 +82,7 @@ http::HTTPTask< http::JsonResult< DownloadSessionStatusResponse > > downloadSess
 	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
 
 	const auto id { *context.parameters().scalar< DownloadSessionID >( "session_id" ) };
-	auto session { service->status( id ) };
+	auto session { co_await service->status( id ) };
 	if ( !session ) co_return http::Response::error( 404, "Download session not found" );
 
 	auto& [ info, progress ] { *session };
@@ -89,7 +95,8 @@ http::HTTPTask< http::JsonResult< DownloadSessionStatusResponse > > downloadSess
 		  progress.pending,
 		  progress.running,
 		  progress.failed,
-		  { Json::writeString( writer, progress.results ) } }
+		  { Json::writeString( writer, progress.results ) },
+		  { Json::writeString( writer, progress.urls ) } }
 	};
 }
 
@@ -103,7 +110,7 @@ http::HTTPTask< http::JsonResult< DownloadSessionUrlsResponse > > addDownloadSes
 	const auto id { *context.parameters().scalar< DownloadSessionID >( "session_id" ) };
 	try
 	{
-		const auto queued_e { service->addUrls( id, std::move( body.value.urls ) ) };
+		const auto queued_e { co_await service->addUrls( id, std::move( body.value.urls ) ) };
 		if ( !queued_e.has_value() ) co_return sessionMutationError( queued_e.error() );
 
 		const auto& queued { queued_e.value() };
@@ -122,7 +129,7 @@ http::HTTPTask< std::variant< http::EmptyResponse<>, http::Response > > deleteDo
 	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
 
 	const auto id { *context.parameters().scalar< DownloadSessionID >( "session_id" ) };
-	const auto removed_e { service->remove( id ) };
+	const auto removed_e { co_await service->remove( id ) };
 	if ( !removed_e.has_value() ) co_return sessionMutationError( removed_e.error() );
 
 	co_return http::EmptyResponse<> {};

@@ -5,6 +5,7 @@
 #include <spdlog/spdlog.h>
 #pragma GCC diagnostic pop
 
+#include <csignal>
 #include <filesystem>
 #include <memory>
 #include <thread>
@@ -80,8 +81,7 @@ class ServerContext
 	ServerContext( const ConnectionArguments& arguments );
 
 	static std::shared_ptr< spdlog::logger > createLogger( const ConnectionArguments& arguments );
-	void run();
-	void submitDownloadSession( std::vector< std::string > urls );
+	void run( const sigset_t& shutdown_signals );
 
 	~ServerContext();
 };

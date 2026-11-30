@@ -26,6 +26,7 @@ services:
         CMAKE_BUILD_TYPE: "Debug"
     environment:
       IDHAN_DATABASE_HOST: postgres
+      IDHAN_DOWNLOADER_ENABLED: "true"
       IDHAN_DATABASE_USER: idhan
       IDHAN_DATABASE_PASSWORD: idhan
       IDHAN_DATABASE_DATABASE: idhan-test

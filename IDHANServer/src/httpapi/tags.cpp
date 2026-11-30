@@ -425,41 +425,19 @@ http::HTTPTask< http::JsonResult< TagDomainInfo > > createTagDomain( db::DBConte
 		co_return http::Response::error( 400, e.what() );
 	}
 
-	const auto existing { co_await findTagDomain( name, db ) };
-	if ( existing.has_value() )
+	auto result { co_await ensureTagDomain( std::string { name }, db ) };
+	if ( !result )
+		co_return http::Response::error( 500, std::format( "Error creating new domain with name {}", name ) );
+
+	if ( !result->created )
 	{
 		log::debug( "Found existing tag domain with name '{}'", name );
 
-		co_return http::serializeResponse( http::JsonResponse< TagDomainInfo, 409 > { existing.value() } );
+		co_return http::serializeResponse( http::JsonResponse< TagDomainInfo, 409 > { std::move( result->domain ) } );
 	}
 
-	db::DBBindings bindings {};
-	bindings.bind( std::string { name } );
-
-	const auto rows {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					INSERT INTO tag_domains (domain_name)
-					    VALUES ($1)
-					RETURNING tag_domain_id
-				)SQL",
-					 std::move( bindings ) )
-				 .rows< TagDomainID >()
-	};
-
-	if ( rows.empty() )
-		co_return http::Response::error( 500, std::format( "Error creating new domain with name {}", name ) );
-
-	const auto domain_id { std::get< 0 >( rows.row( 0 ) ) };
-	log::debug( "Created tag domain '{}' as id {}", name, domain_id );
-
-	const auto created { co_await findTagDomain( domain_id, db ) };
-	if ( !created )
-		co_return http::Response::error( 500, std::format( "Error creating new domain with name {}", name ) );
-
-	co_return http::JsonResponse< TagDomainInfo > { created.value() };
+	log::debug( "Created tag domain '{}' as id {}", name, result->domain.id );
+	co_return http::JsonResponse< TagDomainInfo > { std::move( result->domain ) };
 }
 
 http::HTTPTask< http::JsonResult< std::vector< TagDomainInfo > > > getTagDomains(

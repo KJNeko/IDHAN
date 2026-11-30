@@ -81,4 +81,27 @@ runtime::Task< std::expected< RecordID, std::string > > ensureRecord(
 	co_return co_await createRecordWith( sha256, transaction );
 }
 
+runtime::Task<> addRecordTagMappings(
+	DBContext& db,
+	const RecordID record_id,
+	const std::vector< TagID >& tag_ids,
+	const TagDomainID tag_domain_id )
+{
+	DBBindings bindings;
+	bindings.bind( record_id );
+	bindings.bind( tag_ids );
+	bindings.bind( tag_domain_id );
+	co_await db
+		.query(
+			//language=postgresql
+			R"SQL(
+			INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
+			SELECT $1, tag_id, $3
+			FROM UNNEST($2) AS tags(tag_id)
+			ON CONFLICT DO NOTHING
+		)SQL",
+			std::move( bindings ) )
+		.result();
+}
+
 } // namespace idhan::db

@@ -85,12 +85,18 @@ std::expected< void, std::string > WorkerProcess::start()
 	const int child_end { channel->second.get() };
 
 	const pid_t parent_pid { ::getpid() };
+	sigset_t shutdown_signals {};
+	sigemptyset( &shutdown_signals );
+	sigaddset( &shutdown_signals, SIGINT );
+	sigaddset( &shutdown_signals, SIGTERM );
 
 	const pid_t pid { ::fork() };
 	if ( pid < 0 ) return std::unexpected( std::format( "fork failed: {}", std::strerror( errno ) ) );
 
 	if ( pid == 0 )
 	{
+		if ( ::sigprocmask( SIG_UNBLOCK, &shutdown_signals, nullptr ) < 0 ) ::_exit( 126 );
+
 		if ( child_end == CHILD_CHANNEL_FD )
 		{
 			if ( ::fcntl( CHILD_CHANNEL_FD, F_SETFD, 0 ) < 0 ) ::_exit( 126 );

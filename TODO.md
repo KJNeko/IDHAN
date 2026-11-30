@@ -10,3 +10,8 @@
 - Handle partial io_uring mapping failures and fall back to synchronous I/O. The linked liburing initialization API can
   handle cleanup.
 - Share query normalization between the downloader and server, including the handling of a bare trailing `?`.
+
+# Other shit
+
+- Sort tags before insertion to allow for ON CONFLICT DO SELECT to not run into deadlocks
+- Sort other things that need the previous

@@ -20,17 +20,22 @@ class Blob;
 namespace idhan::downloader
 {
 
+class FollowState;
+
 struct ParserImport
 {
 	std::shared_ptr< const js::Blob > blob;
 	std::string filename;
 	Json::Value metadata;
+	std::shared_ptr< FollowState > completion {};
 };
 
 struct ImportOutcome
 {
 	bool existing {};
 	std::optional< RecordID > record_id {};
+	std::string metadata_error {};
+	bool reported {};
 };
 
 class ParserHost

@@ -7,6 +7,8 @@
 #include <pqxx/pqxx>
 #pragma GCC diagnostic pop
 
+#include <string>
+
 namespace idhan
 {
 
@@ -19,6 +21,7 @@ class ManagementConnection
   public:
 
 	ManagementConnection( const ConnectionArguments& arguments );
+	void acquireDownloaderLock( const std::string& schema );
 };
 
 } // namespace idhan

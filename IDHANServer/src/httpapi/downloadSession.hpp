@@ -53,6 +53,7 @@ struct DownloadSessionStatusResponse
 	std::size_t running;
 	bool failed;
 	http::JsonDocument results;
+	http::JsonDocument urls;
 };
 
 struct DownloadSessionUrlsResponse
@@ -62,9 +63,9 @@ struct DownloadSessionUrlsResponse
 
 void setDownloadSessionService( downloader::DownloadService* service ) noexcept;
 
-[[= http::Endpoint { proxygen::HTTPMethod::POST, "/download/session" }]]
-	[ [= http::Group { "Downloader" }] ] http::HTTPTask< http::JsonResult< DownloadSessionResponse > >
-		createDownloadSession( http::JsonBody< DownloadSessionRequest > body );
+[[= http::Endpoint { proxygen::HTTPMethod::POST, "/download/session" }]][ [= http::Group { "Downloader" }] ][
+	[= http::Output< http::ErrorResponse > { 409 }] ] http::HTTPTask< http::JsonResult< DownloadSessionResponse > >
+	createDownloadSession( http::JsonBody< DownloadSessionRequest > body );
 
 [[= http::Endpoint { proxygen::HTTPMethod::GET, "/download/session" }]]
 	[ [= http::Group { "Downloader" }] ] http::HTTPTask< http::JsonResult< std::vector< DownloadSessionSummary > > >

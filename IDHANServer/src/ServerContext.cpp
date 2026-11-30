@@ -23,8 +23,8 @@
 #include <folly/executors/SerialExecutor.h>
 
 #include "ConnectionArguments.hpp"
+#include "downloader/DownloadService.hpp"
 #include "downloader/ServerParserHost.hpp"
-#include "idhan/downloader/DownloadService.hpp"
 #include "NET_CONSTANTS.hpp"
 #include "auth/authKeys.hpp"
 #include "idhan/SHA256.hpp"
@@ -252,22 +252,21 @@ void ServerContext::startReplacementStack()
 	httpapi::registerNativeRoutes( routes, *m_db_context );
 	for ( auto& route : httpapi::hydrusRoutes( *m_db_context ) ) routes.add( std::move( route ) );
 
-	if ( config::getSilentDefault< bool >( "downloader", "enabled", false ) )
+	if ( config::getSilentDefault< bool >( "downloader", "enabled", true ) )
 	{
+		m_postgresql_management->acquireDownloaderLock( args.schema );
 		const auto parser_dir {
 			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
-		};
-		const auto queue_path {
-			config::getSilentDefault< std::string >( "downloader", "queue_path", "downloader-queue.json" )
 		};
 		m_download_executor = std::make_unique< folly::CPUThreadPoolExecutor >( 4 );
 		const auto work { folly::getKeepAliveToken( *m_download_executor ) };
 		const auto js_executor { folly::SerialExecutor::create( work ) };
 		m_downloads = std::make_unique< downloader::DownloadService >(
 			parser_dir,
-			queue_path,
 			js::JSExecutors { js_executor, work },
-			downloader::createServerParserHost( *m_db_context ) );
+			downloader::createServerParserHost( *m_db_context ),
+			*m_db_context );
+		folly::coro::co_withExecutor( js_executor, m_downloads->restore() ).start().get();
 	}
 
 	routes.seal();
@@ -321,29 +320,21 @@ ServerContext::ServerContext( const ConnectionArguments& arguments ) :
 	startReplacementStack();
 }
 
-void ServerContext::run()
+void ServerContext::run( const sigset_t& shutdown_signals )
 {
 	log::info( "Starting runtime" );
 
-	sigset_t signal_set {};
-	sigemptyset( &signal_set );
-	sigaddset( &signal_set, SIGINT );
-	sigaddset( &signal_set, SIGTERM );
-	pthread_sigmask( SIG_BLOCK, &signal_set, nullptr );
-
 	int received_signal {};
-	sigwait( &signal_set, &received_signal );
+	const int error { sigwait( &shutdown_signals, &received_signal ) };
+	if ( error != 0 )
+	{
+		log::error( "Could not wait for shutdown signals (error {})", error );
+		return;
+	}
 
 	log::info( "Received signal {}, shutting down", received_signal );
 
 	log::info( "Exiting runtime" );
-}
-
-void ServerContext::submitDownloadSession( std::vector< std::string > urls )
-{
-	if ( !m_downloads ) throw std::runtime_error { "Downloader is disabled" };
-
-	m_downloads->submit( std::move( urls ) );
 }
 
 ServerContext::~ServerContext()
@@ -362,7 +353,7 @@ ServerContext::~ServerContext()
 		}
 		catch ( const std::exception& error )
 		{
-			log::error( "Failed to save downloader sessions: {}", error.what() );
+			log::error( "Downloader shutdown failed: {}", error.what() );
 		}
 
 		m_downloads.reset();

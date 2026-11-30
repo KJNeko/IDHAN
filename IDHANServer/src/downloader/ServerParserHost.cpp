@@ -7,15 +7,19 @@
 #include <vector>
 
 #include "db/downloaderSecrets.hpp"
+#include "db/fileInfo.hpp"
+#include "db/records.hpp"
 #include "filesystem/hashFile.hpp"
 #include "httpapi/ImportBody.hpp"
 #include "httpapi/records.hpp"
 #include "httpapi/tagHelpers.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
+#include "idhan/downloader/session/FollowState.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "import/ImportFile.hpp"
 #include "splitTag.hpp"
+#include "urls/UrlNormalization.hpp"
 
 namespace idhan::downloader
 {
@@ -67,26 +71,10 @@ static runtime::Task<> associateTags(
 	if ( !ids_e.has_value() ) throw std::runtime_error { "Could not create downloaded file tags" };
 
 	const auto& ids { *ids_e };
-	db::DBBindings bindings;
-	bindings.bind( domain );
-	bindings.bind( record );
-	bindings.bind( ids );
-	co_await db
-		.query(
-			R"SQL(
-			WITH domain AS (
-				INSERT INTO tag_domains (domain_name)
-				VALUES ($1)
-				ON CONFLICT (domain_name) DO SELECT
-				RETURNING tag_domain_id
-			)
-			INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
-			SELECT $2, tag_id, domain.tag_domain_id
-			FROM domain CROSS JOIN UNNEST($3) AS tags(tag_id)
-			ON CONFLICT DO NOTHING
-		)SQL",
-			std::move( bindings ) )
-		.result();
+	const auto tag_domain { co_await httpapi::ensureTagDomain( domain, db ) };
+	if ( !tag_domain ) throw std::runtime_error { "Could not create downloaded file tag domain: " + domain };
+
+	co_await db::addRecordTagMappings( db, record, ids, tag_domain->domain.id );
 }
 
 class ServerParserHost final : public ParserHost
@@ -159,7 +147,28 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task<> learnHost( std::string, std::string, std::string ) override { co_return; }
 
-	folly::coro::Task< js::UrlLookupState > lookupUrl( std::string ) override { co_return js::UrlLookupState {}; }
+	folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) override
+	{
+		auto found { co_await db::recordsForUrl( m_db, url ) };
+		if ( !found.type )
+		{
+			auto normalized_e { helpers::normalizeUrlSync( url ) };
+			if ( normalized_e.has_value() )
+			{
+				auto& normalized { normalized_e.value() };
+				if ( normalized != url ) found = co_await db::recordsForUrl( m_db, std::move( normalized ) );
+			}
+		}
+
+		if ( !found.type ) co_return js::UrlLookupState {};
+
+		if ( *found.type == "file" )
+			co_return js::UrlLookupState { js::UrlKind::direct, true, !found.stored_record_ids.empty() };
+
+		if ( *found.type == "post" ) co_return js::UrlLookupState { js::UrlKind::post, true, false };
+
+		co_return js::UrlLookupState { js::UrlKind::unknown, true, false };
+	}
 
 	folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override
 	{
@@ -183,17 +192,31 @@ class ServerParserHost final : public ParserHost
 
 		if ( imported.status == Deleted ) throw std::runtime_error { "Downloaded file was previously deleted" };
 
-		co_await associateUrls( m_db, imported.record_id, file.metadata );
-		const auto& tags { std::as_const( file.metadata )[ "tags" ] };
-		if ( tags.isArray() ) co_await associateTags( m_db, imported.record_id, "downloader tags", tags );
-
-		if ( tags.isObject() )
+		ImportOutcome outcome { .existing = imported.status == Exists, .record_id = imported.record_id };
+		if ( file.completion )
 		{
-			for ( const auto& domain : tags.getMemberNames() )
-				co_await associateTags( m_db, imported.record_id, domain, tags[ domain ] );
+			co_await file.completion->commitImport( outcome );
+			outcome.reported = true;
 		}
 
-		co_return ImportOutcome { .existing = imported.status == Exists, .record_id = imported.record_id };
+		try
+		{
+			co_await associateUrls( m_db, imported.record_id, file.metadata );
+			const auto& tags { std::as_const( file.metadata )[ "tags" ] };
+			if ( tags.isArray() ) co_await associateTags( m_db, imported.record_id, "downloader tags", tags );
+
+			if ( tags.isObject() )
+			{
+				for ( const auto& domain : tags.getMemberNames() )
+					co_await associateTags( m_db, imported.record_id, domain, tags[ domain ] );
+			}
+		}
+		catch ( const std::exception& error )
+		{
+			outcome.metadata_error = error.what();
+		}
+
+		co_return outcome;
 	}
 };
 

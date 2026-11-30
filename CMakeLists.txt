@@ -39,6 +39,10 @@ elseif (BUILD_PTR_CORE_TESTS)
 	add_subdirectory(tools/HydrusImporter/ptr-core)
 endif ()
 
+if (BUILD_DOWNLOADER_MANAGER OR BUILD_IDHAN_TOOLS)
+	add_subdirectory(tools/DownloaderManager)
+endif ()
+
 if (BUILD_IDHAN_DOCS)
 	add_subdirectory(docs)
 endif ()

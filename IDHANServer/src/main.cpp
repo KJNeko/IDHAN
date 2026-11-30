@@ -1,8 +1,11 @@
 #include <folly/Singleton.h>
 
 #include <array>
+#include <csignal>
 #include <cstdlib>
 #include <malloc.h>
+#include <pthread.h>
+#include <system_error>
 
 #include "CommandLine.hpp"
 #include "ConnectionArguments.hpp"
@@ -121,8 +124,21 @@ void checkSystemLocale()
 	}
 }
 
+static sigset_t blockShutdownSignals()
+{
+	sigset_t signals {};
+	sigemptyset( &signals );
+	sigaddset( &signals, SIGINT );
+	sigaddset( &signals, SIGTERM );
+	const int error { pthread_sigmask( SIG_BLOCK, &signals, nullptr ) };
+	if ( error != 0 ) throw std::system_error { error, std::generic_category(), "Blocking shutdown signals" };
+
+	return signals;
+}
+
 int main( int argc, char** argv )
 {
+	const auto shutdown_signals { blockShutdownSignals() };
 	folly::SingletonVault::singleton()->registrationComplete();
 
 	using namespace idhan;
@@ -168,7 +184,7 @@ int main( int argc, char** argv )
 
 	idhan::ServerContext context { arguments };
 
-	context.run();
+	context.run( shutdown_signals );
 
 	idhan::log::info( "Shutting down..." );
 

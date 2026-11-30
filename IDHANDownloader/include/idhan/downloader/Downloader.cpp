@@ -17,6 +17,7 @@
 #include "session/FollowState.hpp"
 #include "session/ParserDispatcher.hpp"
 #include "session/ParserHost.hpp"
+#include "session/SessionPersistence.hpp"
 #include "session/SessionRequests.hpp"
 
 namespace idhan::downloader
@@ -92,6 +93,8 @@ static folly::coro::Task< bool > dispatchURL(
 		const auto& executors { runtime->executors().value() };
 		co_await folly::coro::co_withExecutor(
 			executors.work, host->learnHost( parser_id, discovered->origin, discovered->url_class ) );
+		if ( hooks.completion )
+			co_await hooks.completion->selectParser( parser_id, discovered->url_class, discovered->origin );
 	}
 
 	invocation.options = std::move( options );
@@ -223,18 +226,67 @@ struct Downloader::SessionRun
 		return parsers.emplace( &script, Parser { std::move( runtime ), std::move( dispatcher ) } ).first->second;
 	}
 
+	static folly::coro::Task<> persistFollow(
+		std::shared_ptr< Session > queue,
+		SessionEntry entry,
+		std::shared_ptr< FollowState > parent )
+	{
+		const auto finished { folly::makeGuard(
+			[ &parent ]
+			{
+				if ( parent ) parent->endWork();
+			} ) };
+		const auto completion { entry.completion };
+		try
+		{
+			queue->identify( entry );
+			entry.id = co_await queue->m_persistence->enqueue( entry );
+			if ( entry.id == 0 )
+			{
+				completion->finish( "already_explored" );
+				co_return;
+			}
+
+			queue->schedule( std::move( entry ) );
+		}
+		catch ( const std::exception& error )
+		{
+			if ( parent )
+				parent->failWork( error.what() );
+			else
+				spdlog::error( "Downloader follow could not be saved: {}", error.what() );
+
+			completion->finish( "failed", error.what() );
+		}
+	}
+
 	folly::coro::Task< bool > invoke( SessionEntry& entry )
 	{
 		InvocationHooks hooks {
 			.enqueue =
-				[ queue = std::weak_ptr< Session > { session } ]( std::string url, Json::Value tags )
+				[ queue = std::weak_ptr< Session > { session }, parent_id = entry.id, parent = entry.completion ](
+					std::string url, Json::Value tags, const std::shared_ptr< js::IDHANJSRuntime >& runtime )
 			{
 				const auto target { queue.lock() };
 				if ( !target ) throw std::runtime_error { "Download session has ended" };
 
 				const auto completion { std::make_shared< FollowState >( target->m_changed ) };
-				if ( !target->enqueue(
-						 { .url = std::move( url ), .tags = std::move( tags ), .completion = completion } ) )
+				SessionEntry child {
+					.url = std::move( url ), .tags = std::move( tags ), .completion = completion, .parent_id = parent_id
+				};
+				if ( target->m_persistence )
+				{
+					const bool track_parent { parent->tryBeginWork() };
+					auto release { folly::makeGuard(
+						[ &parent, track_parent ]
+						{
+							if ( track_parent ) parent->endWork();
+						} ) };
+					js::requireJS( runtime->schedule(
+						persistFollow( target, std::move( child ), track_parent ? parent : nullptr ) ) );
+					release.dismiss();
+				}
+				else if ( !target->enqueue( std::move( child ) ) )
 					completion->finish( "already_explored" );
 
 				return completion;
@@ -243,8 +295,8 @@ struct Downloader::SessionRun
 			.tags = entry.tags
 		};
 		const auto request_url { parseHttpUrl( entry.url ) };
-		bool discovered {};
-		if ( !entry.origin.empty() )
+		bool discovered { entry.parser_discovered };
+		if ( !discovered && !entry.origin.empty() )
 		{
 			const auto selected { parseHttpUrl( entry.origin ) };
 			discovered = selected.get_hostname() == request_url.get_hostname()
@@ -259,7 +311,6 @@ struct Downloader::SessionRun
 			};
 			if ( !available )
 			{
-				entry.completion->finish( "unsupported", "Saved parser or URL class is unavailable" );
 				spdlog::warn(
 					"Retaining download with unavailable parser {} and URL class {}", entry.parser, entry.url_class );
 				entry.deferred = true;
@@ -294,44 +345,87 @@ struct Downloader::SessionRun
 		co_return true;
 	}
 
-	folly::coro::Task<> process( SessionEntry entry )
+	folly::coro::Task<> finish( const SessionEntry& entry, std::string status, std::string error = {} )
 	{
-		const auto finished { folly::makeGuard(
-			[ this, &entry ]
-			{
-				{
-					const std::lock_guard lock { session->m_mutex };
-					session->m_running.erase( entry.normalized_url );
-				}
-				--active;
-				session->m_changed->post();
-			} ) };
-		if ( !entry.completion ) entry.completion = std::make_shared< FollowState >( session->m_changed );
-
-		const auto result { co_await folly::coro::co_awaitTry( invoke( entry ) ) };
-		co_await entry.completion->waitImports();
-		if ( result.hasException() )
+		if ( session->m_persistence )
 		{
-			if ( result.exception().is_compatible_with< network::RequestDeferred >() ) *request_deferred = true;
+			co_await session->m_persistence->finish( entry.id, status, error );
+			entry.completion->finish( status, error );
+		}
+		else
+			session->finish( entry, status, error );
+	}
+
+	folly::coro::Task<> processEntry( SessionEntry& entry )
+	{
+		if ( session->m_persistence )
+		{
+			const bool claimed { co_await session->m_persistence->claim( entry.id ) };
+			if ( !claimed )
+			{
+				entry.completion->finish( "failed", "Download URL is no longer queued" );
+				co_return;
+			}
 		}
 
-		if ( entry.deferred || *request_deferred )
+		const auto result { co_await folly::coro::co_awaitTry( invoke( entry ) ) };
+		const auto work_error { co_await entry.completion->waitForWork() };
+		const bool cooldown {
+			result.hasException()
+			&& ( *request_deferred || result.exception().is_compatible_with< network::RequestDeferred >() )
+		};
+
+		if ( entry.deferred || cooldown )
 		{
-			entry.completion->finish( "failed", "Host cooldown deferred the download until restart" );
-			session->retainDeferred( entry );
+			const auto* error { entry.deferred ? "Saved parser or URL class is unavailable" :
+			                                     "Host cooldown deferred the download until restart" };
+			if ( session->m_persistence ) co_await session->m_persistence->finish( entry.id, "deferred", error );
+
+			entry.completion->finish( entry.deferred ? "unsupported" : "failed", error );
+			if ( !session->m_persistence ) session->retainDeferred( std::move( entry ), error );
+
 			co_return;
 		}
 
 		if ( result.hasException() )
 		{
-			session->m_failed = true;
 			const auto error { result.exception().what() };
-			session->finish( entry, "failed", std::string_view { error.data(), error.size() } );
+			co_await finish( entry, "failed", std::string { error.data(), error.size() } );
 			spdlog::error( "Downloader parser failed: {}", error.c_str() );
 			co_return;
 		}
 
-		session->finish( entry, result.value() ? "completed" : "unsupported" );
+		if ( !work_error.empty() )
+		{
+			co_await finish( entry, "failed", work_error );
+			spdlog::error( "Downloader follow could not be saved: {}", work_error );
+			co_return;
+		}
+
+		co_await finish( entry, result.value() ? "completed" : "unsupported" );
+	}
+
+	folly::coro::Task<> process( SessionEntry entry )
+	{
+		const auto finished { folly::makeGuard(
+			[ this, id = entry.id ]
+			{
+				{
+					const std::lock_guard lock { session->m_mutex };
+					session->m_running.erase( id );
+				}
+				--active;
+				session->m_changed->post();
+			} ) };
+		try
+		{
+			co_await processEntry( entry );
+		}
+		catch ( const std::exception& error )
+		{
+			entry.completion->finish( "failed", error.what() );
+			spdlog::error( "Downloader URL {} could not update its state: {}", entry.id, error.what() );
+		}
 	}
 
 	bool hasPendingParserWork() const

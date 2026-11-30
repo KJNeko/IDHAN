@@ -158,10 +158,11 @@ folly::coro::Task<> importDirectUrl(
 	metadata[ "tags" ] = tags.isNull() ? Json::Value { Json::objectValue } : std::move( tags );
 	metadata[ "metadata" ] = Json::Value { Json::objectValue };
 	auto filename { metadata[ "filename" ].asString() };
-	const auto outcome {
-		co_await host->importFile( ParserImport { std::move( blob ), std::move( filename ), std::move( metadata ) } )
-	};
-	if ( completion ) completion->imported( outcome );
+	const auto outcome { co_await host->importFile(
+		ParserImport { std::move( blob ), std::move( filename ), std::move( metadata ), completion } ) };
+	if ( completion && !outcome.reported ) co_await completion->commitImport( outcome );
+
+	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 }
 
 } // namespace idhan::downloader
