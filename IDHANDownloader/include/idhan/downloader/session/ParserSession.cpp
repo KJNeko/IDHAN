@@ -23,6 +23,7 @@
 #include "idhan/io/IOUring.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
+#include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 
 namespace idhan::downloader
 {
@@ -286,25 +287,37 @@ static folly::coro::Task< ImportOutcome > importFromSession(
 	co_return outcome;
 }
 
-js::JSValueHandle ParserSession::importFile( std::shared_ptr< js::ImportableFile > file, js::JSValueHandle metadata )
-	const
+js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValueHandle metadata ) const
 {
-	if ( !file ) throw std::invalid_argument { "Import requires an ImportableFile" };
-
 	const auto& context { metadata.context() };
 	auto description { jsonFromJS( metadata ) };
 	if ( !description.isObject() ) throw std::invalid_argument { "Import metadata must be an object" };
 
 	const auto& filename { description[ "filename" ] };
-	auto name { filename.isString() ? filename.asString() : file->name() };
-	const auto blob { file->finish() };
+	std::string name { filename.isString() ? filename.asString() : "" };
+	std::shared_ptr< js::Blob > blob;
+	const auto* blob_handle { js::bindingHandle< js::Blob >( file.get() ) };
+	if ( blob_handle )
+	{
+		blob = blob_handle->m_instance;
+	}
+	else
+	{
+		const auto* file_handle { js::bindingHandle< js::ImportableFile >( file.context().get(), file.get() ) };
+		if ( !file_handle ) return { context, JS_EXCEPTION };
+
+		const auto& source { file_handle->m_instance };
+		if ( !filename.isString() ) name = source->name();
+
+		blob = source->finish();
+	}
 	if ( !blob ) throw std::invalid_argument { "The file has no contents" };
 
 	const auto& host { m_site->host() };
 	mergeTags( description[ "tags" ], m_hooks.tags );
 	auto task { importFromSession(
 		host,
-		ParserImport { blob->stream(), std::move( name ), std::move( description ) },
+		ParserImport { std::move( blob ), std::move( name ), std::move( description ) },
 		std::make_unique< ImportRegistration >( m_hooks.completion ) ) };
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
 }

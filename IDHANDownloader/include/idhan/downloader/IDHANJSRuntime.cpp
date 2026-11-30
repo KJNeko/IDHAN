@@ -68,11 +68,15 @@ IDHANJSRuntime::IDHANJSRuntime() : m_runtime( JS_NewRuntime(), RuntimeDeleter {}
 	m_job_error_handler = logJobError;
 }
 
-IDHANJSRuntime::IDHANJSRuntime( JSExecutors executors, std::weak_ptr< folly::coro::Baton > idle_notification ) :
+IDHANJSRuntime::IDHANJSRuntime(
+	JSExecutors executors,
+	std::weak_ptr< folly::coro::Baton > idle_notification,
+	std::shared_ptr< bool > request_deferred ) :
   IDHANJSRuntime()
 {
 	m_executors.emplace( std::move( executors ) );
 	m_idle_notification = std::move( idle_notification );
+	m_request_deferred = std::move( request_deferred );
 }
 
 IDHANJSRuntime::~IDHANJSRuntime()
@@ -111,6 +115,13 @@ std::shared_ptr< network::NetworkContext > IDHANJSRuntime::networkContext() cons
 void IDHANJSRuntime::enter() const noexcept
 {
 	JS_UpdateStackTop( m_runtime.get() );
+}
+
+void IDHANJSRuntime::recordTaskError( const folly::exception_wrapper& error ) noexcept
+{
+	if ( !m_request_deferred ) return;
+
+	if ( error.is_compatible_with< network::RequestDeferred >() ) *m_request_deferred = true;
 }
 
 std::expected< void, JSException > IDHANJSRuntime::schedule( folly::coro::Task<> task )

@@ -12,7 +12,8 @@
 #include "FollowState.hpp"
 #include "ParserHost.hpp"
 #include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
-#include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
+#include "idhan/downloader/bindings/file/Blob.hpp"
+#include "idhan/io/IOUring.hpp"
 
 namespace idhan::downloader
 {
@@ -145,7 +146,8 @@ folly::coro::Task<> importDirectUrl(
 {
 	const std::string href { url.get_href() };
 	auto body { co_await openResponseBody( std::move( network ), { .url = href }, host->userAgent() ) };
-	auto stream { std::make_shared< js::fetch::ReadableStream >( std::move( body ) ) };
+	auto file { co_await body->takeFile() };
+	auto blob { std::make_shared< js::Blob >( std::move( file ), std::string {} ) };
 	Json::Value metadata { Json::objectValue };
 	metadata[ "filename" ] = importFilename( url );
 	Json::Value source { Json::objectValue };
@@ -157,7 +159,7 @@ folly::coro::Task<> importDirectUrl(
 	metadata[ "metadata" ] = Json::Value { Json::objectValue };
 	auto filename { metadata[ "filename" ].asString() };
 	const auto outcome {
-		co_await host->importFile( ParserImport { std::move( stream ), std::move( filename ), std::move( metadata ) } )
+		co_await host->importFile( ParserImport { std::move( blob ), std::move( filename ), std::move( metadata ) } )
 	};
 	if ( completion ) completion->imported( outcome );
 }

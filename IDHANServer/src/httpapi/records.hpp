@@ -158,6 +158,11 @@ http::HTTPTask< http::JsonResult< std::vector< RecordNoteResponse > > > removeNo
 http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls( db::DBContext& db, http::RequestContext context );
 // clang-format on
 
+[[nodiscard]] runtime::Task<> mapRecordUrls(
+	db::DBContext& db,
+	RecordID record_id,
+	const std::vector< std::string >& urls );
+
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/{record_id}/urls/add"}]]
 [[= http::Group{"URLs"}]]

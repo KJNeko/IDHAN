@@ -27,7 +27,7 @@ struct SessionEntry
 	std::string parser {};
 	std::string url_class {};
 	std::string origin {};
-	bool unavailable {};
+	bool deferred {};
 };
 
 class Session
@@ -54,7 +54,7 @@ class Session
 
 	[[nodiscard]] bool failed() const noexcept { return m_failed; }
 
-	void retainUnavailable( SessionEntry entry );
+	void retainDeferred( SessionEntry entry );
 	[[nodiscard]] Json::Value snapshot() const;
 	[[nodiscard]] static std::shared_ptr< Session > restore( Downloader downloader, const Json::Value& data );
 	[[nodiscard]] std::size_t exploredCount() const;

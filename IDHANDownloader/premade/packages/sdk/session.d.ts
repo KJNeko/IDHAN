@@ -107,5 +107,5 @@ export interface Session extends DomainContext {
 
 	downloadFile(url: string, referer?: string): Promise<ImportableFile>;
 
-	import(file: ImportableFile, metadata: FileImport): Promise<ImportOutcome>;
+	import(file: Blob | ImportableFile, metadata: FileImport): Promise<ImportOutcome>;
 }

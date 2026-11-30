@@ -600,81 +600,38 @@ static http::HTTPTask< http::Response > searchFiles(
 	};
 	if ( !existing.empty() ) co_return std::get< 0 >( existing.row( 0 ) );
 
-	const auto domain { helpers::extractDomain( url ) };
-
-	db::DBBindings domain_bindings {};
-	domain_bindings.bind( domain );
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
-				INSERT INTO url_domains (url_domain)
-				    VALUES ($1)
-				ON CONFLICT (url_domain)
-				    DO NOTHING
-			)SQL",
-			std::move( domain_bindings ) )
-		.result();
-
-	db::DBBindings domain_lookup_bindings {};
-	domain_lookup_bindings.bind( domain );
-	const auto domain_rows {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    url_domain_id
-					FROM url_domains
-					WHERE url_domain = $1
-				)SQL",
-					 std::move( domain_lookup_bindings ) )
-				 .rows< UrlDomainID >()
-	};
-	if ( domain_rows.empty() )
-		co_return std::unexpected(
-			http::Response::error( 500, std::format( "Failed to create URL domain for {}", url ) ) );
-
-	const auto url_domain_id { std::get< 0 >( domain_rows.row( 0 ) ) };
-
 	db::DBBindings insert_bindings {};
 	insert_bindings.bind( url );
-	insert_bindings.bind( url_domain_id );
-	const auto inserted {
+	insert_bindings.bind( helpers::extractDomain( url ) );
+	const auto rows {
 		co_await db
 			.query(
 				//language=postgresql
 				R"SQL(
+					WITH domain AS (
+					    INSERT INTO url_domains (url_domain)
+					        VALUES ($2)
+					    ON CONFLICT (url_domain)
+					        DO SELECT
+					    RETURNING url_domain_id)
 					INSERT INTO urls (url, url_domain_id)
-					    VALUES ($1, $2)
-					ON CONFLICT
-					    DO NOTHING
+					SELECT
+					    $1,
+					    url_domain_id
+					FROM domain
+					ON CONFLICT (url)
+					    DO SELECT
 					RETURNING url_id
 				)SQL",
 				std::move( insert_bindings ) )
 			.rows< UrlID >()
 	};
-	if ( !inserted.empty() ) co_return std::get< 0 >( inserted.row( 0 ) );
 
-	db::DBBindings retry_bindings {};
-	retry_bindings.bind( url );
-	const auto retry {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    url_id
-					FROM urls
-					WHERE url = $1
-				)SQL",
-					 std::move( retry_bindings ) )
-				 .rows< UrlID >()
-	};
-	if ( !retry.empty() ) co_return std::get< 0 >( retry.row( 0 ) );
+	if ( rows.empty() )
+		co_return std::unexpected(
+			http::Response::error( 500, std::format( "Was unable to create or find url {}", url ) ) );
 
-	co_return std::unexpected(
-		http::Response::error( 500, std::format( "Was unable to create or find url {}", url ) ) );
+	co_return std::get< 0 >( rows.row( 0 ) );
 }
 
 static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::RequestContext context )

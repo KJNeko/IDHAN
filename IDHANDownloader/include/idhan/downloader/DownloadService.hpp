@@ -14,6 +14,7 @@ namespace idhan::downloader
 
 class DownloadService
 {
+	std::shared_ptr< network::NetworkContext > m_network;
 	Downloader m_downloader;
 	std::shared_ptr< ParserHost > m_host;
 	std::filesystem::path m_queue_path;

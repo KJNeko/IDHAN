@@ -81,8 +81,6 @@ class [[nodiscard]] FileIOUring
 	std::filesystem::path m_path;
 	bool m_readonly { true };
 
-	[[nodiscard]] IOUring::NativeHandle nativeHandle() const;
-
 	FGL_DELETE_COPY( FileIOUring );
 
   public:
@@ -96,6 +94,7 @@ class [[nodiscard]] FileIOUring
 	~FileIOUring();
 	FGL_DEFAULT_MOVE( FileIOUring );
 
+	[[nodiscard]] IOUring::NativeHandle nativeHandle() const;
 	[[nodiscard]] std::size_t size() const;
 	[[nodiscard]] const std::filesystem::path& path() const;
 

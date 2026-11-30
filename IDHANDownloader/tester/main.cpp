@@ -25,7 +25,7 @@
 #include "idhan/SHA256Hasher.hpp"
 #include "idhan/downloader/Downloader.hpp"
 #include "idhan/downloader/Session.hpp"
-#include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
+#include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "idhan/io/IOUring.hpp"
@@ -186,7 +186,7 @@ class TesterHost final : public ParserHost
 
 	[[nodiscard]] folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override
 	{
-		return hashImport( m_run, std::move( file.stream ), std::move( file.filename ) );
+		return hashImport( m_run, file.blob->stream(), std::move( file.filename ) );
 	}
 };
 

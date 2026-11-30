@@ -3,10 +3,12 @@
 #include <curl/curl.h>
 #include <folly/coro/Task.h>
 #include <folly/io/async/ScopedEventBaseThread.h>
+#include <json/json.h>
 
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,6 +20,13 @@
 
 namespace idhan::network
 {
+
+class RequestDeferred : public std::runtime_error
+{
+  public:
+
+	RequestDeferred() : std::runtime_error { "Host is cooling down during downloader shutdown" } {}
+};
 
 class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 {
@@ -60,6 +69,9 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 
 	void setHostLanes( HostLanes lanes );
 	void addHostLanes( HostLanes lanes );
+	void setDraining( bool draining );
+	[[nodiscard]] Json::Value snapshotHostLanes();
+	void restoreHostLanes( const Json::Value& state );
 	void shutdown();
 
   private:
@@ -97,6 +109,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	std::unordered_map< CURL*, std::shared_ptr< Transfer > > m_active;
 	std::unordered_map< std::string, std::unique_ptr< HostLane > > m_lanes;
 	HostLanes m_host_lanes {};
+	bool m_draining {};
 	folly::ScopedEventBaseThread m_event_base { "DownloaderCurl" };
 };
 

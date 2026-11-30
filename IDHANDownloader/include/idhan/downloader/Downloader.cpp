@@ -196,6 +196,7 @@ struct Downloader::SessionRun
 	UnmatchedURL unmatched;
 	std::map< const ParserScript*, Parser > parsers;
 	std::size_t active {};
+	std::shared_ptr< bool > request_deferred { std::make_shared< bool >( false ) };
 
 	SessionRun(
 		std::shared_ptr< State > state,
@@ -213,7 +214,9 @@ struct Downloader::SessionRun
 		const auto found { parsers.find( &script ) };
 		if ( found != parsers.end() ) return found->second;
 
-		auto runtime { std::make_shared< js::IDHANJSRuntime >( owner->executors, session->m_changed ) };
+		auto runtime {
+			std::make_shared< js::IDHANJSRuntime >( owner->executors, session->m_changed, request_deferred )
+		};
 		const auto parser { script.createInstance(
 			runtime, [ host = host ]( std::string url ) { return host->lookupUrl( std::move( url ) ); } ) };
 		std::unique_ptr< ParserDispatcher > dispatcher;
@@ -261,7 +264,7 @@ struct Downloader::SessionRun
 				entry.completion->finish( "unsupported", "Saved parser or URL class is unavailable" );
 				spdlog::warn(
 					"Retaining download with unavailable parser {} and URL class {}", entry.parser, entry.url_class );
-				session->retainUnavailable( entry );
+				entry.deferred = true;
 				co_return false;
 			}
 		}
@@ -313,6 +316,18 @@ struct Downloader::SessionRun
 
 		const auto result { co_await folly::coro::co_awaitTry( invoke( entry ) ) };
 		co_await entry.completion->waitImports();
+		if ( result.hasException() )
+		{
+			if ( result.exception().is_compatible_with< network::RequestDeferred >() ) *request_deferred = true;
+		}
+
+		if ( entry.deferred || *request_deferred )
+		{
+			entry.completion->finish( "failed", "Host cooldown deferred the download until restart" );
+			session->retainDeferred( entry );
+			co_return;
+		}
+
 		if ( result.hasException() )
 		{
 			session->m_failed = true;

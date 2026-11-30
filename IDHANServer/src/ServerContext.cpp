@@ -264,7 +264,10 @@ void ServerContext::startReplacementStack()
 		const auto work { folly::getKeepAliveToken( *m_download_executor ) };
 		const auto js_executor { folly::SerialExecutor::create( work ) };
 		m_downloads = std::make_unique< downloader::DownloadService >(
-			parser_dir, queue_path, js::JSExecutors { js_executor, work }, downloader::createServerParserHost() );
+			parser_dir,
+			queue_path,
+			js::JSExecutors { js_executor, work },
+			downloader::createServerParserHost( *m_db_context ) );
 	}
 
 	routes.seal();

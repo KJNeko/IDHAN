@@ -78,6 +78,8 @@ folly::coro::Task<> settlePromise(
 
 	if ( !runtime ) co_return;
 
+	if ( result.hasException() ) runtime->recordTaskError( result.exception() );
+
 	runtime->enter();
 
 	auto value_e { [ & ]() -> std::expected< JSValueHandle, JSException >

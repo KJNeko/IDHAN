@@ -1,5 +1,7 @@
 #pragma once
 
+#include <folly/File.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -29,6 +31,8 @@ class Blob
   public:
 
 	Blob( FileIOUring file, std::string type );
+
+	[[nodiscard]] folly::coro::Task< folly::File > openFile() const;
 
 	[[= Getter( "size" )]] std::int64_t size() const noexcept { return static_cast< std::int64_t >( m_length ); }
 

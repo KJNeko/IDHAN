@@ -12,9 +12,9 @@
 #include "IDHANTypes.hpp"
 #include "idhan/downloader/bindings/IDHANApi.hpp"
 
-namespace idhan::js::fetch
+namespace idhan::js
 {
-class ReadableStream;
+class Blob;
 }
 
 namespace idhan::downloader
@@ -22,7 +22,7 @@ namespace idhan::downloader
 
 struct ParserImport
 {
-	std::shared_ptr< js::fetch::ReadableStream > stream;
+	std::shared_ptr< const js::Blob > blob;
 	std::string filename;
 	Json::Value metadata;
 };

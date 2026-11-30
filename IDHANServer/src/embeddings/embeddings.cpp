@@ -175,37 +175,30 @@ runtime::Task< void > registerEmbeddingModels( db::DBContext& db )
 	{
 		try
 		{
-			const auto existing { co_await findEmbeddingModel( model_name, db ) };
+			db::DBBindings bindings {};
+			bindings.bind( model_name );
+			bindings.bind( static_cast< std::int32_t >( dimensions ) );
 
-			if ( !existing )
-			{
-				db::DBBindings bindings {};
-				bindings.bind( model_name );
-				bindings.bind( static_cast< std::int32_t >( dimensions ) );
+			const auto rows {
+				co_await db
+					.query(
+						//language=postgresql
+						R"SQL(
+							INSERT INTO embedding_models (model_name, model_dimensions)
+							    VALUES ($1, $2)
+							ON CONFLICT (model_name)
+							    DO SELECT
+							RETURNING
+							    model_id,
+							    model_dimensions
+						)SQL",
+						std::move( bindings ) )
+					.rows< std::int32_t, std::int32_t >()
+			};
 
-				const auto inserted {
-					co_await db
-						.query(
-							//language=postgresql
-							R"SQL(
-								INSERT INTO embedding_models (model_name, model_dimensions)
-								    VALUES ($1, $2)
-								RETURNING model_id
-							)SQL",
-							std::move( bindings ) )
-						.rows< std::int32_t >()
-				};
+			const auto [ model_id, stored ] { rows.row( 0 ) };
 
-				log::info(
-					"Registered embedding model '{}' ({} dims) as model_id {}",
-					model_name,
-					dimensions,
-					std::get< 0 >( inserted.row( 0 ) ) );
-
-				continue;
-			}
-
-			if ( const auto stored { existing->dimensions }; stored != static_cast< std::int32_t >( dimensions ) )
+			if ( stored != static_cast< std::int32_t >( dimensions ) )
 			{
 				log::error(
 					"Embedding model '{}' is registered with {} dimensions but the loaded module produces {}. "
@@ -214,7 +207,11 @@ runtime::Task< void > registerEmbeddingModels( db::DBContext& db )
 					stored,
 					dimensions,
 					stored );
+
+				continue;
 			}
+
+			log::info( "Embedding model '{}' ({} dims) is ready as model_id {}", model_name, dimensions, model_id );
 		}
 		catch ( const std::exception& e )
 		{

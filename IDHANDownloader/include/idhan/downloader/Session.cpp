@@ -50,9 +50,9 @@ std::optional< SessionEntry > Session::claim()
 	const std::lock_guard lock { m_mutex };
 	const auto next { std::ranges::find_if( m_pending, [ this ]( const SessionEntry& entry )
 	{
-		if ( entry.unavailable ) return false;
+			if ( entry.deferred ) return false;
 
-		return !m_stopping || ( entry.completion && entry.completion->awaited() );
+			return !m_stopping || ( entry.completion && entry.completion->awaited() );
 	} ) };
 	if ( next == m_pending.end() ) return std::nullopt;
 
@@ -81,10 +81,10 @@ void Session::requestStop()
 	m_changed->post();
 }
 
-void Session::retainUnavailable( SessionEntry entry )
+void Session::retainDeferred( SessionEntry entry )
 {
 	const std::lock_guard lock { m_mutex };
-	entry.unavailable = true;
+	entry.deferred = true;
 	m_pending.push_back( std::move( entry ) );
 }
 

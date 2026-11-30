@@ -237,6 +237,49 @@ TEST_F( HostLaneScheduling, PausesTheWholeLaneAfterARateLimit )
 	EXPECT_EQ( limited_e.value().status, 200 );
 }
 
+TEST_F( HostLaneScheduling, ShutdownDefersANewRetryAfter )
+{
+	useLocalPolicy( HostLanePolicy {} );
+	m_network->setDraining( true );
+
+	auto request { startFetch( "/retry-after" ) };
+	EXPECT_THROW( (void)std::move( request ).get( 5s ), network::RequestDeferred );
+
+	const auto saved { m_network->snapshotHostLanes() };
+	ASSERT_EQ( saved.size(), 1u );
+	EXPECT_GT( saved[ 0 ][ "pausedUntil" ].asInt64(), 0 );
+	EXPECT_EQ( saved[ 0 ][ "backoff" ].asInt64(), 1000 );
+}
+
+TEST_F( HostLaneScheduling, ShutdownDefersRequestsAndPreservesTheHostCooldown )
+{
+	useLocalPolicy( HostLanePolicy {} );
+
+	const auto now {
+		std::chrono::duration_cast< std::chrono::milliseconds >( std::chrono::system_clock::now().time_since_epoch() )
+			.count()
+	};
+	Json::Value host { Json::objectValue };
+	host[ "host" ] = "127.0.0.1";
+	host[ "idleUntil" ] = Json::Int64 { now + 60000 };
+	host[ "lastUsed" ] = Json::Int64 { now };
+	host[ "pausedUntil" ] = Json::Int64 { now + 30000 };
+	host[ "backoff" ] = Json::Int64 { 2000 };
+	host[ "starts" ] = Json::Value { Json::arrayValue };
+	Json::Value state { Json::arrayValue };
+	state.append( std::move( host ) );
+
+	m_network->restoreHostLanes( state );
+	auto request { startFetch( "/small" ) };
+	m_network->setDraining( true );
+
+	EXPECT_THROW( (void)std::move( request ).get( 2s ), network::RequestDeferred );
+	const auto saved { m_network->snapshotHostLanes() };
+	ASSERT_EQ( saved.size(), 1u );
+	EXPECT_NEAR( saved[ 0 ][ "pausedUntil" ].asInt64(), now + 30000, 50 );
+	EXPECT_EQ( saved[ 0 ][ "backoff" ].asInt64(), 2000 );
+}
+
 TEST_F( HostLaneScheduling, ConcurrencyHoldsRequestsUntilATransferEnds )
 {
 	useLocalPolicy( HostLanePolicy {} );

@@ -51,9 +51,9 @@ void checkPgVersion( const std::string& pg_version )
 		std::abort();
 	}
 
-	if ( major < 18 )
+	if ( major < 19 )
 	{
-		log::critical( "Minimum of postgres 18 required for IDHAN" );
+		log::critical( "Minimum of postgres 19 required for IDHAN" );
 		std::abort();
 	}
 }

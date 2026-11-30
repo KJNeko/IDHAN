@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "Session.hpp"
+#include "bindings/fetch/NetworkContext.hpp"
 #include "session/ParserHost.hpp"
 
 namespace idhan::downloader
@@ -27,7 +28,7 @@ static Json::Value readQueueSync( const std::filesystem::path& path )
 
 	std::ifstream input { path };
 	Json::Value value;
-	if ( !input || !Json::parseFromStream( Json::CharReaderBuilder {}, input, &value, nullptr ) || !value.isArray() )
+	if ( !input || !Json::parseFromStream( Json::CharReaderBuilder {}, input, &value, nullptr ) )
 		throw std::runtime_error { "Invalid downloader queue file: " + path.string() };
 
 	return value;
@@ -55,18 +56,39 @@ DownloadService::DownloadService(
 	std::filesystem::path queue_path,
 	js::JSExecutors executors,
 	std::shared_ptr< ParserHost > host ) :
-  m_downloader( std::move( parser_dir ), executors ),
+  m_network( executors.network ? executors.network : network::ctx() ),
+  m_downloader( std::move( parser_dir ), js::JSExecutors { executors.js, executors.work, m_network } ),
   m_host( std::move( host ) ),
   m_queue_path( std::move( queue_path ) ),
   m_executor( executors.js )
 {
 	if ( !m_host ) throw std::invalid_argument { "Downloader requires a parser host" };
 
-	std::vector< std::shared_ptr< Session > > restored;
-	for ( const auto& value : readQueueSync( m_queue_path ) )
-		restored.push_back( Session::restore( m_downloader, value ) );
+	const auto snapshot { readQueueSync( m_queue_path ) };
+	const Json::Value* sessions { &snapshot };
+	if ( snapshot.isObject() )
+	{
+		if ( snapshot[ "version" ] != Json::Value { 1 } )
+			throw std::invalid_argument { "Unsupported downloader queue version" };
 
-	if ( !restored.empty() ) writeQueueSync( m_queue_path, Json::Value { Json::arrayValue } );
+		sessions = &snapshot[ "sessions" ];
+	}
+
+	if ( !sessions->isArray() ) throw std::invalid_argument { "Invalid saved downloader sessions" };
+
+	std::vector< std::shared_ptr< Session > > restored;
+	for ( const auto& value : *sessions ) restored.push_back( Session::restore( m_downloader, value ) );
+
+	if ( snapshot.isObject() ) m_network->restoreHostLanes( snapshot[ "hosts" ] );
+
+	if ( !restored.empty() )
+	{
+		Json::Value consumed { Json::objectValue };
+		consumed[ "version" ] = 1;
+		consumed[ "sessions" ] = Json::Value { Json::arrayValue };
+		consumed[ "hosts" ] = m_network->snapshotHostLanes();
+		writeQueueSync( m_queue_path, consumed );
+	}
 
 	const std::lock_guard lock { m_mutex };
 	for ( auto& session : restored ) start( std::move( session ) );
@@ -122,11 +144,17 @@ void DownloadService::shutdownSync()
 		for ( const auto& session : m_sessions ) session->requestStop();
 	}
 
+	m_network->setDraining( true );
+	const auto resume_network { folly::makeGuard( [ this ] { m_network->setDraining( false ); } ) };
 	folly::coro::blockingWait( m_work.joinAsync() );
-	Json::Value snapshot { Json::arrayValue };
+	Json::Value snapshot { Json::objectValue };
+	snapshot[ "version" ] = 1;
+	snapshot[ "hosts" ] = m_network->snapshotHostLanes();
+	auto& sessions { snapshot[ "sessions" ] };
+	sessions = Json::Value { Json::arrayValue };
 	for ( const auto& session : m_sessions )
 	{
-		if ( session->hasPending() ) snapshot.append( session->snapshot() );
+		if ( session->hasPending() ) sessions.append( session->snapshot() );
 	}
 
 	writeQueueSync( m_queue_path, snapshot );

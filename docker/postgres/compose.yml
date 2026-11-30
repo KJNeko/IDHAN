@@ -11,6 +11,7 @@ services:
       POSTGRES_DB: idhan-db
     network_mode: none
     restart: "no"
+    shm_size: 1gb
     volumes:
       - idhan_pg19:/var/lib/postgresql
       - idhan_pg18:/mnt/idhan-postgres-source:ro

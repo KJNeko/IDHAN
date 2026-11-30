@@ -1,14 +1,18 @@
 #include "Blob.hpp"
 
+#include <fcntl.h>
 #include <folly/OperationCancelled.h>
 #include <folly/String.h>
 #include <folly/coro/CurrentExecutor.h>
 
 #include <algorithm>
 #include <cmath>
+#include <format>
+#include <system_error>
 #include <stdexcept>
 #include <utility>
 
+#include "TemporaryFile.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/fetch/ByteStreamSource.hpp"
 #include "idhan/io/IOUring.hpp"
@@ -130,6 +134,31 @@ std::expected< std::shared_ptr< Blob >, JSException > Blob::slice(
 	return std::shared_ptr< Blob > {
 		new Blob( m_file, m_offset + first, last - first, std::move( content_type ).value_or( "" ) )
 	};
+}
+
+folly::coro::Task< folly::File > Blob::openFile() const
+{
+	auto& io { IOUring::getInstance() };
+	if ( m_offset == 0 && m_length == m_file->size() )
+	{
+		const auto path { std::format( "/proc/self/fd/{}", m_file->nativeHandle() ) };
+		const int descriptor { co_await io.openFile( path, O_RDONLY | O_CLOEXEC, 0 ) };
+		if ( descriptor < 0 )
+			throw std::system_error { -descriptor, std::generic_category(), "Opening Blob for import" };
+
+		co_return folly::File { descriptor, true };
+	}
+
+	auto file { co_await createTemporaryFile() };
+	auto reader { source() };
+	std::size_t offset {};
+	for ( auto bytes = co_await reader->read(); !bytes.empty(); bytes = co_await reader->read() )
+	{
+		co_await io.write( static_cast< IOUring::NativeHandle >( file.fd() ), bytes, offset );
+		offset += bytes.size();
+	}
+
+	co_return file;
 }
 
 std::shared_ptr< fetch::ByteStreamSource > Blob::source() const

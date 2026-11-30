@@ -362,38 +362,26 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 	auto target_cluster_e { co_await findBestFolderForImport( db, record_id ) };
 	if ( !target_cluster_e ) co_return std::unexpected( std::move( target_cluster_e.error() ) );
 
-	db::DBBindings insert_bindings {};
-	insert_bindings.bind( record_id );
-	insert_bindings.bind( mime_id );
-	insert_bindings.bind( static_cast< std::int64_t >( data.size() ) );
-	insert_bindings.bind( target_cluster_e->id );
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
-				INSERT INTO file_info (record_id, mime_id, size, cluster_id, file_mtime)
-				    VALUES ($1, $2, $3, $4, now())
-				ON CONFLICT
-				    DO NOTHING
-			)SQL",
-			std::move( insert_bindings ) )
-		.result();
-
-	db::DBBindings ts_bindings {};
-	ts_bindings.bind( record_id );
+	db::DBBindings bindings {};
+	bindings.bind( record_id );
+	bindings.bind( mime_id );
+	bindings.bind( static_cast< std::int64_t >( data.size() ) );
+	bindings.bind( target_cluster_e->id );
 	const auto timestamps {
 		co_await db
 			.query(
 				//language=postgresql
 				R"SQL(
-					SELECT
+					INSERT INTO file_info (record_id, mime_id, size, cluster_id, file_mtime)
+					    VALUES ($1, $2, $3, $4, now())
+					ON CONFLICT (record_id)
+					    DO SELECT
+					RETURNING
 					    cluster_delete_time IS NULL,
 					    cluster_store_time IS NULL,
 					    extract(epoch FROM cluster_delete_time)::bigint
-					FROM file_info
-					WHERE record_id = $1
 				)SQL",
-				std::move( ts_bindings ) )
+				std::move( bindings ) )
 			.rows< bool, bool, std::optional< std::int64_t > >()
 	};
 

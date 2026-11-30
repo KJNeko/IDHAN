@@ -237,6 +237,8 @@ runtime::Task< std::expected< NamespaceID, http::Response > > createNamespace( s
 				R"SQL(
 					INSERT INTO tag_namespaces (namespace_text)
 					    VALUES ($1)
+					ON CONFLICT (namespace_text)
+					    DO SELECT
 					RETURNING namespace_id
 				)SQL",
 				std::move( bindings ) )
@@ -297,9 +299,8 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 					INSERT INTO tags (namespace_id, subtag_text)
 					    VALUES ($1, $2)
 					ON CONFLICT (namespace_id, subtag_text)
-					    DO UPDATE SET
-					        subtag_text = EXCLUDED.subtag_text
-					    RETURNING tag_id
+					    DO SELECT
+					RETURNING tag_id
 				)SQL",
 				std::move( bindings ) )
 			.rows< TagID >()

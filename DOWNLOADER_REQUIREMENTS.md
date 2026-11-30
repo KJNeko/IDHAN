@@ -48,7 +48,10 @@
 - On shutdown, stop external submissions and ordinary queue claims together.
 - Drain running parsers and their native work. Resume queued children as soon as a parser awaits them. Leave other
   follows pending and report running invocations.
-- Once drained, atomically save pending entries in queue order. Report save failures.
+- During shutdown, defer requests waiting on a host cooldown and save their unfinished invocations for replay.
+- Once drained, atomically save pending entries in queue order along with host cooldown deadlines, backoff, and
+  recent request starts. Restore host limits before starting workers and count time spent offline toward cooldowns.
+  Report save failures.
 - Save pending work by session in a versioned format. Keep URL, inherited tags, and parser ID when selected. Save URL
   class and site origin when needed for dispatch.
 - Restore pending entries and session URL history before starting workers. Completed URLs stay in the history for

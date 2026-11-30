@@ -1,7 +1,7 @@
 name: idhan-tests
 services:
   postgres:
-    image: pgvector/pgvector:pg18-trixie
+    image: pgvector/pgvector:pg19-trixie
     environment:
       POSTGRES_USER: idhan
       POSTGRES_PASSWORD: idhan

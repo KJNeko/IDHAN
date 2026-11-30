@@ -79,37 +79,26 @@ static runtime::Task< std::vector< RecordID > > massCreateRecord(
 	raw.reserve( sha256s.size() );
 	for ( const auto& sha256 : sha256s ) raw.emplace_back( sha256.data().begin(), sha256.data().end() );
 
-	db::DBBindings insert_bindings {};
-	insert_bindings.bind( raw );
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
-				INSERT INTO records (sha256)
-				SELECT
-				    *
-				FROM UNNEST($1)
-				ON CONFLICT
-				    DO NOTHING
-			)SQL",
-			std::move( insert_bindings ) )
-		.result();
-
-	db::DBBindings select_bindings {};
-	select_bindings.bind( raw );
+	db::DBBindings bindings {};
+	bindings.bind( raw );
 	const auto rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
+			.query(
+				//language=postgresql
+				R"SQL(
+					INSERT INTO records (sha256)
+					SELECT DISTINCT
+					    *
+					FROM UNNEST($1)
+					ORDER BY 1
+					ON CONFLICT (sha256)
+					    DO SELECT
+					RETURNING
 					    record_id,
 					    sha256
-					FROM records
-					WHERE sha256 = ANY ($1)
 				)SQL",
-					 std::move( select_bindings ) )
-				 .rows< RecordID, std::span< const std::byte > >()
+				std::move( bindings ) )
+			.rows< RecordID, std::span< const std::byte > >()
 	};
 
 	std::unordered_map< SHA256, RecordID > record_id_map {};
@@ -422,9 +411,9 @@ static runtime::Task< std::expected< void, http::Response > > addTagSetsToRecord
 
 static runtime::Task< std::expected< NoteID, http::Response > > findOrCreateNote( std::string text, db::DBContext& db )
 {
-	db::DBBindings insert_bindings {};
-	insert_bindings.bind( text );
-	const auto created {
+	db::DBBindings bindings {};
+	bindings.bind( text );
+	const auto rows {
 		co_await db
 			.query(
 				//language=postgresql
@@ -432,34 +421,16 @@ static runtime::Task< std::expected< NoteID, http::Response > > findOrCreateNote
 					INSERT INTO notes (note)
 					    VALUES ($1)
 					ON CONFLICT (note)
-					    DO NOTHING
+					    DO SELECT
 					RETURNING note_id
 				)SQL",
-				std::move( insert_bindings ) )
+				std::move( bindings ) )
 			.rows< NoteID >()
 	};
 
-	if ( !created.empty() ) co_return std::get< 0 >( created.row( 0 ) );
+	if ( rows.empty() ) co_return std::unexpected( http::Response::error( 500, "Failed to create or find note" ) );
 
-	db::DBBindings select_bindings {};
-	select_bindings.bind( text );
-	const auto existing {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    note_id
-					FROM notes
-					WHERE note = $1
-				)SQL",
-					 std::move( select_bindings ) )
-				 .rows< NoteID >()
-	};
-
-	if ( !existing.empty() ) co_return std::get< 0 >( existing.row( 0 ) );
-
-	co_return std::unexpected( http::Response::error( 500, "Failed to create or find note" ) );
+	co_return std::get< 0 >( rows.row( 0 ) );
 }
 
 static runtime::Task< http::JsonResponse< std::vector< RecordNoteResponse > > > recordNotesResponse(
@@ -590,6 +561,27 @@ http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls(
 	co_return http::JsonResponse< std::vector< std::string > > { std::move( response ) };
 }
 
+runtime::Task<> mapRecordUrls( db::DBContext& db, const RecordID record_id, const std::vector< std::string >& urls )
+{
+	if ( urls.empty() ) co_return;
+
+	std::vector< std::string > domains {};
+	domains.reserve( urls.size() );
+	for ( const auto& url : urls ) domains.push_back( idhan::helpers::extractDomain( url ) );
+
+	static constexpr char query[] {
+#embed "sql/insert_record_urls.sql" suffix(, )
+
+		'\0'
+	};
+
+	db::DBBindings bindings {};
+	bindings.bind( urls );
+	bindings.bind( domains );
+	bindings.bind( record_id );
+	co_await db.query( query, std::move( bindings ) ).result();
+}
+
 http::HTTPTask< http::JsonResult< RecordUrlsAddedResponse > > addUrls( db::DBContext& db, http::RequestContext context )
 {
 	const auto record_id { *context.parameters().scalar< RecordID >( "record_id" ) };
@@ -632,55 +624,7 @@ http::HTTPTask< http::JsonResult< RecordUrlsAddedResponse > > addUrls( db::DBCon
 	}
 
 	auto& urls { urls_e.value() };
-
-	std::vector< std::string > domains {};
-	domains.reserve( urls.size() );
-	for ( const auto& url : urls ) domains.push_back( idhan::helpers::extractDomain( url ) );
-
-	db::DBBindings domain_bindings {};
-	domain_bindings.bind( domains );
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
-				INSERT INTO url_domains (url_domain)
-				SELECT DISTINCT
-				    unnest($1)
-				ON CONFLICT (url_domain)
-				    DO NOTHING
-			)SQL",
-			std::move( domain_bindings ) )
-		.result();
-
-	static constexpr char query[] {
-#embed "sql/insert_record_urls.sql" suffix(, )
-
-		'\0'
-	};
-
-	db::DBBindings url_bindings {};
-	url_bindings.bind( urls );
-	url_bindings.bind( domains );
-	co_await db.query( query, std::move( url_bindings ) ).result();
-
-	db::DBBindings mapping_bindings {};
-	mapping_bindings.bind( urls );
-	mapping_bindings.bind( record_id );
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
-				INSERT INTO url_mappings (url_id, record_id)
-				SELECT
-				    url_id,
-				    $2
-				FROM urls
-				WHERE url = ANY ($1)
-				ON CONFLICT
-				    DO NOTHING
-			)SQL",
-			std::move( mapping_bindings ) )
-		.result();
+	co_await mapRecordUrls( db, record_id, urls );
 
 	co_return http::JsonResponse< RecordUrlsAddedResponse > {};
 }

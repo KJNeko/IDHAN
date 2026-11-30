@@ -52,9 +52,7 @@ class ParserSession
 		std::string url,
 		std::optional< std::string > referer ) const;
 
-	[[= js::Method( "import" )]] js::JSValueHandle importFile(
-		std::shared_ptr< js::ImportableFile > file,
-		js::JSValueHandle metadata ) const;
+	[[= js::Method( "import" )]] js::JSValueHandle importFile( js::JSValueHandle file, js::JSValueHandle metadata ) const;
 
 	[[= js::Method( "setCookie" )]] js::JSValueHandle setCookie(
 		const js::JSObject& receiver,
