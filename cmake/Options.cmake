@@ -13,7 +13,7 @@ if (IDHAN_DOWNLOADER_BUFFER_KB LESS 16)
 endif ()
 math(EXPR IDHAN_DOWNLOAD_BUFFER_BYTES "${IDHAN_DOWNLOADER_BUFFER_KB} * 1024")
 
-option(IDHAN_DOWNLOADER_BUILD_TESTS "Build the downloader GoogleTest suites" ON)
+option(IDHAN_DOWNLOADER_BUILD_TESTS "Build the downloader GoogleTest suites" OFF)
 
 option(BUILD_IDHAN_TESTS "Builds the GoogleTest C++ suites" OFF)
 
