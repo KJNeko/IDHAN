@@ -109,12 +109,15 @@ render_threads = 2
 scan_concurrency = 12
 
 [downloader]
+# Enable download sessions here or set IDHAN_DOWNLOADER_ENABLED=true in the environment.
+enabled = false
 # Download known direct URLs again instead of reusing their stored file.
 #force_download = false
 # Directory containing precompiled JavaScript parser bundles. Compile TypeScript externally.
 # Every parser, and any module that only exports URL class policy, lives here.
-# Relative paths resolve against the working directory; native builds stage ./downloaders/parsers.
-#parser_directory = "./downloaders/parsers"
+# Relative paths resolve against the working directory. Native builds default to their staged parser directory.
+# The container sets IDHAN_DOWNLOADER_PARSER_PATH to /usr/share/idhan/downloaders/parsers.
+#parser_path = "./downloaders/parsers"
 # Reload changed JavaScript bundles and configured URL-class JSON automatically.
 #watch_scripts = true
 #script_watch_interval_ms = 500
