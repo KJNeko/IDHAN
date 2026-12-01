@@ -268,33 +268,23 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 			    SELECT
 			        tags.tag_text,
 			        tags.tag_id,
-			        COALESCE(MAX(
-			                CASE WHEN $5 THEN tc.storage_count
-			                ELSE
-			                    tc.display_count
-			                END
-			        ), 0)::BIGINT AS use_count
+			        similarity(tags.tag_text, CASEFOLD(normalize($2, NFC))) AS score,
+			        COALESCE(MAX(CASE WHEN $5 THEN counts.storage_count ELSE counts.display_count END), 0)::bigint
+			            AS use_count
 			    FROM tags
-			        LEFT JOIN tag_counts tc ON tc.tag_id = tags.tag_id
-			            AND (cardinality($4::SMALLINT[]) = 0
-			                OR tc.tag_domain_id = ANY ($4::SMALLINT[]))
-			    WHERE tag_text LIKE CASEFOLD (normalize ($1, NFC))
-			    GROUP BY
-			        tags.tag_id
+			    LEFT JOIN tag_counts AS counts ON counts.tag_id = tags.tag_id
+			        AND (cardinality($4::smallint[]) = 0 OR counts.tag_domain_id = ANY ($4::smallint[]))
+			    WHERE tags.tag_text LIKE CASEFOLD(normalize($1, NFC))
+			    GROUP BY tags.tag_id
 			)
-			SELECT
-			    tag_text,
-			    tag_id,
-			    similarity (tag_text, CASEFOLD (normalize ($2, NFC)))::FLOAT8 AS similarity,
-			    use_count
+			SELECT tag_text, tag_id, score::double precision AS similarity, use_count
 			FROM matches
-			WHERE $6
-			    OR use_count > 0
+			WHERE $6 OR use_count > 0
 			ORDER BY
-			    (tag_text = CASEFOLD (normalize ($2, NFC))) DESC,
-			    (similarity (tag_text, CASEFOLD (normalize ($2, NFC))) * use_count) DESC,
+			    (tag_text = CASEFOLD(normalize($2, NFC))) DESC,
+			    (score * use_count) DESC,
 			    similarity DESC,
-			    tag_id ASC
+			    tag_id
 			LIMIT $3
 		)SQL"
 	};

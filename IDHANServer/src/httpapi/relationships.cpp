@@ -74,17 +74,14 @@ http::HTTPTask< http::JsonResult< RecordRelationshipsResponse > > getRelationshi
 			.query(
 				//language=postgresql
 				R"SQL(
-					SELECT
-					    greater_record_id AS record_id
+					SELECT greater_record_id AS record_id
 					FROM alternative_records
-					WHERE lesser_record_id = duplicate_king ($1)
-					UNION
-					SELECT
-					    lesser_record_id
+					WHERE lesser_record_id = duplicate_king($1)
+					UNION ALL
+					SELECT lesser_record_id
 					FROM alternative_records
-					WHERE greater_record_id = duplicate_king ($1)
-					ORDER BY
-					    record_id
+					WHERE greater_record_id = duplicate_king($1)
+					ORDER BY record_id
 				)SQL",
 				std::move( c ) )
 			.rows< RecordID >()

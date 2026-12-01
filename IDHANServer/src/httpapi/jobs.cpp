@@ -356,31 +356,24 @@ static runtime::Task<> mergeUrlInChunks(
 					//language=postgresql
 					R"SQL(
 						WITH batch AS (
-						    SELECT
-						        record_id
+						    SELECT record_id
 						    FROM url_mappings
 						    WHERE url_id = $2
-						    ORDER BY
-						        record_id
+						    ORDER BY record_id
 						    LIMIT 1000
 						),
 						removed AS (
-						    DELETE FROM url_mappings m USING batch b
-						WHERE m.url_id = $2
-						    AND m.record_id = b.record_id
-						RETURNING m.record_id
-						), inserted AS (
+						    DELETE FROM url_mappings AS mapping
+						    USING batch
+						    WHERE mapping.url_id = $2 AND mapping.record_id = batch.record_id
+						    RETURNING mapping.record_id
+						),
+						moved AS (
 						    INSERT INTO url_mappings (record_id, url_id)
-						    SELECT
-						        record_id,
-						        $1
-						    FROM removed
-						    ON CONFLICT
-						        DO NOTHING
+						    SELECT record_id, $1 FROM removed
+						    ON CONFLICT DO NOTHING
 						)
-						    SELECT
-						        count(*)
-						    FROM removed
+						SELECT count(*) FROM removed
 					)SQL",
 					std::move( bindings ) )
 				.rows< std::int64_t >()

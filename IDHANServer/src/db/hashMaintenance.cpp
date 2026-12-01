@@ -165,60 +165,40 @@ runtime::Task< std::int64_t > replaceHammingPairs(
 			.query(
 				//language=postgresql
 				R"SQL(
-					WITH candidates AS (
+					WITH resolved AS (
 					    SELECT
-					        *
-					    FROM unnest($1::integer[], $2::integer[], $3::smallint[]) AS computed (left_id,
-					            right_id,
-					            distance)
-					),
-					resolved AS (
-					    SELECT
-					        candidates.*,
-					        COALESCE(l.king_id, left_id) AS left_root,
-					        COALESCE(r.king_id, right_id) AS right_root
-					    FROM candidates
-					        LEFT JOIN duplicate_members l ON l.record_id = left_id
-					        LEFT JOIN duplicate_members r ON r.record_id = right_id
-					),
-					pairs AS (
-					    SELECT
-					        left_id,
-					        right_id,
-					        distance
-					    FROM resolved
-					    WHERE left_root <> right_root
-					        AND NOT EXISTS (
-					            SELECT
-					                1
-					            FROM alternative_records a
-					            WHERE a.lesser_record_id = LEAST (left_root, right_root)
-					                AND a.greater_record_id = GREATEST (left_root, right_root)
-					        )
-					        AND NOT EXISTS (
-					            SELECT
-					                1
-					            FROM unrelated_records u
-					            WHERE u.lesser_record_id = LEAST (left_root, right_root)
-					                AND u.greater_record_id = GREATEST (left_root, right_root)
-					        )
+					        candidate.left_id,
+					        candidate.right_id,
+					        candidate.distance,
+					        COALESCE(left_member.king_id, candidate.left_id) AS left_root,
+					        COALESCE(right_member.king_id, candidate.right_id) AS right_root
+					    FROM unnest($1::integer[], $2::integer[], $3::smallint[])
+					        AS candidate (left_id, right_id, distance)
+					    LEFT JOIN duplicate_members AS left_member ON left_member.record_id = candidate.left_id
+					    LEFT JOIN duplicate_members AS right_member ON right_member.record_id = candidate.right_id
 					),
 					stored AS (
 					    INSERT INTO hamming_distance (left_id, right_id, distance)
-					    SELECT
-					        left_id,
-					        right_id,
-					        distance
-					    FROM pairs
-					    ON CONFLICT (left_id,
-					        right_id)
-					        DO UPDATE SET
-					            distance = excluded.distance
-					        RETURNING 1
+					    SELECT left_id, right_id, distance
+					    FROM resolved
+					    WHERE left_root <> right_root
+					        AND NOT EXISTS (
+					            SELECT 1
+					            FROM alternative_records
+					            WHERE lesser_record_id = LEAST(left_root, right_root)
+					                AND greater_record_id = GREATEST(left_root, right_root)
+					        )
+					        AND NOT EXISTS (
+					            SELECT 1
+					            FROM unrelated_records
+					            WHERE lesser_record_id = LEAST(left_root, right_root)
+					                AND greater_record_id = GREATEST(left_root, right_root)
+					        )
+					    ON CONFLICT (left_id, right_id) DO UPDATE
+					        SET distance = EXCLUDED.distance
+					    RETURNING 1
 					)
-					SELECT
-					    count(*)::bigint
-					FROM stored
+					SELECT count(*) FROM stored
 				)SQL",
 				std::move( bindings ) )
 			.rows< std::int64_t >()

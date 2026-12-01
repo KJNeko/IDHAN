@@ -65,29 +65,43 @@ runtime::Task< DownloadSessionUrlID > addDownloadUrl(
 	bindings.bind( entry.parser_discovered );
 	const auto rows { co_await transaction.query( R"SQL(
 		WITH duplicate AS (
-			SELECT EXISTS (
-				SELECT 1 FROM download_session_urls
-				WHERE download_session_id = $1
-				  AND state <> 'skipped_already_seen'
-				  AND md5(COALESCE(comparison_key, url)) IN (md5($3), md5($4))
-				  AND (comparison_key = $3 OR (comparison_key IS NULL AND url = $4))
-			) AS found
-		), inserted AS (
-			INSERT INTO download_session_urls
-				(download_session_id, download_session_url_id, parent_url_id, comparison_key, url, request_url,
-				 inherited_tags, parser_id, url_class, site_origin, parser_discovered, state, finished_at)
-			SELECT $1, (SELECT COALESCE(MAX(download_session_url_id), 0) + 1 FROM download_session_urls
-			            WHERE download_session_id = $1),
-			       NULLIF($2, 0), $3, $4, $5, $6::jsonb, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), $10,
-			       CASE WHEN found THEN 'skipped_already_seen' ELSE 'pending' END,
-			       CASE WHEN found THEN now() END
-			FROM duplicate WHERE NOT found OR $2 <> 0
-			RETURNING download_session_url_id, state
-		), touched AS (
-			UPDATE download_sessions SET last_used_at = now()
-			WHERE download_session_id = $1 AND EXISTS (SELECT 1 FROM inserted)
+		    SELECT EXISTS (
+		        SELECT 1
+		        FROM download_session_urls
+		        WHERE download_session_id = $1
+		            AND state <> 'skipped_already_seen'
+		            AND md5(COALESCE(comparison_key, url)) IN (md5($3), md5($4))
+		            AND (comparison_key = $3 OR (comparison_key IS NULL AND url = $4))
+		    ) AS found
+		),
+		next_url_id AS (
+		    SELECT COALESCE(MAX(download_session_url_id), 0) + 1 AS id
+		    FROM download_session_urls
+		    WHERE download_session_id = $1
+		),
+		inserted AS (
+		    INSERT INTO download_session_urls (
+		        download_session_id, download_session_url_id, parent_url_id,
+		        comparison_key, url, request_url, inherited_tags, parser_id, url_class,
+		        site_origin, parser_discovered, state, finished_at
+		    )
+		    SELECT $1, (SELECT id FROM next_url_id), NULLIF($2, 0),
+		        $3, $4, $5, $6::jsonb, NULLIF($7, ''), NULLIF($8, ''),
+		        NULLIF($9, ''), $10,
+		        CASE WHEN found THEN 'skipped_already_seen' ELSE 'pending' END,
+		        CASE WHEN found THEN now() END
+		    FROM duplicate
+		    WHERE NOT found OR $2 <> 0
+		    RETURNING download_session_url_id, state
+		),
+		touch_session AS (
+		    UPDATE download_sessions
+		    SET last_used_at = now()
+		    WHERE download_session_id = $1 AND EXISTS (SELECT 1 FROM inserted)
 		)
-		SELECT download_session_url_id FROM inserted WHERE state = 'pending'
+		SELECT download_session_url_id
+		FROM inserted
+		WHERE state = 'pending'
 	)SQL", std::move( bindings ) ).rows< DownloadSessionUrlID >() };
 	if ( rows.empty() ) co_return 0;
 
@@ -120,34 +134,44 @@ runtime::Task< std::optional< downloader::DownloadSessionStatus > > downloadSess
 	DBBindings bindings;
 	bindings.bind( id );
 	const auto rows { co_await db.query( R"SQL(
-		SELECT sessions.name, sessions.is_subscription,
-		       COALESCE((
-		           SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-		               'id', urls.download_session_url_id,
-		               'parent_id', urls.parent_url_id,
-		               'url', COALESCE(urls.request_url, urls.url),
-		               'status', CASE urls.state
-		                    WHEN 'pending' THEN CASE WHEN urls.deferred_reason IS NULL THEN 'queued' ELSE 'deferred' END
+		SELECT
+		    sessions.name,
+		    sessions.is_subscription,
+		    COALESCE((
+		        SELECT jsonb_agg(
+		            jsonb_strip_nulls(jsonb_build_object(
+		                'id', urls.download_session_url_id,
+		                'parent_id', urls.parent_url_id,
+		                'url', COALESCE(urls.request_url, urls.url),
+		                'status', CASE urls.state
+		                    WHEN 'pending' THEN
+		                        CASE WHEN urls.deferred_reason IS NULL THEN 'queued' ELSE 'deferred' END
 		                    WHEN 'processing' THEN 'running'
 		                    WHEN 'imported' THEN 'completed'
 		                    WHEN 'imported_previously' THEN 'completed'
 		                    WHEN 'skipped_already_imported' THEN 'completed'
 		                    WHEN 'skipped_already_seen' THEN 'already_explored'
 		                    WHEN 'skipped_no_url_class' THEN 'unsupported'
-		                    ELSE urls.state END,
-		               'error', COALESCE(urls.deferred_reason, failures.message),
-		               'imports', COALESCE((
-		                   SELECT jsonb_agg(jsonb_build_object('recordId', records.record_id, 'existing', NOT records.was_imported)
-		                                    ORDER BY records.record_id)
-		                   FROM download_session_url_records AS records
-		                   WHERE records.download_session_id = urls.download_session_id
-		                     AND records.download_session_url_id = urls.download_session_url_id
-		               ), '[]'::jsonb)
-		           )) ORDER BY urls.download_session_url_id)
-		           FROM download_session_urls AS urls
-		           LEFT JOIN download_session_url_failures AS failures USING (download_session_id, download_session_url_id)
-		           WHERE urls.download_session_id = sessions.download_session_id
-		       ), '[]'::jsonb)::text
+		                    ELSE urls.state
+		                END,
+		                'error', COALESCE(urls.deferred_reason, failures.message),
+		                'imports', COALESCE((
+		                    SELECT jsonb_agg(
+		                        jsonb_build_object('recordId', records.record_id, 'existing', NOT records.was_imported)
+		                        ORDER BY records.record_id
+		                    )
+		                    FROM download_session_url_records AS records
+		                    WHERE records.download_session_id = urls.download_session_id
+		                        AND records.download_session_url_id = urls.download_session_url_id
+		                ), '[]'::jsonb)
+		            ))
+		            ORDER BY urls.download_session_url_id
+		        )
+		        FROM download_session_urls AS urls
+		        LEFT JOIN download_session_url_failures AS failures
+		            USING (download_session_id, download_session_url_id)
+		        WHERE urls.download_session_id = sessions.download_session_id
+		    ), '[]'::jsonb)::text
 		FROM download_sessions AS sessions
 		WHERE sessions.download_session_id = $1
 	)SQL", std::move( bindings ) ).rows< std::string, bool, std::string >() };
@@ -307,22 +331,28 @@ class DownloadSessionPersistence final : public downloader::SessionPersistence
 		bindings.bind( !outcome.existing );
 		co_await transaction.query( R"SQL(
 			WITH associated AS (
-				INSERT INTO download_session_url_records (download_session_id, download_session_url_id, record_id, was_imported)
-				SELECT $1, $2, $3, $4 FROM download_session_urls
-				WHERE download_session_id = $1 AND download_session_url_id = $2
-				ON CONFLICT (download_session_id, download_session_url_id, record_id)
-				DO UPDATE SET was_imported = download_session_url_records.was_imported OR EXCLUDED.was_imported
-				RETURNING download_session_id, record_id, was_imported
-			), counted AS (
-				INSERT INTO download_session_records (download_session_id, record_id, was_imported)
-				SELECT download_session_id, record_id, was_imported FROM associated
-				ON CONFLICT (download_session_id, record_id)
-				DO UPDATE SET was_imported = true
-				WHERE EXCLUDED.was_imported AND NOT download_session_records.was_imported
-				RETURNING was_imported
+			    INSERT INTO download_session_url_records AS url_record (
+			        download_session_id, download_session_url_id, record_id, was_imported
+			    )
+			    SELECT download_session_id, download_session_url_id, $3, $4
+			    FROM download_session_urls
+			    WHERE download_session_id = $1 AND download_session_url_id = $2
+			    ON CONFLICT (download_session_id, download_session_url_id, record_id) DO UPDATE
+			        SET was_imported = url_record.was_imported OR EXCLUDED.was_imported
+			    RETURNING download_session_id, record_id, was_imported
+			),
+			updated_session_record AS (
+			    INSERT INTO download_session_records AS session_record (download_session_id, record_id, was_imported)
+			    SELECT download_session_id, record_id, was_imported FROM associated
+			    ON CONFLICT (download_session_id, record_id) DO UPDATE
+			        SET was_imported = true
+			        WHERE EXCLUDED.was_imported AND NOT session_record.was_imported
+			    RETURNING was_imported
 			)
-			UPDATE download_sessions SET total_imported_count = total_imported_count + 1
-			WHERE download_session_id = $1 AND EXISTS (SELECT 1 FROM counted WHERE was_imported)
+			UPDATE download_sessions
+			SET total_imported_count = total_imported_count + 1
+			WHERE download_session_id = $1
+			    AND EXISTS (SELECT 1 FROM updated_session_record WHERE was_imported)
 		)SQL", std::move( bindings ) ).result();
 		co_await transaction.commit();
 	}

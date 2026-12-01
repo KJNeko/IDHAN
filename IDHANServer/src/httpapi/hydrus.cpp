@@ -610,17 +610,13 @@ static http::HTTPTask< http::Response > searchFiles(
 				R"SQL(
 					WITH domain AS (
 					    INSERT INTO url_domains (url_domain)
-					        VALUES ($2)
-					    ON CONFLICT (url_domain)
-					        DO SELECT
-					    RETURNING url_domain_id)
+					    VALUES ($2)
+					    ON CONFLICT (url_domain) DO SELECT
+					    RETURNING url_domain_id
+					)
 					INSERT INTO urls (url, url_domain_id)
-					SELECT
-					    $1,
-					    url_domain_id
-					FROM domain
-					ON CONFLICT (url)
-					    DO SELECT
+					SELECT $1, url_domain_id FROM domain
+					ON CONFLICT (url) DO SELECT
 					RETURNING url_id
 				)SQL",
 				std::move( insert_bindings ) )

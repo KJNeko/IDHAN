@@ -87,15 +87,11 @@ static runtime::Task< std::vector< RecordID > > massCreateRecord(
 				//language=postgresql
 				R"SQL(
 					INSERT INTO records (sha256)
-					SELECT DISTINCT
-					    *
-					FROM UNNEST($1)
-					ORDER BY 1
-					ON CONFLICT (sha256)
-					    DO SELECT
-					RETURNING
-					    record_id,
-					    sha256
+					SELECT DISTINCT input.sha256
+					FROM UNNEST($1) AS input (sha256)
+					ORDER BY input.sha256
+					ON CONFLICT (sha256) DO SELECT
+					RETURNING record_id, sha256
 				)SQL",
 				std::move( bindings ) )
 			.rows< RecordID, std::span< const std::byte > >()
@@ -322,14 +318,10 @@ static runtime::Task< std::expected< void, http::Response > > addTagsToRecords(
 				//language=postgresql
 				R"SQL(
 					INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
-					SELECT
-					    r,
-					    t,
-					    $3
-					FROM UNNEST($1) AS r
-					    CROSS JOIN UNNEST($2) AS t
-					ON CONFLICT
-					    DO NOTHING
+					SELECT record_id, tag_id, $3
+					FROM UNNEST($1) AS records (record_id)
+					CROSS JOIN UNNEST($2) AS tags (tag_id)
+					ON CONFLICT DO NOTHING
 				)SQL",
 				std::move( bindings ) )
 			.result();
@@ -371,14 +363,9 @@ static runtime::Task< std::expected< void, http::Response > > addTagSetsToRecord
 				//language=postgresql
 				R"SQL(
 					INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
-					SELECT
-					    pairs.record_id,
-					    pairs.tag_id,
-					    $3
-					FROM UNNEST($1, $2) AS pairs (record_id,
-					        tag_id)
-					ON CONFLICT
-					    DO NOTHING
+					SELECT record_id, tag_id, $3
+					FROM UNNEST($1, $2) AS pairs (record_id, tag_id)
+					ON CONFLICT DO NOTHING
 				)SQL",
 				std::move( bindings ) )
 			.result();

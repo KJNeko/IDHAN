@@ -281,12 +281,10 @@ JobTask backfillJob( const std::int32_t model_id, std::string model_name, db::DB
 		//language=postgresql
 		R"SQL(
 			INSERT INTO {} (record_id, embedding)
-			SELECT
-			    *
-			FROM UNNEST($1::integer[], $2::text[]::halfvec[])
-			ON CONFLICT (record_id)
-			    DO UPDATE SET
-			        embedding = EXCLUDED.embedding
+			SELECT record_id, embedding
+			FROM UNNEST($1::integer[], $2::text[]::halfvec[]) AS input (record_id, embedding)
+			ON CONFLICT (record_id) DO UPDATE
+			    SET embedding = EXCLUDED.embedding
 		)SQL",
 		table ) };
 

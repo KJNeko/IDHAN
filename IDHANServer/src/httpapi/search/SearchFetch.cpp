@@ -68,12 +68,8 @@ static std::string buildTermQuery(
 	query += " FROM ";
 	query += from_clause;
 
-	if ( joins_file_info )
-		query += " JOIN file_info fi\n"
-		"USING (record_id)";
-	if ( join_records_for_hashes )
-		query += " JOIN records rc\n"
-		"USING (record_id)";
+	if ( joins_file_info ) query += "\nJOIN file_info fi USING (record_id)";
+	if ( join_records_for_hashes ) query += "\nJOIN records rc USING (record_id)";
 	query += spec.joins;
 	query += extra_joins;
 
@@ -82,8 +78,7 @@ static std::string buildTermQuery(
 
 	if ( !where_core.empty() )
 	{
-		query += " \n"
-		"AND (";
+		query += "\nAND (";
 		query += where_core;
 		query += ')';
 	}
@@ -97,8 +92,7 @@ static std::string buildTermQuery(
 
 	if ( random_order )
 	{
-		query += " ORDER BY\n"
-		"    random()";
+		query += "\nORDER BY random()";
 		return query;
 	}
 
@@ -333,8 +327,7 @@ runtime::Task< Set > fetchNamespace( FetchContext ctx, const NamespaceID tag_nam
 		format_ns::format( "{} f", tagMappingTable( ctx.display ) ),
 		"f",
 		true,
-		" JOIN tags t\n"
-		"USING (tag_id)",
+		"\nJOIN tags t USING (tag_id)",
 		where,
 		SortOrder::ASC,
 		false,

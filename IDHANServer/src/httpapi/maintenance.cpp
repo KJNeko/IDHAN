@@ -86,22 +86,13 @@ http::HTTPTask< http::JsonResult< DatabaseStatsResponse > > databaseStats(
 				//language=postgresql
 				R"SQL(
 					SELECT
+					    (SELECT count(*) FROM records) AS records,
+					    (SELECT count(*) FROM tags) AS tags,
 					    (
-					        SELECT
-					            COUNT(*)
-					        FROM records
-					    ) AS records,
-					    (
-					        SELECT
-					            COUNT(*)
-					        FROM tags
-					    ) AS tags,
-					    (
-					        SELECT
-					            COALESCE(SUM(GREATEST (c.reltuples, 0)), 0)::bigint
-					        FROM pg_inherits i
-					            JOIN pg_class c ON c.oid = i.inhrelid
-					        WHERE i.inhparent = to_regclass(current_schema() || '.tag_mappings')
+					        SELECT COALESCE(SUM(GREATEST(child.reltuples, 0)), 0)::bigint
+					        FROM pg_inherits AS inheritance
+					        JOIN pg_class AS child ON child.oid = inheritance.inhrelid
+					        WHERE inheritance.inhparent = to_regclass(current_schema() || '.tag_mappings')
 					    ) AS mappings_est
 				)SQL" )
 			.rows< std::int64_t, std::int64_t, std::int64_t >()
