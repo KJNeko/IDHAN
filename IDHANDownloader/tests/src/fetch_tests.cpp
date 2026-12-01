@@ -119,7 +119,7 @@ TEST_F( DownloaderFetch, ReadsSmallAndBoundaryBodies )
 )JS" );
 }
 
-TEST_F( DownloaderFetch, SpoolsTheResponseBeforeTheParserReadsIt )
+TEST_F( DownloaderFetch, BuffersTheResponseBeforeTheParserReadsIt )
 {
 	run( R"JS(
     const response = await fetch(origin + "/large-buffered");

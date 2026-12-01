@@ -1,8 +1,11 @@
 #include "ParserDispatcher.hpp"
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <stdexcept>
 #include <utility>
@@ -17,6 +20,7 @@
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/handles/JSMethod.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
+#include "idhan/millisecondsSince.hpp"
 
 namespace idhan::downloader
 {
@@ -235,9 +239,17 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 	{
 		try
 		{
+			const auto started { std::chrono::steady_clock::now() };
+			spdlog::debug( "Preparing parser {} for {}", m_manifest.m_id, domain.get_origin() );
 			const auto secrets { co_await m_host->secrets( std::string { domain.get_hostname() } ) };
+			spdlog::debug( "Loaded {} secret field(s) for {}", secrets.size(), domain.get_hostname() );
 			construct( site, domain, options, secrets );
 			co_await configure( site );
+			spdlog::debug(
+				"Parser {} configured for {} in {} ms",
+				m_manifest.m_id,
+				domain.get_origin(),
+				millisecondsSince( started ) );
 		}
 		catch ( ... )
 		{
@@ -282,7 +294,13 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 
 	const auto handler { js::requireJS( parser.getMethod( method.c_str() ) ) };
 	JSValueConst arguments[] { input.get(), session.get() };
-	co_return co_await settle( m_parser->runtime(), js::requireJS( handler.call( 2, arguments ) ), m_shared_runtime );
+	const auto started { std::chrono::steady_clock::now() };
+	spdlog::debug( "Calling {}.{}", m_manifest.m_id, method );
+	auto result {
+		co_await settle( m_parser->runtime(), js::requireJS( handler.call( 2, arguments ) ), m_shared_runtime )
+	};
+	spdlog::debug( "{}.{} settled in {} ms", m_manifest.m_id, method, millisecondsSince( started ) );
+	co_return result;
 }
 
 std::optional< URLMatch > ParserDispatcher::matchUrl( const ParserInvocation& invocation )

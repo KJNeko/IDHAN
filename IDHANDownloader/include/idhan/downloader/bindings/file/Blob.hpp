@@ -2,6 +2,7 @@
 
 #include <folly/File.h>
 #include <folly/coro/Task.h>
+#include <folly/io/IOBuf.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -21,19 +22,22 @@ namespace idhan::js
 
 class Blob
 {
-	std::shared_ptr< const FileIOUring > m_file;
+	std::shared_ptr< const FileIOUring > m_file {};
+	std::shared_ptr< const folly::IOBuf > m_chunks {};
 	std::size_t m_offset {};
 	std::size_t m_length {};
 	std::string m_type;
 
-	Blob( std::shared_ptr< const FileIOUring > file, std::size_t offset, std::size_t length, std::string type );
-	std::shared_ptr< fetch::ByteStreamSource > source() const;
+	Blob( const Blob& source, std::size_t offset, std::size_t length, std::string type );
+	[[nodiscard]] std::shared_ptr< fetch::ByteStreamSource > source() const;
 
   public:
 
 	Blob( FileIOUring file, std::string type );
+	Blob( std::unique_ptr< folly::IOBuf > chunks, std::string type );
 
 	[[nodiscard]] folly::coro::Task< folly::File > openFile() const;
+	[[nodiscard]] std::unique_ptr< folly::IOBuf > memoryChunks() const;
 
 	[[= Getter( "size" )]] std::int64_t size() const noexcept { return static_cast< std::int64_t >( m_length ); }
 

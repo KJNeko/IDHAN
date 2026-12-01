@@ -446,6 +446,7 @@ async function importPosts(
 				value: "yup"
 			}
 		] as const,
+		sensitiveQuery: ["api_key", "user_id"],
 		urlClasses,
 	}
 )

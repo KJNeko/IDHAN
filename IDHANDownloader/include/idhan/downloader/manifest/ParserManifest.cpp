@@ -12,7 +12,9 @@ ParserManifest::ParserManifest( const element json ) :
   m_options { list< ParserOption >( json, "options", true ) },
   m_handlers { list< ParserHandler >( json, "handlers", true ) },
   m_discoveries { list< ParserDiscovery >( json, "discoveries", true ) },
-  m_cookies { list< ParserCookie >( json, "cookies" ) }, m_url_classes { list< URLClass >( json, "urlClasses", true ) }
+  m_cookies { list< ParserCookie >( json, "cookies" ) },
+  m_sensitive_query { list< std::string >( json, "sensitiveQuery" ) },
+  m_url_classes { list< URLClass >( json, "urlClasses", true ) }
 {
 	if ( m_format_version != 1 ) invalid( "formatVersion", "unsupported manifest version" );
 

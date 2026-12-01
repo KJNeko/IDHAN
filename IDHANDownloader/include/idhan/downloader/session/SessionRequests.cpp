@@ -146,8 +146,7 @@ folly::coro::Task<> importDirectUrl(
 {
 	const std::string href { url.get_href() };
 	auto body { co_await openResponseBody( std::move( network ), { .url = href }, host->userAgent() ) };
-	auto file { co_await body->takeFile() };
-	auto blob { std::make_shared< js::Blob >( std::move( file ), std::string {} ) };
+	auto blob { co_await body->takeBlob( std::string {} ) };
 	Json::Value metadata { Json::objectValue };
 	metadata[ "filename" ] = importFilename( url );
 	Json::Value source { Json::objectValue };

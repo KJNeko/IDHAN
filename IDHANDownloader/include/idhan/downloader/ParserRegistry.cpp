@@ -10,6 +10,7 @@
 
 #include "ParserInstance.hpp"
 #include "ParserScript.hpp"
+#include "SensitiveQuery.hpp"
 
 static constexpr idhan::network::HostLaneRate unrated_class_rate {
 	.requests = 1,
@@ -67,6 +68,7 @@ ParserRegistry::ParserRegistry( std::filesystem::path search_dir )
 					path.filename().string(),
 					manifest.m_id,
 					manifest.m_version );
+				idhan::downloader::addSensitiveQueryParameters( manifest.m_sensitive_query );
 				entry.supports_discovery = !manifest.m_discoveries.empty();
 				entry.url_classes = std::move( manifest.m_url_classes );
 			}

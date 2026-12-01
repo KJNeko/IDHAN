@@ -23,5 +23,6 @@ struct ParserManifest
 	std::vector< ParserHandler > m_handlers {};
 	std::vector< ParserDiscovery > m_discoveries {};
 	std::vector< ParserCookie > m_cookies {};
+	std::vector< std::string > m_sensitive_query {};
 	std::vector< URLClass > m_url_classes {};
 };

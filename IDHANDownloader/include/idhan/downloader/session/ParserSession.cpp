@@ -93,8 +93,7 @@ static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile
 	std::string user_agent )
 {
 	auto body { co_await openResponseBody( std::move( network ), std::move( request ), std::move( user_agent ) ) };
-	auto file { co_await body->takeFile() };
-	auto blob { std::make_shared< js::Blob >( std::move( file ), std::string {} ) };
+	auto blob { co_await body->takeBlob( std::string {} ) };
 	co_return std::make_shared< js::ImportableFile >( std::move( blob ) );
 }
 

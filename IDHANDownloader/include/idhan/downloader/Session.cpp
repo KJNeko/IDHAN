@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "SensitiveQuery.hpp"
 #include "session/FollowState.hpp"
 #include "session/SessionPersistence.hpp"
 
@@ -142,7 +143,7 @@ void Session::requestStop()
 			if ( !parsed_e.has_value() ) continue;
 
 			const auto& parsed { parsed_e.value() };
-			spdlog::info( "Waiting for downloader invocation at {}{}", parsed.get_origin(), parsed.get_pathname() );
+			spdlog::info( "Waiting for downloader invocation at {}", logSafeUrl( parsed ) );
 		}
 	}
 	m_changed->post();

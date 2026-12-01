@@ -6,6 +6,8 @@
 #include <folly/coro/CurrentExecutor.h>
 #include <spdlog/spdlog.h>
 
+#include <chrono>
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -13,12 +15,14 @@
 
 #include "ParserInstance.hpp"
 #include "ParserRegistry.hpp"
+#include "SensitiveQuery.hpp"
 #include "Session.hpp"
 #include "session/FollowState.hpp"
 #include "session/ParserDispatcher.hpp"
 #include "session/ParserHost.hpp"
 #include "session/SessionPersistence.hpp"
 #include "session/SessionRequests.hpp"
+#include "idhan/millisecondsSince.hpp"
 
 namespace idhan::downloader
 {
@@ -215,13 +219,19 @@ struct Downloader::SessionRun
 		const auto found { parsers.find( &script ) };
 		if ( found != parsers.end() ) return found->second;
 
+		const auto started { std::chrono::steady_clock::now() };
 		auto runtime {
 			std::make_shared< js::IDHANJSRuntime >( owner->executors, session->m_changed, request_deferred )
 		};
 		const auto parser { script.createInstance(
 			runtime, [ host = host ]( std::string url ) { return host->lookupUrl( std::move( url ) ); } ) };
 		std::unique_ptr< ParserDispatcher > dispatcher;
-		if ( parser->hasManifest() ) dispatcher = std::make_unique< ParserDispatcher >( parser, host, true );
+		if ( parser->hasManifest() )
+		{
+			dispatcher = std::make_unique< ParserDispatcher >( parser, host, true );
+			spdlog::debug(
+				"Parser runtime for {} ready in {} ms", parser->manifest().m_id, millisecondsSince( started ) );
+		}
 
 		return parsers.emplace( &script, Parser { std::move( runtime ), std::move( dispatcher ) } ).first->second;
 	}
@@ -303,6 +313,15 @@ struct Downloader::SessionRun
 			          && selected.get_origin() != request_url.get_origin();
 		}
 		const auto match { owner->matchUrl( request_url, entry.parser, entry.url_class, discovered ) };
+		if ( match )
+			spdlog::debug(
+				"Download {} matched parser {} URL class {}",
+				entry.id,
+				match->match.identity.parser,
+				match->match.url_class );
+		else
+			spdlog::debug( "Download {} matched no URL class", entry.id );
+
 		const auto normalized { parseHttpUrl( match ? match->match.identity.normalized : entry.normalized_url ) };
 		if ( !entry.parser.empty() )
 		{
@@ -419,7 +438,12 @@ struct Downloader::SessionRun
 			} ) };
 		try
 		{
+			const auto started { std::chrono::steady_clock::now() };
+			if ( spdlog::should_log( spdlog::level::debug ) )
+				spdlog::debug( "Download {} started: {}", entry.id, logSafeUrl( parseHttpUrl( entry.url ) ) );
+
 			co_await processEntry( entry );
+			spdlog::debug( "Download {} finished in {} ms", entry.id, millisecondsSince( started ) );
 		}
 		catch ( const std::exception& error )
 		{

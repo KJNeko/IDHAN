@@ -4,6 +4,7 @@
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/SerialExecutor.h>
 #include <json/json.h>
+#include <spdlog/cfg/env.h>
 #include <spdlog/spdlog.h>
 
 #include <ada.h>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "idhan/SHA256Hasher.hpp"
+#include "idhan/formatBytes.hpp"
 #include "idhan/downloader/Downloader.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/URLHostname.hpp"
@@ -60,7 +62,7 @@ struct Run
 		const std::scoped_lock lock { import_mutex };
 		const bool inserted { hashes.insert( hash ).second };
 		++imports;
-		spdlog::info( "SHA-256 {}  {} bytes  {}", hash.hex(), bytes, filename );
+		spdlog::info( "SHA-256 {}  {}  {}", hash.hex(), formatBytes( bytes ), filename );
 		return { .existing = !inserted };
 	}
 };
@@ -77,6 +79,7 @@ static folly::coro::Task< ImportOutcome > hashImport(
 		auto source { stream->consume() };
 		if ( !source ) throw std::runtime_error { "The import body is unavailable" };
 
+		spdlog::debug( "Hashing import {}", filename );
 		auto cancel { folly::makeGuard( [ &source ] { source->cancel(); } ) };
 		SHA256Hasher hasher;
 		std::size_t bytes {};
@@ -249,6 +252,8 @@ static Json::Value readSecrets( const std::filesystem::path& path )
 
 static int runMain( int argc, char** argv )
 {
+	spdlog::set_level( spdlog::level::debug );
+	spdlog::cfg::load_env_levels();
 	auto run { std::make_shared< Run >() };
 	std::filesystem::path parser_dir { IDHAN_DOWNLOADER_PARSER_DIR };
 	std::optional< std::filesystem::path > secrets_path;

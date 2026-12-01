@@ -1,58 +1,41 @@
 #pragma once
 
-#include <folly/coro/Baton.h>
 #include <folly/coro/Task.h>
 
+#include <atomic>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ByteStreamSource.hpp"
+#include "idhan/downloader/bindings/file/Stream.hpp"
 
-namespace folly
+namespace idhan::js
 {
-class File;
-}
-
-namespace idhan
-{
-class FileIOUring;
+class Blob;
 }
 
 namespace idhan::network
 {
 
-class ResponseBody : public js::fetch::ByteStreamSource, public std::enable_shared_from_this< ResponseBody >
+class ResponseBody : public js::fetch::ByteStreamSource
 {
-	std::mutex m_mutex {};
-	folly::coro::Baton m_ready {};
-	folly::coro::Baton m_writer_ready {};
-	std::vector< std::byte > m_memory {};
-	std::vector< std::byte > m_staged {};
-	std::shared_ptr< folly::File > m_file {};
-	std::size_t m_read_offset {};
-	std::size_t m_written {};
-	std::size_t m_received {};
-	std::string m_error {};
-	bool m_spilling {};
-	bool m_paused {};
-	bool m_reader_waiting {};
-	bool m_finished {};
-	bool m_cancelled {};
+	Stream m_stream;
+	folly::coro::AsyncGenerator< std::unique_ptr< folly::IOBuf > > m_chunks;
+	std::atomic_flag m_reading {};
+	std::exception_ptr m_error {};
+	bool m_consumed {};
 
-	static folly::coro::Task<> spool(
-		std::shared_ptr< ResponseBody > body,
-		std::vector< std::byte > prefix,
-		bool reserve_immediately );
-	void spoolFailed( std::string error );
-	void startSpool( std::vector< std::byte > prefix, bool reserve_immediately );
+	folly::coro::Task< std::unique_ptr< folly::IOBuf > > nextChunk();
 
   public:
+
+	ResponseBody();
 
 	enum class PushResult
 	{
@@ -66,7 +49,7 @@ class ResponseBody : public js::fetch::ByteStreamSource, public std::enable_shar
 
 	PushResult push( std::span< const std::byte > bytes );
 	folly::coro::Task< std::vector< std::byte > > read() override;
-	[[nodiscard]] folly::coro::Task< FileIOUring > takeFile();
+	[[nodiscard]] folly::coro::Task< std::shared_ptr< js::Blob > > takeBlob( std::string type );
 	void finish( std::string_view error = {} );
 	void cancel() override;
 };

@@ -68,8 +68,7 @@ static folly::coro::Task< std::shared_ptr< Blob > > readBlob(
 	std::shared_ptr< network::ResponseBody > body,
 	std::string type )
 {
-	auto file { co_await body->takeFile() };
-	co_return std::make_shared< Blob >( std::move( file ), std::move( type ) );
+	co_return co_await body->takeBlob( std::move( type ) );
 }
 
 struct Response

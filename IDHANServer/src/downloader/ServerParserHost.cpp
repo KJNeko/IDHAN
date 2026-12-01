@@ -174,17 +174,26 @@ class ServerParserHost final : public ParserHost
 	{
 		if ( !file.blob ) throw std::invalid_argument { "Import requires a Blob" };
 
-		const auto size { static_cast< std::size_t >( file.blob->size() ) };
-		auto source { co_await file.blob->openFile() };
-		const auto hash { co_await filesystem::hashFile( static_cast< IOUring::NativeHandle >( source.fd() ), size ) };
-		auto body_e {
-			httpapi::ImportBody::create( http::TemporaryUpload { std::move( source ), size, hash, file.filename } )
-		};
+		http::RequestBody upload {};
+		auto chunks { file.blob->memoryChunks() };
+		if ( chunks )
+			upload = std::move( chunks );
+		else
+		{
+			const auto size { static_cast< std::size_t >( file.blob->size() ) };
+			auto source { co_await file.blob->openFile() };
+			const auto hash {
+				co_await filesystem::hashFile( static_cast< IOUring::NativeHandle >( source.fd() ), size )
+			};
+			upload = http::TemporaryUpload { std::move( source ), size, hash, file.filename };
+		}
+
+		auto body_e { httpapi::ImportBody::create( std::move( upload ) ) };
 		if ( !body_e.has_value() ) throw std::runtime_error { body_e.error() };
 
 		auto& body { body_e.value() };
 		auto imported_e { co_await imports::importFile(
-			body.bytes(), body.descriptor(), hash, std::move( file.filename ), false, m_db ) };
+			body.bytes(), body.descriptor(), body.hash(), std::move( file.filename ), false, m_db ) };
 		if ( !imported_e.has_value() ) throw std::runtime_error { imported_e.error().message };
 
 		const auto& imported { imported_e.value() };

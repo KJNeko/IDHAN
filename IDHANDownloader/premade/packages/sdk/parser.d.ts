@@ -73,6 +73,7 @@ export interface ParserMetadata {
 		readonly name: string;
 		readonly value: string
 	}[];
+	readonly sensitiveQuery?: readonly string[];
 	/** Bundled definitions; independent URL classes may also bind to this parser. */
 	readonly urlClasses: readonly URLClassDefinition[];
 }

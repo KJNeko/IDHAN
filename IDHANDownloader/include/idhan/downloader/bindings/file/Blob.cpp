@@ -4,6 +4,8 @@
 #include <folly/OperationCancelled.h>
 #include <folly/String.h>
 #include <folly/coro/CurrentExecutor.h>
+#include <folly/futures/Future.h>
+#include <folly/io/Cursor.h>
 
 #include <algorithm>
 #include <cmath>
@@ -20,11 +22,44 @@
 namespace idhan::js
 {
 
+static constexpr std::size_t chunk_size { 256 * 1024 };
+
+static folly::coro::Task< std::vector< std::byte > > readFileRange(
+	std::shared_ptr< const FileIOUring > file,
+	const std::size_t offset,
+	const std::size_t length )
+{
+	std::vector< std::byte > chunk;
+	while ( chunk.size() < length )
+	{
+		auto bytes { co_await file->read( offset + chunk.size(), length - chunk.size() ) };
+		if ( bytes.empty() ) throw std::runtime_error { "File ended before the end of the Blob" };
+
+		if ( chunk.empty() )
+			chunk = std::move( bytes );
+		else
+			chunk.insert( chunk.end(), bytes.begin(), bytes.end() );
+	}
+
+	co_return chunk;
+}
+
 class DiskStreamSource final : public fetch::ByteStreamSource
 {
 	std::shared_ptr< const FileIOUring > m_file;
 	std::size_t m_next;
 	std::size_t m_end;
+	std::optional< folly::SemiFuture< std::vector< std::byte > > > m_read_ahead {};
+
+	void startReadAhead( folly::Executor::KeepAlive<> executor )
+	{
+		if ( m_next == m_end ) return;
+
+		const auto length { std::min( chunk_size, m_end - m_next ) };
+		auto task { readFileRange( m_file, m_next, length ) };
+		m_read_ahead = folly::coro::co_withExecutor( std::move( executor ), std::move( task ) ).start();
+		m_next += length;
+	}
 
   public:
 
@@ -39,16 +74,44 @@ class DiskStreamSource final : public fetch::ByteStreamSource
 
 	folly::coro::Task< std::vector< std::byte > > read() override
 	{
-		if ( m_next == m_end ) co_return std::vector< std::byte > {};
+		const auto& token { co_await folly::coro::co_current_cancellation_token };
+		if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
+
+		const bool finished { !m_read_ahead && m_next == m_end };
+		if ( finished ) co_return std::vector< std::byte > {};
+
+		const auto executor { folly::getKeepAliveToken( co_await folly::coro::co_current_executor ) };
+		if ( !m_read_ahead ) startReadAhead( executor );
+
+		auto pending { std::move( *m_read_ahead ) };
+		m_read_ahead.reset();
+		auto bytes { co_await std::move( pending ) };
+		startReadAhead( executor );
+		co_return bytes;
+	}
+};
+
+class ChunkStreamSource final : public fetch::ByteStreamSource
+{
+	std::unique_ptr< folly::IOBuf > m_chunks;
+	folly::io::Cursor m_cursor;
+
+  public:
+
+	explicit ChunkStreamSource( std::unique_ptr< folly::IOBuf > chunks ) :
+	  m_chunks( std::move( chunks ) ),
+	  m_cursor( m_chunks.get() )
+	{}
+
+	folly::coro::Task< std::vector< std::byte > > read() override
+	{
+		if ( m_cursor.isAtEnd() ) co_return std::vector< std::byte > {};
 
 		const auto& token { co_await folly::coro::co_current_cancellation_token };
 		if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
 
-		constexpr std::size_t chunk_size { 256 * 1024 };
-		auto bytes { co_await m_file->read( m_next, std::min( chunk_size, m_end - m_next ) ) };
-		if ( bytes.empty() ) throw std::runtime_error { "File ended before the end of the Blob" };
-
-		m_next += bytes.size();
+		std::vector< std::byte > bytes( chunk_size );
+		bytes.resize( m_cursor.pullAtMost( bytes.data(), bytes.size() ) );
 		co_return bytes;
 	}
 };
@@ -81,12 +144,15 @@ Blob::Blob( FileIOUring file, std::string type ) :
   m_type( normalizeType( std::move( type ) ) )
 {}
 
-Blob::Blob(
-	std::shared_ptr< const FileIOUring > file,
-	const std::size_t offset,
-	const std::size_t length,
-	std::string type ) :
-  m_file( std::move( file ) ),
+Blob::Blob( std::unique_ptr< folly::IOBuf > chunks, std::string type ) :
+  m_chunks( std::move( chunks ) ),
+  m_length( m_chunks->computeChainDataLength() ),
+  m_type( normalizeType( std::move( type ) ) )
+{}
+
+Blob::Blob( const Blob& source, const std::size_t offset, const std::size_t length, std::string type ) :
+  m_file( source.m_file ),
+  m_chunks( source.m_chunks ),
   m_offset( offset ),
   m_length( length ),
   m_type( normalizeType( std::move( type ) ) )
@@ -132,14 +198,26 @@ std::expected< std::shared_ptr< Blob >, JSException > Blob::slice(
 
 	const auto last { std::max( *last_e, first ) };
 	return std::shared_ptr< Blob > {
-		new Blob( m_file, m_offset + first, last - first, std::move( content_type ).value_or( "" ) )
+		new Blob( *this, m_offset + first, last - first, std::move( content_type ).value_or( "" ) )
 	};
+}
+
+std::unique_ptr< folly::IOBuf > Blob::memoryChunks() const
+{
+	std::unique_ptr< folly::IOBuf > slice;
+	if ( !m_chunks ) return slice;
+
+	folly::io::Cursor cursor { m_chunks.get() };
+	cursor.skip( m_offset );
+	cursor.clone( slice, m_length );
+	return slice;
 }
 
 folly::coro::Task< folly::File > Blob::openFile() const
 {
 	auto& io { IOUring::getInstance() };
-	if ( m_offset == 0 && m_length == m_file->size() )
+	const bool whole_file { m_file && m_offset == 0 && m_length == m_file->size() };
+	if ( whole_file )
 	{
 		const auto path { std::format( "/proc/self/fd/{}", m_file->nativeHandle() ) };
 		const int descriptor { co_await io.openFile( path, O_RDONLY | O_CLOEXEC, 0 ) };
@@ -163,6 +241,8 @@ folly::coro::Task< folly::File > Blob::openFile() const
 
 std::shared_ptr< fetch::ByteStreamSource > Blob::source() const
 {
+	if ( m_chunks ) return std::make_shared< ChunkStreamSource >( memoryChunks() );
+
 	return std::make_shared< DiskStreamSource >( m_file, m_offset, m_length );
 }
 

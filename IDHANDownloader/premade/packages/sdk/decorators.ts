@@ -369,6 +369,7 @@ export interface ParserDefinition {
 	readonly id: string;
 	readonly version: number;
 	readonly cookies?: ParserMetadata[ 'cookies' ];
+	readonly sensitiveQuery?: ParserMetadata[ 'sensitiveQuery' ];
 	readonly urlClasses?: readonly URLClassDefinition[];
 }
 
@@ -443,6 +444,7 @@ export function parser(definition: ParserDefinition) {
 			handlers,
 			discoveries,
 			...(definition.cookies === undefined ? {} : {cookies: definition.cookies}),
+			...(definition.sensitiveQuery === undefined ? {} : {sensitiveQuery: definition.sensitiveQuery}),
 			urlClasses,
 		};
 		Object.defineProperty(constructor, 'metadata', {value: Object.freeze(metadata), enumerable: true});

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "ParserInstance.hpp"
+#include "idhan/formatBytes.hpp"
 
 static std::vector< std::uint8_t > compileModule( const std::string& filename, const std::string& source )
 {
@@ -43,7 +44,11 @@ ParserScript::ParserScript( std::string file_name, std::string script ) :
   m_filename( std::move( file_name ) ),
   m_bytecode( compileModule( m_filename, script ) )
 {
-	spdlog::info( "Loaded script {} with size {} ({} compiled)", m_filename, script.size(), m_bytecode.size() );
+	spdlog::info(
+		"Loaded script {} with size {} ({} compiled)",
+		m_filename,
+		idhan::formatBytes( script.size() ),
+		idhan::formatBytes( m_bytecode.size() ) );
 }
 
 std::shared_ptr< ParserInstance > ParserScript::createInstance() const

@@ -6,6 +6,7 @@
 #include <folly/io/async/AsyncTimeout.h>
 #include <folly/Range.h>
 #include <folly/io/async/EventHandler.h>
+#include <spdlog/spdlog.h>
 
 #include <ada.h>
 #include <algorithm>
@@ -20,7 +21,9 @@
 #include <string_view>
 #include <utility>
 
+#include "idhan/downloader/SensitiveQuery.hpp"
 #include "idhan/downloader/URLHostname.hpp"
+#include "idhan/millisecondsSince.hpp"
 
 namespace idhan::network
 {
@@ -50,6 +53,37 @@ static constexpr std::chrono::seconds first_backoff { 1 };
 static constexpr std::chrono::seconds longest_backoff { 60 };
 static constexpr std::chrono::seconds longest_retry_after { std::chrono::years { 1 } };
 static constexpr std::chrono::seconds lane_linger { 60 };
+
+static std::int64_t curlMilliseconds( CURL* easy, const CURLINFO info )
+{
+	curl_off_t microseconds {};
+	if ( curl_easy_getinfo( easy, info, &microseconds ) != CURLE_OK ) return -1;
+
+	return microseconds / 1000;
+}
+
+static void logResponseTiming(
+	CURL* easy,
+	const long status,
+	const std::string_view method,
+	const std::string_view label )
+{
+	if ( !spdlog::should_log( spdlog::level::debug ) ) return;
+
+	char* address { nullptr };
+	if ( curl_easy_getinfo( easy, CURLINFO_PRIMARY_IP, &address ) != CURLE_OK ) address = nullptr;
+
+	spdlog::debug(
+		"Received HTTP {} for {} {} from {}: DNS done at {} ms, connected at {} ms, TLS done at {} ms, first byte at {} ms",
+		status,
+		method,
+		label,
+		address ? address : "unknown address",
+		curlMilliseconds( easy, CURLINFO_NAMELOOKUP_TIME_T ),
+		curlMilliseconds( easy, CURLINFO_CONNECT_TIME_T ),
+		curlMilliseconds( easy, CURLINFO_APPCONNECT_TIME_T ),
+		curlMilliseconds( easy, CURLINFO_STARTTRANSFER_TIME_T ) );
+}
 
 std::shared_ptr< NetworkContext::CurlGlobal > NetworkContext::curlGlobal()
 {
@@ -98,6 +132,7 @@ struct NetworkContext::Transfer
 	[[nodiscard]] bool retriesRateLimit() const { return response.status == too_many_requests && !headers_sent; }
 
 	std::string hostname;
+	std::string label {};
 	std::string method { "GET" };
 	std::vector< std::byte > body {};
 	Response response;
@@ -108,6 +143,7 @@ struct NetworkContext::Transfer
 	bool headers_sent {};
 	bool deferred {};
 	std::string lane {};
+	std::chrono::steady_clock::time_point queued {};
 	std::chrono::steady_clock::time_point started {};
 	bool retry_rate_limit {};
 	std::optional< std::chrono::seconds > retry_after {};
@@ -403,6 +439,7 @@ std::size_t NetworkContext::writeHeader( char* bytes, std::size_t size, std::siz
 
 		if ( transfer.response.status >= 200 || transfer.response.status == 101 )
 		{
+			logResponseTiming( transfer.easy.get(), transfer.response.status, transfer.method, transfer.label );
 			transfer.headers_sent = true;
 			transfer.headers_ready.post();
 		}
@@ -537,7 +574,15 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 		if ( !lane )
 			lane = std::make_unique< HostLane >( *this, transfer->lane, transfer->hostname, assignment.policy );
 
+		transfer->queued = HostLane::Clock::now();
 		lane->waiting.push_back( transfer );
+		spdlog::debug(
+			"Queued {} {} on host lane {} ({} waiting, {} active)",
+			transfer->method,
+			transfer->label,
+			transfer->lane,
+			lane->waiting.size(),
+			lane->active );
 		advance( *lane );
 	}
 	catch ( ... )
@@ -562,11 +607,27 @@ void NetworkContext::advance( HostLane& lane ) noexcept
 
 	while ( !lane.waiting.empty() )
 	{
-		if ( lane.saturated() ) return;
+		if ( lane.saturated() )
+		{
+			spdlog::debug(
+				"Host lane {} is at its concurrency limit of {} with {} waiting",
+				lane.key,
+				lane.policy.concurrency,
+				lane.waiting.size() );
+			return;
+		}
 
 		const auto ready { lane.readyAt( now ) };
 		if ( ready > now )
 		{
+			const auto delay { std::chrono::duration_cast< std::chrono::milliseconds >( ready - now ) };
+			const bool paused { lane.paused_until > now };
+			spdlog::debug(
+				"Host lane {} holding {} request(s) for {} ms ({})",
+				lane.key,
+				lane.waiting.size(),
+				delay.count(),
+				paused ? "rate limit backoff" : "request rate" );
 			if ( !lane.wakeAfter( ready - now ) ) abandon( lane );
 
 			return;
@@ -580,6 +641,11 @@ void NetworkContext::advance( HostLane& lane ) noexcept
 		if ( !start( transfer ) ) continue;
 
 		++lane.active;
+		spdlog::debug(
+			"Started {} {} after {} ms queued",
+			transfer->method,
+			transfer->label,
+			millisecondsSince( transfer->queued ) );
 	}
 
 	if ( lane.active != 0 ) return;
@@ -611,7 +677,11 @@ bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& 
 		return false;
 	}
 
-	lane.rateLimited( HostLane::Clock::now(), transfer->retry_after );
+	const auto now { HostLane::Clock::now() };
+	lane.rateLimited( now, transfer->retry_after );
+	const auto pause { std::chrono::duration_cast< std::chrono::milliseconds >( lane.paused_until - now ) };
+	spdlog::info(
+		"Host lane {} was rate limited by {} (HTTP 429), pausing for {} ms", lane.key, transfer->label, pause.count() );
 	if ( !transfer->retriesRateLimit() ) return false;
 
 	try
@@ -699,6 +769,12 @@ void NetworkContext::finish( const std::shared_ptr< Transfer >& transfer, CURLco
 
 void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLcode result )
 {
+	spdlog::debug(
+		"Transfer {} {} ended ({}) after {} ms",
+		transfer->method,
+		transfer->label,
+		curl_easy_strerror( result ),
+		millisecondsSince( transfer->started ) );
 	auto* easy { transfer->easy.get() };
 	curl_multi_remove_handle( m_multi, easy );
 	m_active.erase( easy );
@@ -956,6 +1032,7 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	if ( hostname.empty() ) co_return std::unexpected { std::string { "Request URL has no hostname" } };
 
 	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
+	transfer->label = downloader::logSafeUrl( parsed );
 	transfer->method = std::move( request.method );
 	transfer->body = std::move( request.body );
 	std::vector< std::string > header_lines {};
