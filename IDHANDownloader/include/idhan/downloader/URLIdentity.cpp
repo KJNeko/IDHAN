@@ -17,7 +17,7 @@ ada::url_aggregator normalizeQuery(
 
 	if ( !sort && !keep ) return url;
 
-	std::vector< std::pair< std::string, std::string_view > > fields;
+	std::vector< std::pair< std::string, std::string_view > > fields {};
 	for ( std::size_t start { 1 }; start < search.size(); )
 	{
 		const auto end { std::min( search.find( '&', start ), search.size() ) };
@@ -35,10 +35,10 @@ ada::url_aggregator normalizeQuery(
 	if ( sort ) std::ranges::stable_sort( fields, {}, &std::pair< std::string, std::string_view >::first );
 
 	std::string query;
-	for ( const auto& field : fields )
+	for ( const auto& val : fields | std::views::values )
 	{
 		query += query.empty() ? '?' : '&';
-		query += field.second;
+		query += val;
 	}
 
 	url.set_search( query );

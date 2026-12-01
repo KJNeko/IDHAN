@@ -70,20 +70,6 @@ export const urlClasses = [
 				removeQuery: ["q"]
 			},
 		],
-		generators: [
-			{
-				id: "search",
-				handler: "search",
-				name: "Tag search",
-				params: parameters.search
-			},
-			{
-				id: "post",
-				handler: "post",
-				name: "Post",
-				params: parameters.post
-			},
-		],
 	}
 ] as const satisfies readonly BoundURLClass<typeof parameters>[];
 

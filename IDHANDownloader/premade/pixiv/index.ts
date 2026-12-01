@@ -81,20 +81,6 @@ export const urlClasses = [
 				]
 			},
 		],
-		generators: [
-			{
-				id: "post",
-				handler: "post",
-				name: "Artwork",
-				params: parameters.post
-			},
-			{
-				id: "user",
-				handler: "user",
-				name: "Creator",
-				params: parameters.user
-			},
-		],
 	},
 	{
 		id: "pixiv-image",
@@ -112,14 +98,6 @@ export const urlClasses = [
 						pathname: "/img-original/:path*"
 					}
 				]
-			}
-		],
-		generators: [
-			{
-				id: "image",
-				handler: "image",
-				name: "Find artwork from image",
-				params: parameters.image
 			}
 		],
 	}

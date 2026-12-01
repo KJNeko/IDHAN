@@ -188,6 +188,32 @@ static void mergeTags( Json::Value& destination, const Json::Value& inherited )
 	}
 }
 
+static void requireDomainTags( const Json::Value& tags )
+{
+	if ( tags.isNull() ) return;
+
+	if ( !tags.isObject() ) throw std::invalid_argument { "Tags must be an object of string arrays keyed by domain" };
+
+	for ( const auto& domain : tags.getMemberNames() )
+	{
+		if ( domain.empty() ) throw std::invalid_argument { "A tag domain must not be empty" };
+
+		if ( domain.find( '\0' ) != std::string::npos )
+			throw std::invalid_argument { "A tag domain contains a NUL byte" };
+
+		const auto& values { tags[ domain ] };
+		if ( !values.isArray() ) throw std::invalid_argument { "Tags for domain " + domain + " must be an array" };
+
+		for ( const auto& tag : values )
+		{
+			if ( !tag.isString() ) throw std::invalid_argument { "Tags for domain " + domain + " must be strings" };
+
+			if ( tag.asString().find( '\0' ) != std::string::npos )
+				throw std::invalid_argument { "A tag for domain " + domain + " contains a NUL byte" };
+		}
+	}
+}
+
 js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 {
 	if ( !m_hooks.enqueue ) return follow( std::move( options ) );
@@ -208,6 +234,7 @@ js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 
 	if ( !url ) throw std::invalid_argument { "A follow requires a url" };
 
+	requireDomainTags( tags );
 	mergeTags( tags, m_hooks.tags );
 	const auto target { parseHttpUrl( *url, &m_url ) };
 	const auto runtime { js::IDHANJSRuntime::fromContext( context.get() ) };
@@ -234,6 +261,7 @@ js::JSValueHandle ParserSession::follow( js::JSValueHandle options ) const
 
 	const auto target { parseHttpUrl( *url_text, &m_url ) };
 	auto tags { jsonFromJS( js::requireJS( object.getProperty( "tags" ) ) ) };
+	requireDomainTags( tags );
 	const auto& host { m_site->host() };
 	auto task { host->follow( std::string { target.get_href() }, std::move( tags ) ) };
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
@@ -295,6 +323,7 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	auto description { jsonFromJS( metadata ) };
 	if ( !description.isObject() ) throw std::invalid_argument { "Import metadata must be an object" };
 
+	requireDomainTags( std::as_const( description )[ "tags" ] );
 	const auto& filename { description[ "filename" ] };
 	std::string name { filename.isString() ? filename.asString() : "" };
 	std::shared_ptr< js::Blob > blob;
@@ -316,10 +345,10 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	if ( !blob ) throw std::invalid_argument { "The file has no contents" };
 
 	const auto& host { m_site->host() };
-	mergeTags( description[ "tags" ], m_hooks.tags );
 	auto task { importFromSession(
 		host,
-		ParserImport { std::move( blob ), std::move( name ), std::move( description ), m_hooks.completion },
+		ParserImport {
+			std::move( blob ), std::move( name ), std::move( description ), m_hooks.completion, m_hooks.tags },
 		std::make_unique< ImportRegistration >( m_hooks.completion ) ) };
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
 }

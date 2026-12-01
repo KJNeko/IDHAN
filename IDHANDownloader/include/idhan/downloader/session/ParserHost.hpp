@@ -28,6 +28,7 @@ struct ParserImport
 	std::string filename;
 	Json::Value metadata;
 	std::shared_ptr< FollowState > completion {};
+	Json::Value inherited_tags {};
 };
 
 struct ImportOutcome

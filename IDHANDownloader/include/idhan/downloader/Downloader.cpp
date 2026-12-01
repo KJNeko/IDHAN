@@ -6,10 +6,12 @@
 #include <folly/coro/CurrentExecutor.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <ranges>
 #include <stdexcept>
 #include <utility>
 
@@ -17,12 +19,12 @@
 #include "ParserRegistry.hpp"
 #include "SensitiveQuery.hpp"
 #include "Session.hpp"
+#include "idhan/millisecondsSince.hpp"
 #include "session/FollowState.hpp"
 #include "session/ParserDispatcher.hpp"
 #include "session/ParserHost.hpp"
 #include "session/SessionPersistence.hpp"
 #include "session/SessionRequests.hpp"
-#include "idhan/millisecondsSince.hpp"
 
 namespace idhan::downloader
 {
@@ -364,7 +366,7 @@ struct Downloader::SessionRun
 		co_return true;
 	}
 
-	folly::coro::Task<> finish( const SessionEntry& entry, std::string status, std::string error = {} )
+	folly::coro::Task<> finish( const SessionEntry& entry, const std::string status, std::string error = {} ) const
 	{
 		if ( session->m_persistence )
 		{
@@ -433,9 +435,11 @@ struct Downloader::SessionRun
 					const std::lock_guard lock { session->m_mutex };
 					session->m_running.erase( id );
 				}
+
 				--active;
 				session->m_changed->post();
 			} ) };
+
 		try
 		{
 			const auto started { std::chrono::steady_clock::now() };
@@ -452,21 +456,17 @@ struct Downloader::SessionRun
 		}
 	}
 
-	bool hasPendingParserWork() const
+	[[nodiscard]] bool hasPendingParserWork() const
 	{
-		for ( const auto& [ script, parser ] : parsers )
-		{
-			if ( parser.runtime->hasPendingWork() ) return true;
-		}
-
-		return false;
+		return std::ranges::any_of(
+			parsers | std::views::values, []( const Parser& parser ) { return parser.runtime->hasPendingWork(); } );
 	}
 
-	static folly::coro::Task<> run( std::shared_ptr< SessionRun > execution, const bool keep_open )
+	static folly::coro::Task<> run( const std::shared_ptr< SessionRun > execution, const bool keep_open )
 	{
 		auto& queue { *execution->session };
 		folly::coro::AsyncScope work;
-		for ( ;; )
+		while ( true )
 		{
 			queue.m_changed->reset();
 			while ( auto entry = queue.claim() )
@@ -485,11 +485,11 @@ struct Downloader::SessionRun
 		}
 
 		co_await work.joinAsync();
-		for ( auto& [ script, parser ] : execution->parsers )
+		for ( auto& [ runtime, dispatcher ] : execution->parsers | std::views::values )
 		{
-			co_await parser.runtime->shutdown();
-			parser.runtime->enter();
-			parser.dispatcher.reset();
+			co_await runtime->shutdown();
+			runtime->enter();
+			dispatcher.reset();
 		}
 	}
 };
@@ -501,6 +501,18 @@ Downloader::Downloader( std::filesystem::path parser_dir, js::JSExecutors execut
 static folly::coro::Task<> runScheduledSession( folly::Executor::KeepAlive<> executor, folly::coro::Task<> task )
 {
 	co_await folly::coro::co_withExecutor( std::move( executor ), std::move( task ) );
+}
+
+folly::coro::Task< bool > Downloader::runOnExecutor(
+	const std::shared_ptr< State > state,
+	std::string url,
+	std::shared_ptr< ParserHost > host,
+	const UnmatchedURL unmatched )
+{
+	if ( !host ) throw std::invalid_argument { "Downloader requires a parser host" };
+
+	co_return co_await folly::coro::co_withExecutor(
+		state->executors.js, state->run( std::move( url ), std::move( host ), unmatched ) );
 }
 
 folly::coro::Task<> Downloader::runSession(
@@ -523,7 +535,7 @@ URLIdentity Downloader::identify( const std::string_view url ) const
 
 	const auto normalized { normalizeQuery( parsed, true ) };
 	const std::string href { normalized.get_href() };
-	return { href, href };
+	return { .normalized = href, .comparison_key = href };
 }
 
 folly::coro::Task< bool > Downloader::run(
@@ -532,18 +544,6 @@ folly::coro::Task< bool > Downloader::run(
 	const UnmatchedURL unmatched ) const
 {
 	return runOnExecutor( m_state, std::move( url ), std::move( host ), unmatched );
-}
-
-folly::coro::Task< bool > Downloader::runOnExecutor(
-	std::shared_ptr< State > state,
-	std::string url,
-	std::shared_ptr< ParserHost > host,
-	const UnmatchedURL unmatched )
-{
-	if ( !host ) throw std::invalid_argument { "Downloader requires a parser host" };
-
-	co_return co_await folly::coro::co_withExecutor(
-		state->executors.js, state->run( std::move( url ), std::move( host ), unmatched ) );
 }
 
 } // namespace idhan::downloader

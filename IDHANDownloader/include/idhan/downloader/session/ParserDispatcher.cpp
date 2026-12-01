@@ -323,13 +323,7 @@ const ParserHandler& ParserDispatcher::handlerFor( const URLMatch& match ) const
 		"URL class requires an unimplemented generator: " + match.generator.value_or( match.pattern ) } };
 	if ( !match.generator ) throw unimplemented;
 
-	const auto url_class { std::ranges::find( m_manifest.m_url_classes, match.url_class, &URLClass::m_id ) };
-	if ( url_class == m_manifest.m_url_classes.end() ) throw unimplemented;
-
-	const auto generator { std::ranges::find( url_class->m_generators, *match.generator, &URLGenerator::m_id ) };
-	if ( generator == url_class->m_generators.end() ) throw unimplemented;
-
-	const auto handler { std::ranges::find( m_manifest.m_handlers, generator->m_handler, &ParserHandler::m_id ) };
+	const auto handler { std::ranges::find( m_manifest.m_handlers, *match.generator, &ParserHandler::m_id ) };
 	if ( handler == m_manifest.m_handlers.end() ) throw unimplemented;
 
 	return *handler;

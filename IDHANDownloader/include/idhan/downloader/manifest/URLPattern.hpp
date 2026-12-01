@@ -21,5 +21,4 @@ struct URLPattern
 	std::string m_name;
 	std::optional< std::string > m_generator {};
 	std::vector< Pattern > m_patterns;
-	std::vector< std::string > m_remove_query;
 };

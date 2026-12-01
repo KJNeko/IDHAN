@@ -14,17 +14,6 @@
 namespace idhan::downloader
 {
 
-Session::Session( Downloader downloader, std::vector< std::string > roots ) :
-  m_downloader( std::move( downloader ) )
-{
-	for ( auto& root : roots ) (void)enqueue( { .url = std::move( root ), .tags = {} } );
-}
-
-Session::Session( Downloader downloader, std::shared_ptr< SessionPersistence > persistence ) :
-  m_downloader( std::move( downloader ) ),
-  m_persistence( std::move( persistence ) )
-{}
-
 void Session::identify( SessionEntry& entry ) const
 {
 	auto identity { m_downloader.identify( entry.url ) };
@@ -39,10 +28,13 @@ void Session::identify( SessionEntry& entry ) const
 	}
 }
 
-void Session::track( SessionEntry& entry, const char* status )
+void Session::track( SessionEntry& entry, const std::string_view status )
 {
-	if ( m_urls.size() == static_cast< Json::ArrayIndex >( std::numeric_limits< DownloadSessionUrlID >::max() ) )
-		throw std::overflow_error { "No more download URL IDs are available in this session" };
+	//TODO: Make this not stored in json
+	if ( m_urls.size() >= static_cast< Json::ArrayIndex >( std::numeric_limits< DownloadSessionUrlID >::max() - 1024 ) )
+		throw std::overflow_error {
+			"Fucking how or why? Genuinely. Make a new session and don't add 4 billion urls to it next time"
+		};
 
 	entry.id = static_cast< DownloadSessionUrlID >( m_urls.size() + 1 );
 	Json::Value node { Json::objectValue };
@@ -59,6 +51,16 @@ Json::Value& Session::url( const DownloadSessionUrlID id )
 {
 	return m_urls[ static_cast< Json::ArrayIndex >( id - 1 ) ];
 }
+
+Session::Session( Downloader downloader, std::vector< std::string > roots ) : m_downloader( std::move( downloader ) )
+{
+	for ( auto& root : roots ) (void)enqueue( { .url = std::move( root ), .tags = {} } );
+}
+
+Session::Session( Downloader downloader, std::shared_ptr< SessionPersistence > persistence ) :
+  m_downloader( std::move( downloader ) ),
+  m_persistence( std::move( persistence ) )
+{}
 
 bool Session::enqueue( SessionEntry entry )
 {
@@ -101,12 +103,14 @@ void Session::schedule( SessionEntry entry )
 std::optional< SessionEntry > Session::claim()
 {
 	const std::lock_guard lock { m_mutex };
-	const auto next { std::ranges::find_if( m_pending, [ this ]( const SessionEntry& entry )
-	{
+	const auto next { std::ranges::find_if(
+		m_pending,
+		[ this ]( const SessionEntry& entry )
+		{
 			if ( entry.deferred ) return false;
 
 			return !m_stopping || ( entry.completion && entry.completion->awaited() );
-	} ) };
+		} ) };
 	if ( next == m_pending.end() ) return std::nullopt;
 
 	if ( !next->completion ) next->completion = std::make_shared< FollowState >( m_changed );
@@ -126,12 +130,6 @@ std::optional< SessionEntry > Session::claim()
 	return entry;
 }
 
-bool Session::hasPending() const
-{
-	const std::lock_guard lock { m_mutex };
-	return !m_pending.empty();
-}
-
 void Session::requestStop()
 {
 	{
@@ -147,6 +145,12 @@ void Session::requestStop()
 		}
 	}
 	m_changed->post();
+}
+
+bool Session::hasPending() const
+{
+	const std::lock_guard lock { m_mutex };
+	return !m_pending.empty();
 }
 
 static void appendImports( Json::Value& node, const Json::Value& imports )

@@ -154,11 +154,12 @@ folly::coro::Task<> importDirectUrl(
 	source[ "type" ] = "file";
 	metadata[ "urls" ].append( source );
 	metadata[ "discoveredUrls" ] = Json::Value { Json::arrayValue };
-	metadata[ "tags" ] = tags.isNull() ? Json::Value { Json::objectValue } : std::move( tags );
+	metadata[ "tags" ] = Json::Value { Json::objectValue };
 	metadata[ "metadata" ] = Json::Value { Json::objectValue };
 	auto filename { metadata[ "filename" ].asString() };
 	const auto outcome { co_await host->importFile(
-		ParserImport { std::move( blob ), std::move( filename ), std::move( metadata ), completion } ) };
+		ParserImport {
+			std::move( blob ), std::move( filename ), std::move( metadata ), completion, std::move( tags ) } ) };
 	if ( completion && !outcome.reported ) co_await completion->commitImport( outcome );
 
 	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };

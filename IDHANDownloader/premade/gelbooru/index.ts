@@ -1,7 +1,7 @@
 import {decode} from "he";
 import {bindParser} from "../packages/sdk/runtime.js";
 import * as validation from "../packages/sdk/validation.js";
-import {applyOptions, describeParameters, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
+import {applyOptions, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {URLClassDefinition} from "../packages/sdk/url-class.js";
@@ -141,20 +141,6 @@ export const urlClasses = [
 				],
 				// The search a post was opened from, e.g. tags=wolf in https://gelbooru.com/index.php?page=post&s=view&id=1&tags=wolf.
 				removeQuery: ["tags"],
-			},
-		],
-		generators: [
-			{
-				id: "search",
-				handler: "search",
-				name: "Tag search",
-				params: describeParameters(SearchParams)
-			},
-			{
-				id: "post",
-				handler: "post",
-				name: "Post",
-				params: describeParameters(PostParams)
 			},
 		],
 	}
@@ -391,7 +377,7 @@ async function importPosts(
 
 		if (followSource) {
 			for (const url of discoveredUrls) {
-				context.queueFollow(
+				await context.queueFollow(
 					{
 						url,
 						tags: {[site.hostname]: creatorTags(post, types)}

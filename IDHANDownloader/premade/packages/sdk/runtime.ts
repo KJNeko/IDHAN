@@ -339,8 +339,7 @@ export function bindParser(Parser: ParserConstructor) {
 						continue;
 					}
 
-					const generator = urlClass.generators.find((entry) => entry.id === rule.generator);
-					const handler = metadata.handlers.find((entry) => entry.id === generator?.handler);
+					const handler = metadata.handlers.find((entry) => entry.id === rule.generator);
 
 					if (handler === undefined) {
 						throw new Error("URL class requires an unimplemented generator: " + rule.generator);

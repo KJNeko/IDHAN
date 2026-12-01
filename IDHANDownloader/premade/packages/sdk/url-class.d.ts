@@ -95,25 +95,12 @@ export interface URLClassDefinition extends URLClassPolicy {
 		/** Query parameters deleted from URLs matching these patterns, e.g. "tags" on a booru post link. */
 		readonly removeQuery?: readonly string[];
 	}[];
-	readonly generators: readonly {
-		readonly id: string;
-		readonly handler: string;
-		readonly name: string;
-		readonly params: ParameterDefinitions;
-	}[];
 }
 
-type BoundGenerator<Parameters extends Record<string, ParameterDefinitions>> = {
-	[Handler in keyof Parameters & string]: {
-		readonly id: string;
-		readonly name: string;
-		readonly handler: Handler;
-		readonly params: Parameters[ Handler ];
-	};
-}[ keyof Parameters & string ];
-
-/** Links each bundled generator to the corresponding handler's parameter definitions. */
+/** Restricts each URL pattern's generator to an ID declared with @generator. */
 export type BoundURLClass<Parameters extends Record<string, ParameterDefinitions>> =
-	Omit<URLClassDefinition, "generators"> & {
-	readonly generators: readonly BoundGenerator<Parameters>[];
+	Omit<URLClassDefinition, "url_patterns"> & {
+	readonly url_patterns: readonly (URLClassDefinition["url_patterns"][number] & {
+		readonly generator: keyof Parameters & string
+	})[];
 };

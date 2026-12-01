@@ -179,8 +179,7 @@ export default class Fixture {
 			url_patterns: [{name: "Post", generator: "post", patterns: [
 				{pathname: "/post"}, {pathname: "/parent"}, {pathname: "/child"},
 				{pathname: "/detached"}, {pathname: "/detached-child"}
-			]}],
-			generators: [{id: "post", handler: "post", name: "Post", params: {}}]
+			]}]
 		}]
 	};
 

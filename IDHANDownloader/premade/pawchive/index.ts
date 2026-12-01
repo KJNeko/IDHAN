@@ -66,20 +66,6 @@ export const urlClasses = [
 				]
 			},
 		],
-		generators: [
-			{
-				id: "creator",
-				handler: "creator",
-				name: "Creator",
-				params: parameters.creator
-			},
-			{
-				id: "post",
-				handler: "post",
-				name: "Post",
-				params: parameters.post
-			},
-		],
 	}
 ] as const satisfies readonly BoundURLClass<typeof parameters>[];
 

@@ -250,6 +250,17 @@ static Json::Value readSecrets( const std::filesystem::path& path )
 	return secrets;
 }
 
+static std::filesystem::path defaultSecretsPath( const char* executable )
+{
+#ifdef __linux__
+	std::error_code error;
+	const auto path { std::filesystem::read_symlink( "/proc/self/exe", error ) };
+	if ( !error ) return path.parent_path() / "secrets.json";
+
+#endif
+	return std::filesystem::weakly_canonical( executable ).parent_path() / "secrets.json";
+}
+
 static int runMain( int argc, char** argv )
 {
 	spdlog::set_level( spdlog::level::debug );
@@ -302,7 +313,17 @@ static int runMain( int argc, char** argv )
 		return EXIT_FAILURE;
 	}
 
-	if ( secrets_path ) run->secrets = readSecrets( *secrets_path );
+	if ( !secrets_path )
+	{
+		auto staged { defaultSecretsPath( argv[ 0 ] ) };
+		if ( std::filesystem::exists( staged ) ) secrets_path = std::move( staged );
+	}
+
+	if ( secrets_path )
+	{
+		spdlog::info( "Using parser secrets from {}", secrets_path->string() );
+		run->secrets = readSecrets( *secrets_path );
+	}
 
 	folly::SingletonVault::singleton()->registrationComplete();
 	IOUring::init();

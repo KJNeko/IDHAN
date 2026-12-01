@@ -70,7 +70,7 @@ class Session
 	friend class Downloader;
 
 	void identify( SessionEntry& entry ) const;
-	void track( SessionEntry& entry, const char* status );
+	void track( SessionEntry& entry, const std::string_view status );
 	Json::Value& url( DownloadSessionUrlID id );
 
   public:

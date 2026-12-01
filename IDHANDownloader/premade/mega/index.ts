@@ -33,8 +33,7 @@ export const urlClasses = [
 			generator: 'shared',
 			patterns:
 				[{pathname: '/file/:id', hash: '*'}, {pathname: '/folder/:id', hash: '*'}, {pathname: '/', hash: '*'}]
-		}],
-		generators: [{id: 'shared', handler: 'shared', name: 'Shared file or folder', params: parameters.shared}]
+		}]
 	}
 ] as const satisfies readonly BoundURLClass<typeof parameters>[];
 

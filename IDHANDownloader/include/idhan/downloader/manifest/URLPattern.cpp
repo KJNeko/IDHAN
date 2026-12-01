@@ -6,11 +6,10 @@
 
 using namespace idhan::downloader::manifest_json;
 
-URLPattern::URLPattern( element json ) :
+URLPattern::URLPattern( const element json ) :
   m_name { read< std::string >( json, "name" ) },
   m_generator { optional< std::string >( json, "generator" ) },
-  m_patterns { list< Pattern >( json, "patterns", true ) },
-  m_remove_query { list< std::string >( json, "removeQuery" ) }
+  m_patterns { list< Pattern >( json, "patterns", true ) }
 {}
 
 std::optional< MatchedURLPattern > URLPattern::tryMatch( const ada::url_aggregator& url )

@@ -77,6 +77,13 @@ static runtime::Task<> associateTags(
 	co_await db::addRecordTagMappings( db, record, ids, tag_domain->domain.id );
 }
 
+static runtime::Task<> associateDomainTags( db::DBContext& db, const RecordID record, const Json::Value& tags )
+{
+	if ( !tags.isObject() ) co_return;
+
+	for ( const auto& domain : tags.getMemberNames() ) co_await associateTags( db, record, domain, tags[ domain ] );
+}
+
 class ServerParserHost final : public ParserHost
 {
 	using Clock = std::chrono::steady_clock;
@@ -210,19 +217,21 @@ class ServerParserHost final : public ParserHost
 
 		try
 		{
-			co_await associateUrls( m_db, imported.record_id, file.metadata );
-			const auto& tags { std::as_const( file.metadata )[ "tags" ] };
-			if ( tags.isArray() ) co_await associateTags( m_db, imported.record_id, "downloader tags", tags );
-
-			if ( tags.isObject() )
-			{
-				for ( const auto& domain : tags.getMemberNames() )
-					co_await associateTags( m_db, imported.record_id, domain, tags[ domain ] );
-			}
+			co_await associateDomainTags( m_db, imported.record_id, file.inherited_tags );
 		}
 		catch ( const std::exception& error )
 		{
 			outcome.metadata_error = error.what();
+		}
+
+		try
+		{
+			co_await associateUrls( m_db, imported.record_id, file.metadata );
+			co_await associateDomainTags( m_db, imported.record_id, std::as_const( file.metadata )[ "tags" ] );
+		}
+		catch ( const std::exception& error )
+		{
+			if ( outcome.metadata_error.empty() ) outcome.metadata_error = error.what();
 		}
 
 		co_return outcome;

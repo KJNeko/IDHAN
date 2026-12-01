@@ -413,23 +413,9 @@ export function parser(definition: ParserDefinition) {
 				throw new Error(`URL class '${urlClass.id}' selects another parser`);
 			}
 
-			const generatorIds = new Set<string>();
-
-			for (const generator of urlClass.generators) {
-				if (generatorIds.has(generator.id)) {
-					throw new Error(`Duplicate generator '${generator.id}' in '${urlClass.id}'`);
-				}
-
-				generatorIds.add(generator.id);
-
-				if (!handlers.some((handler) => handler.id === generator.handler)) {
-					throw new Error(`URL class '${urlClass.id}' requires missing handler '${generator.handler}'`);
-				}
-			}
-
 			for (const pattern of urlClass.url_patterns) {
 				// Native registry preparation validates and compiles patterns before publishing routes.
-				if (!generatorIds.has(pattern.generator)) {
+				if (!handlers.some((handler) => handler.id === pattern.generator)) {
 					throw new Error(`Unknown generator '${pattern.generator}' in '${urlClass.id}'`);
 				}
 			}
