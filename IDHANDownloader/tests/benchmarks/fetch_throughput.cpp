@@ -30,17 +30,21 @@ namespace idhan::js::tests
 
 static constexpr std::size_t bytes_per_kib { 1024 };
 static constexpr std::size_t bytes_per_mib { 1024 * bytes_per_kib };
-static constexpr std::size_t max_size_kib { 512 * 1024 };
+static constexpr std::size_t max_size_kib { 4 * 1024 * 1024 };
 
 static std::string makePayload()
 {
 	std::mt19937_64 random { 0x1D4A };
-	std::string bytes( max_size_kib * bytes_per_kib, '\0' );
-	for ( std::size_t offset {}; offset < bytes.size(); offset += sizeof( std::uint64_t ) )
+	std::string block( 16 * bytes_per_mib, '\0' );
+	for ( std::size_t offset {}; offset < block.size(); offset += sizeof( std::uint64_t ) )
 	{
 		const std::uint64_t word { random() };
-		std::memcpy( bytes.data() + offset, &word, sizeof( word ) );
+		std::memcpy( block.data() + offset, &word, sizeof( word ) );
 	}
+
+	std::string bytes {};
+	bytes.reserve( max_size_kib * bytes_per_kib );
+	while ( bytes.size() < max_size_kib * bytes_per_kib ) bytes += block;
 	return bytes;
 }
 

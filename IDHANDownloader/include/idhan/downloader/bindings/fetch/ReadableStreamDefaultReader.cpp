@@ -108,8 +108,8 @@ JSValueHandle ReadableStreamDefaultReader::enqueue( const JSObject& receiver, co
 {
 	const auto& context { receiver.context() };
 	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
-	const auto& executors { runtime->executors() };
-	if ( !executors ) return rejectStreamPromise( receiver, "This JS runtime cannot run asynchronous native calls" );
+	if ( !runtime->executors() )
+		return rejectStreamPromise( receiver, "This JS runtime cannot run asynchronous native calls" );
 
 	auto promise_e { runtime->createPromise() };
 	if ( !promise_e.has_value() )
@@ -120,7 +120,7 @@ JSValueHandle ReadableStreamDefaultReader::enqueue( const JSObject& receiver, co
 	if ( !m_running )
 	{
 		m_running = true;
-		auto scheduled_e { runtime->schedule( drain( shared_from_this(), runtime, executors->work ) ) };
+		auto scheduled_e { runtime->schedule( drain( shared_from_this(), runtime ) ) };
 		if ( !scheduled_e.has_value() )
 		{
 			m_running = false;
@@ -134,8 +134,7 @@ JSValueHandle ReadableStreamDefaultReader::enqueue( const JSObject& receiver, co
 
 folly::coro::Task<> ReadableStreamDefaultReader::drain(
 	std::shared_ptr< ReadableStreamDefaultReader > reader,
-	std::weak_ptr< IDHANJSRuntime > weak_runtime,
-	folly::Executor::KeepAlive<> work )
+	std::weak_ptr< IDHANJSRuntime > weak_runtime )
 {
 	const auto& token { co_await folly::coro::co_current_cancellation_token };
 	while ( !reader->m_requests.empty() )
@@ -144,8 +143,7 @@ folly::coro::Task<> ReadableStreamDefaultReader::drain(
 		const auto stream { reader->m_stream };
 		const auto source { stream ? stream->m_source : nullptr };
 		folly::Try< std::vector< std::byte > > result { std::vector< std::byte > {} };
-		if ( operation == Operation::read && source )
-			result = co_await folly::coro::co_awaitTry( folly::coro::co_withExecutor( work, source->read() ) );
+		if ( operation == Operation::read && source ) result = co_await folly::coro::co_awaitTry( source->read() );
 
 		if ( token.isCancellationRequested() ) break;
 

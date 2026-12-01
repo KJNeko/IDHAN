@@ -39,8 +39,7 @@ class ReadableStreamDefaultReader : public std::enable_shared_from_this< Readabl
 
 	static folly::coro::Task<> drain(
 		std::shared_ptr< ReadableStreamDefaultReader > reader,
-		std::weak_ptr< IDHANJSRuntime > runtime,
-		folly::Executor::KeepAlive<> work );
+		std::weak_ptr< IDHANJSRuntime > runtime );
 
   public:
 

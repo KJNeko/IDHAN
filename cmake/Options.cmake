@@ -4,7 +4,7 @@ option(BUILD_IDHAN_DOCS "Builds the API and source docs" ON)
 option(BUILD_IDHAN_SERVER "Builds the server" ON)
 option(BUILD_IDHAN_DOWNLOADER "Builds the downloader runtime" ON)
 
-set(IDHAN_DOWNLOADER_BUFFER_KB "128" CACHE STRING "Downloader per-stream unread queue size in 1024-byte units")
+set(IDHAN_DOWNLOADER_BUFFER_KB "128" CACHE STRING "KB buffer size used for libcurl")
 if (NOT IDHAN_DOWNLOADER_BUFFER_KB MATCHES "^[1-9][0-9]*$")
 	message(FATAL_ERROR "IDHAN_DOWNLOADER_BUFFER_KB must be a positive decimal integer")
 endif ()

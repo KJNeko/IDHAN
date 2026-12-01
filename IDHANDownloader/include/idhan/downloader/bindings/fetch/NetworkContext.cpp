@@ -546,6 +546,9 @@ CURLcode NetworkContext::configure( Transfer& transfer )
 		if ( result != CURLE_OK ) return result;
 	}
 
+	result = curl_easy_setopt( easy, CURLOPT_BUFFERSIZE, static_cast< long >( IDHAN_DOWNLOAD_BUFFER_BYTES ) );
+	if ( result != CURLE_OK ) return result;
+
 	result = curl_easy_setopt( easy, CURLOPT_WRITEFUNCTION, &writeBody );
 	if ( result != CURLE_OK ) return result;
 
