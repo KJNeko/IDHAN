@@ -1,0 +1,71 @@
+name: Publish documentation
+
+on:
+  push:
+    branches: [ master, dev ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: master
+          path: master
+
+      - name: Checkout development branch
+        uses: actions/checkout@v6
+        with:
+          ref: dev
+          path: dev
+
+      - name: Checkout Doxygen themes
+        run: |
+          git -C master submodule update --init docs/doxygen-awesome-css
+          git -C dev submodule update --init docs/doxygen-awesome-css
+
+      - name: Install Doxygen and Graphviz
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y doxygen graphviz
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Build documentation
+        run: |
+          (cd master && doxygen Doxyfile)
+          (cd dev && doxygen Doxyfile)
+          mkdir -p site
+          cp -a master/docs/out/html/. site/
+          mkdir -p site/dev
+          cp -a dev/docs/out/html/. site/dev/
+
+      - name: Upload documentation
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
