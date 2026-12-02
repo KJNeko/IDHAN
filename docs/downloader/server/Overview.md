@@ -13,9 +13,9 @@ scheduled and rate limited.
 
 **Rate Limit**: This specifies a number of requests per second that can be used by a lane.
 
-**Parser**: A parser is a single JS/TS module that defines one or more URL classes as well as url parsers.
+**Parser**: A parser is a single JS/TS module that defines one or more %URL classes as well as url parsers.
 
-**URL Class**: A URL class is a definition that allows IDHAN to understand urls.
+**%URL Class**: A %URL class is a definition that allows %IDHAN to understand urls.
 
 # Rate Limits/Queues
 
@@ -26,9 +26,9 @@ state.
 Rate limits are how many requests can be made per second, Note that these are not spaced out. Set concurrency to a sane
 value if that is an issue.
 
-# URL Class
+# %URL Class
 
-A URL class is usually defined in a parser as json. Each one is given an ID, A list of hosts and their properties, some
+A %URL class is usually defined in a parser as json. Each one is given an ID, A list of hosts and their properties, some
 normalization settings/rules, a base request limit to apply to all hosts, as well as url patterns to match urls to a
 generator.
 
@@ -59,15 +59,16 @@ We would then define one or multiple hosts that this url class should apply to.
 ```
 
 requestRate defines the rate that applies to the `gelbooru.com` lane, Note that rate limits are a refilling pool, So if
-you set 5/s then IDHAN will make every request as fast as it can, then wait for the remaining time. This could cause
+you set 5/s then %IDHAN will make every request as fast as it can, then wait for the remaining time. This could cause
 issues with some hosts so we also provide a 'concurrency' setting, This only allows a single request to be in flight at
 a time. If omitted then the concurrency is assumed to be 1, If set to 0 then it is disabled completely.
 
 # Rewriting URLs
 
 Sometimes a domain might change but the service itself is still hosted. In that case all of the old URLs become invalid,
-This can be annoying when trying to re-download lost files. To fix this there is a way to teach a URL class to rewrite a
-URL. In the 'hosts' section of the URL class define a host as so
+This can be annoying when trying to re-download lost files. To fix this there is a way to teach a %URL class to rewrite
+a
+%URL. In the 'hosts' section of the %URL class define a host as so
 
 ```json
 {
@@ -76,12 +77,12 @@ URL. In the 'hosts' section of the URL class define a host as so
 }
 ```
 
-Doing so will make IDHAN rewrite any host that is `img1.gelbooru.com` to `img4.gelbooru.com`
+Doing so will make %IDHAN rewrite any host that is `img1.gelbooru.com` to `img4.gelbooru.com`
 
 # Handling Non-standard errors
 
 In some cases a sight might be poorly made or malicious to prevent scraping, For example some sites might return a fake
-404 when you scrape too much, IDHAN will automatically respect 429 (Retry-After) however this still doesn't fix when a
+404 when you scrape too much, %IDHAN will automatically respect 429 (Retry-After) however this still doesn't fix when a
 site provides a fake 404. This is where the 'retry' field can be used
 
 ```json
@@ -100,7 +101,7 @@ site provides a fake 404. This is where the 'retry' field can be used
 You can specify a number of codes to retry if they've failed, Note that if you do not specify 'wait' then we will use
 the exponential backoff behavior that a 429 response does if no 'Retry-After' is provided.
 
-# URL Patterns
+# %URL Patterns
 
 This should be fairly self-explanitory at this point so i'll just show the json
 
