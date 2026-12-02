@@ -17,13 +17,6 @@ Dev: ![Dev Build](https://github.com/KJNeko/IDHAN/actions/workflows/docker-build
 
 Issues should be brought up [here](https://github.com/KJNeko/IDHAN/issues)
 
-## Table of Contents
-
-- [Features](#features)
-- [Performance](#performance)
-- [Getting Started](#getting-started)
-- [Server docs](#server-docs)
-
 # Features
 
 - Media file imports
@@ -69,26 +62,10 @@ might want to try IDHAN. It's still recommended to use Hydrus currently for down
 - More tested and stable.
 - Lack of needing to manage a DB.
 
-# Getting started
-
-- [Docker Guide](docs/docker.md)
-- [Building from source](docs/build.md) (Not recommended currently)
-- [Configuration options](docs/config.md)
-- [Quickstart guide](docs/setup.md)
-- [Migrating from Hydrus](docs/migrating-from-hydrus.md)
-
 # Server docs
 
 The server listens on port **16609** by default. Interactive API docs (Swagger UI) are available at `/api` when the
 server is running.
-
-Additional documentation:
-
-- [Database schema](docs/database-schema.md)
-- [Tag system triggers](docs/tag-system-triggers.md)
-- [Job system](docs/jobs.md)
-- [Downloader architecture](docs/downloader.md)
-- [Known issues](docs/known-issues.md)
 
 # Performance
 
