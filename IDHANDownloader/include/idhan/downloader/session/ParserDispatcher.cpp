@@ -171,9 +171,12 @@ static js::JSValueHandle parameterValues(
 }
 
 ParserDispatcher::ParserDispatcher(
-	std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host ) :
+	std::shared_ptr< ParserInstance > parser,
+	std::vector< URLClass > url_classes,
+	std::shared_ptr< ParserHost > host ) :
   m_parser( std::move( parser ) ),
   m_manifest( m_parser->manifest() ),
+  m_url_classes( std::move( url_classes ) ),
   m_host( std::move( host ) )
 {}
 
@@ -284,7 +287,7 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 
 std::optional< URLMatch > ParserDispatcher::matchUrl( const ParserInvocation& invocation )
 {
-	for ( auto& url_class : m_manifest.m_url_classes )
+	for ( auto& url_class : m_url_classes )
 	{
 		const bool excluded { invocation.url_class && *invocation.url_class != url_class.m_id };
 		if ( excluded ) continue;

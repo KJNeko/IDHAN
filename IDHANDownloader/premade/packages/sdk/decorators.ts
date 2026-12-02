@@ -9,7 +9,7 @@ import type {
 	ParserMetadata
 } from './parser.js';
 import type {DomainContext, Session} from './session.js';
-import type {ParameterDefinitions, ParameterValues, URLClassDefinition} from './url-class.js';
+import type {ParameterDefinitions, ParameterValues} from './url-class.js';
 import {SDK_VERSION} from './version.js';
 
 interface MethodRegistration {
@@ -370,7 +370,6 @@ export interface ParserDefinition {
 	readonly version: number;
 	readonly cookies?: ParserMetadata[ 'cookies' ];
 	readonly sensitiveQuery?: ParserMetadata[ 'sensitiveQuery' ];
-	readonly urlClasses?: readonly URLClassDefinition[];
 }
 
 /** Collects method declarations at module evaluation, without constructing a parser instance. */
@@ -399,27 +398,6 @@ export function parser(definition: ParserDefinition) {
 		const handlers = collectHandlers(prototype);
 		const options = collectOptions(prototype);
 		const discoveries = collectDiscoveries(prototype);
-		const urlClasses = definition.urlClasses ?? [];
-		const classIds = new Set<string>();
-
-		for (const urlClass of urlClasses) {
-			if (classIds.has(urlClass.id)) {
-				throw new Error(`Duplicate bundled URL class: ${urlClass.id}`);
-			}
-
-			classIds.add(urlClass.id);
-
-			if (urlClass.parser !== definition.id) {
-				throw new Error(`URL class '${urlClass.id}' selects another parser`);
-			}
-
-			for (const pattern of urlClass.url_patterns) {
-				// Native registry preparation validates and compiles patterns before publishing routes.
-				if (!handlers.some((handler) => handler.id === pattern.generator)) {
-					throw new Error(`Unknown generator '${pattern.generator}' in '${urlClass.id}'`);
-				}
-			}
-		}
 
 		const metadata: ParserMetadata = {
 			formatVersion: 1,
@@ -431,7 +409,6 @@ export function parser(definition: ParserDefinition) {
 			discoveries,
 			...(definition.cookies === undefined ? {} : {cookies: definition.cookies}),
 			...(definition.sensitiveQuery === undefined ? {} : {sensitiveQuery: definition.sensitiveQuery}),
-			urlClasses,
 		};
 		Object.defineProperty(constructor, 'metadata', {value: Object.freeze(metadata), enumerable: true});
 		classOptions.set(constructor, options);

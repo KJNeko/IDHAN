@@ -22,26 +22,27 @@ class ParserInfo
 
 class ParserRegistry
 {
-	struct Entry
+	struct Parser
 	{
+		std::string id;
 		std::shared_ptr< ParserScript > script;
 		bool supports_discovery {};
-		std::vector< URLClass > url_classes {};
 	};
 
-	std::vector< Entry > m_parsers {};
+	std::vector< Parser > m_parsers {};
+	std::vector< URLClass > m_url_classes {};
+
+	[[nodiscard]] std::optional< Parser > findParser( std::string_view id ) const;
+	void addParser( Parser parser );
+	void addUrlClass( URLClass url_class );
 
   public:
 
 	explicit ParserRegistry( std::filesystem::path search_dir );
 
-	[[nodiscard]] std::vector< std::shared_ptr< ParserScript > > scripts() const;
 	[[nodiscard]] std::vector< std::shared_ptr< ParserScript > > discoveryScripts() const;
+	[[nodiscard]] std::vector< URLClass > urlClassesFor( const ParserScript& script ) const;
 	[[nodiscard]] idhan::network::HostLanes hostLanes() const;
 	std::optional< ParserInfo > tryParseUrl( const std::string& url );
-	std::optional< ParserInfo > tryParseUrl(
-		const ada::url_aggregator& url,
-		std::string_view selected_parser = {},
-		std::string_view selected_class = {},
-		bool discovered = false );
+	std::optional< ParserInfo > tryParseUrl( const ada::url_aggregator& url );
 };

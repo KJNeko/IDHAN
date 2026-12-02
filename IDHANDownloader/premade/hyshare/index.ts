@@ -1,4 +1,3 @@
-import {bindParser, probeParser, type Invocation, type NativeHost} from "../packages/sdk/runtime.js";
 import {applyOptions, discovery, generator, parser} from "../packages/sdk/decorators.js";
 import type {DiscoveryInput, DiscoveryResult, GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
@@ -94,7 +93,6 @@ function decodePost(value: unknown, label: string) {
 	{
 		id: parserId,
 		version: 1,
-		urlClasses,
 	}
 )
 export default class HyShare {
@@ -204,10 +202,4 @@ export default class HyShare {
 			}
 		);
 	}
-}
-
-export const run = bindParser(HyShare);
-
-export function probe(input: Invocation, host: NativeHost) {
-	return probeParser(HyShare, input, host);
 }

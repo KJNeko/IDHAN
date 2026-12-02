@@ -1,4 +1,4 @@
-import type {ParameterDefinitions, URLClassDefinition} from "./url-class.js";
+import type {ParameterDefinitions} from "./url-class.js";
 
 /** Declared by the author; the decorated accessor must have the matching type and initializer. */
 export type OptionDefinition =
@@ -25,8 +25,6 @@ export type OptionDefinition =
 	readonly default: readonly string[]
 }
 	);
-
-export type OptionValue = boolean | number | string | readonly string[];
 
 export type OptionMetadata = OptionDefinition & {
 	readonly name: string
@@ -74,8 +72,6 @@ export interface ParserMetadata {
 		readonly value: string
 	}[];
 	readonly sensitiveQuery?: readonly string[];
-	/** Bundled definitions; independent URL classes may also bind to this parser. */
-	readonly urlClasses: readonly URLClassDefinition[];
 }
 
 export interface GeneratorInput<Params> {

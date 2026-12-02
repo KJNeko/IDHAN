@@ -7,13 +7,13 @@ function(idhan_compile_parsers TARGET_NAME SOURCE_DIR CONFIG OUTPUT_DIR)
 	set(PARSER_BUNDLES "${OUTPUT_DIR}/.idhan-bundles.json")
 	foreach (SOURCE IN LISTS PARSER_TYPESCRIPT)
 		file(RELATIVE_PATH RELATIVE "${SOURCE_DIR}" "${SOURCE}")
-		# Shared modules are embedded in their entry bundles. Discovery is its own entry.
+		# Shared modules are embedded in their entry bundles.
 		# Match declaration modules such as packages/sdk/parser.d.ts.
 		if (RELATIVE MATCHES "\\.d\\.(ts|mts)$")
 			continue()
 		endif ()
 		# Match modules beneath a packages directory, such as packages/sdk/runtime.ts.
-		if (RELATIVE MATCHES "(^|/)packages/" AND NOT RELATIVE STREQUAL "packages/sdk/discovery.ts")
+		if (RELATIVE MATCHES "(^|/)packages/")
 			continue()
 		endif ()
 		get_filename_component(PACKAGE_DIR "${SOURCE}" DIRECTORY)

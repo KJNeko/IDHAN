@@ -1,4 +1,3 @@
-import {bindParser} from "../packages/sdk/runtime.js";
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
@@ -135,7 +134,6 @@ function tags(post: Post): string[] {
 	{
 		id: parserId,
 		version: 1,
-		urlClasses,
 	}
 )
 export default class E621 {
@@ -316,5 +314,3 @@ export default class E621 {
 		);
 	}
 }
-
-export const run = bindParser(E621);

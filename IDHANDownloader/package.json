@@ -6,7 +6,6 @@
     "typecheck:parsers": "tsc --project tsconfig.json --noEmit",
     "build:parsers": "node scripts/build-parsers.mjs",
     "watch:parsers": "node scripts/build-parsers.mjs --watch",
-    "test:direct-import": "node scripts/direct-import.test.mjs",
     "test:build": "node --test scripts/build-parsers.test.mjs",
     "test:mega-crypto": "node --test scripts/mega-crypto.test.mjs",
     "test:mega-import": "node scripts/mega-import.test.mjs",

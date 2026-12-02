@@ -1,4 +1,3 @@
-import {bindParser} from "../packages/sdk/runtime.js";
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, MetadataValue, Session} from "../packages/sdk/session.js";
@@ -173,7 +172,6 @@ async function importFile(
 	{
 		id: parserId,
 		version: 1,
-		urlClasses,
 	}
 )
 export default class Pawchive {
@@ -290,5 +288,3 @@ export default class Pawchive {
 			throw new AggregateError(failures, `Pawchive file imports failed: ${String(failures[0])}`);
 	}
 }
-
-export const run = bindParser(Pawchive);

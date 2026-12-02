@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "idhan/downloader/ParserInstance.hpp"
 #include "idhan/downloader/manifest/ParserManifest.hpp"
@@ -49,6 +50,7 @@ class ParserDispatcher
 
 	std::shared_ptr< ParserInstance > m_parser;
 	ParserManifest m_manifest;
+	std::vector< URLClass > m_url_classes;
 	std::shared_ptr< ParserHost > m_host;
 	Sites m_sites {};
 
@@ -72,7 +74,9 @@ class ParserDispatcher
   public:
 
 	ParserDispatcher(
-		std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host );
+		std::shared_ptr< ParserInstance > parser,
+		std::vector< URLClass > url_classes,
+		std::shared_ptr< ParserHost > host );
 
 	ParserDispatcher( const ParserDispatcher& ) = delete;
 	ParserDispatcher& operator=( const ParserDispatcher& ) = delete;

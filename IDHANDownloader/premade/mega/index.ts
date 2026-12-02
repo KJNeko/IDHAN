@@ -5,7 +5,6 @@ import {MegaDecryption} from './decryption.js';
 
 import {applyOptions, generator, option, parser} from '../packages/sdk/decorators.js';
 import type {GeneratorInput, ParserMetadata} from '../packages/sdk/parser.js';
-import {bindParser} from '../packages/sdk/runtime.js';
 import {createFile} from '../packages/sdk/file-import.js';
 import type {DomainContext, ImportWritable, Session} from '../packages/sdk/session.js';
 import type {BoundURLClass, ParameterDefinitions} from '../packages/sdk/url-class.js';
@@ -236,7 +235,7 @@ async function importTree(file: File, source: string, path: string, session: Ses
 	}
 }
 
-@parser({id: 'mega', version: 1, urlClasses})
+@parser({id: 'mega', version: 1})
 export default class Mega {
 	declare static readonly metadata: ParserMetadata;
 
@@ -276,5 +275,3 @@ export default class Mega {
 		});
 	}
 }
-
-export const run = bindParser(Mega);

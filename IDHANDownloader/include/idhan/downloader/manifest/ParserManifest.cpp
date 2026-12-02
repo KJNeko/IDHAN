@@ -13,12 +13,13 @@ ParserManifest::ParserManifest( const element json ) :
   m_handlers { list< ParserHandler >( json, "handlers", true ) },
   m_discoveries { list< ParserDiscovery >( json, "discoveries", true ) },
   m_cookies { list< ParserCookie >( json, "cookies" ) },
-  m_sensitive_query { list< std::string >( json, "sensitiveQuery" ) },
-  m_url_classes { list< URLClass >( json, "urlClasses", true ) }
+  m_sensitive_query { list< std::string >( json, "sensitiveQuery" ) }
 {
 	if ( m_format_version != 1 ) invalid( "formatVersion", "unsupported manifest version" );
 
-	spdlog::info( "Parser manifest {} v{} (format {}, SDK {}): {} options, {} handlers, {} discovery hooks, {} cookies, {} URL classes",
+	spdlog::info(
+		"Parser manifest {} v{} (format {}, SDK {}): {} options, {} handlers, {} discovery hooks, {} cookies",
 		m_id, m_version, m_format_version, m_sdk_version, m_options.size(), m_handlers.size(),
-		m_discoveries.size(), m_cookies.size(), m_url_classes.size() );
+		m_discoveries.size(),
+		m_cookies.size() );
 }

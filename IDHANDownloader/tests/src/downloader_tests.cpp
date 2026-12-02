@@ -96,6 +96,22 @@ TEST( Downloader, RunsRegisteredModuleAndAwaitsHostCallbacks )
 	IOUring::init();
 	const ParserDirectory parsers;
 	{
+		std::ofstream classes { parsers.path() / "classes.mjs" };
+		classes << R"js(
+export const urlClasses = [
+	{
+		id: "fixture", version: 1, hosts: ["fixture.test"], parser: "fixture",
+		url_patterns: [{name: "Post", generator: "post", patterns: [{pathname: "/post"}]}]
+	},
+	{
+		id: "orphan", version: 1, hosts: ["orphan.test"], parser: "absent",
+		url_patterns: [{name: "Post", generator: "post", patterns: [{pathname: "/post"}]}]
+	}
+];
+)js";
+		ASSERT_TRUE( classes );
+	}
+	{
 		std::ofstream module { parsers.path() / "test.mjs" };
 		module << R"js(
 async function importRecord(session, filename) {
@@ -108,13 +124,7 @@ export default class Fixture {
 	static metadata = {
 		formatVersion: 1, sdkVersion: "test", id: "fixture", version: 1,
 		options: [], discoveries: [],
-		handlers: [{id: "post", method: "post", parameters: {}}],
-		urlClasses: [{
-			id: "fixture", version: 1, hosts: ["fixture.test"],
-			url_patterns: [{name: "Post", generator: "post", patterns: [
-				{pathname: "/post"}
-			]}]
-		}]
+		handlers: [{id: "post", method: "post", parameters: {}}]
 	};
 
 	async post(input, session) {
@@ -148,7 +158,7 @@ export default class Fixture {
 	ASSERT_TRUE( host->follow_tags[ "fixture" ].isArray() );
 	ASSERT_EQ( host->follow_tags[ "fixture" ].size(), 1u );
 	EXPECT_EQ( host->follow_tags[ "fixture" ][ 0u ].asString(), "queued" );
-
+	EXPECT_THROW( folly::coro::blockingWait( downloader.run( "https://orphan.test/post", host ) ), std::runtime_error );
 }
 
 } // namespace idhan::downloader::tests

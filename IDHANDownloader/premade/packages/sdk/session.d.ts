@@ -48,10 +48,6 @@ export interface FileRequest {
 	headers?: Readonly<Record<string, string>>;
 }
 
-export interface FileStream {
-	pipeTo(destination: ImportWritable): Promise<void>;
-}
-
 /** In-memory JSON cache shared by this parser across site origins, sessions and instances. */
 export interface ParserKeyValueStore {
 	/** Returns undefined for a missing/expired key. A hit restarts its stored lifetime. */

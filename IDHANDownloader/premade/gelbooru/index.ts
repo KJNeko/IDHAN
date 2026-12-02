@@ -1,5 +1,4 @@
 import {decode} from "he";
-import {bindParser} from "../packages/sdk/runtime.js";
 import * as validation from "../packages/sdk/validation.js";
 import {applyOptions, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
@@ -433,7 +432,6 @@ async function importPosts(
 			}
 		] as const,
 		sensitiveQuery: ["api_key", "user_id"],
-		urlClasses,
 	}
 )
 export default class Gelbooru {
@@ -567,5 +565,3 @@ export default class Gelbooru {
 		);
 	}
 }
-
-export const run = bindParser(Gelbooru);

@@ -67,7 +67,7 @@ async function build(program) {
         const relative = path.relative(root, file);
         if (!inside(root, fs.realpathSync(file))) throw new Error(`Source is outside the parser directory: ${file}`);
         const shared = relative.split(path.sep).includes("packages");
-        if (shared && !allModules && relative !== path.join("packages", "sdk", "discovery.ts")) continue;
+        if (shared && !allModules) continue;
         const manifest = path.join(path.dirname(file), "package.json");
         if (fs.existsSync(manifest)) {
             const metadata = JSON.parse(fs.readFileSync(manifest, "utf8"));

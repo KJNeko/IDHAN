@@ -5,7 +5,9 @@
 
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "ParserInstance.hpp"
 #include "ParserRegistry.hpp"
@@ -36,14 +38,16 @@ struct Downloader::State
 		executors.network->addHostLanes( registry.hostLanes() );
 	}
 
-	std::optional< ParserInfo > matchUrl(
-		const ada::url_aggregator& url,
-		std::string_view parser = {},
-		std::string_view url_class = {},
-		bool discovered = false )
+	std::optional< ParserInfo > matchUrl( const ada::url_aggregator& url )
 	{
 		const std::lock_guard lock { registry_mutex };
-		return registry.tryParseUrl( url, parser, url_class, discovered );
+		return registry.tryParseUrl( url );
+	}
+
+	std::vector< URLClass > urlClassesFor( const ParserScript& script )
+	{
+		const std::lock_guard lock { registry_mutex };
+		return registry.urlClassesFor( script );
 	}
 
 	Downloader::RoutedURL route( std::string_view url )
@@ -107,30 +111,21 @@ static folly::coro::Task< bool > dispatchURL(
 static folly::coro::Task< bool > dispatch(
 	std::shared_ptr< js::IDHANJSRuntime > runtime,
 	const ParserScript& script,
+	std::vector< URLClass > url_classes,
 	std::shared_ptr< ParserHost > host,
 	const ada::url_aggregator& url,
 	const std::optional< URLMatch >& match )
 {
 	const auto parser { script.createInstance(
 		runtime, [ host ]( std::string target ) { return host->lookupUrl( std::move( target ) ); } ) };
-	if ( !parser->hasManifest() )
-	{
-		if ( !match ) co_return false;
-
-		if ( !match->pattern.empty() ) throw std::runtime_error { "URL class has no executable parser" };
-
-		co_await folly::coro::co_withExecutor(
-			runtime->executors()->work, importDirectUrl( runtime->networkContext(), std::move( host ), url ) );
-		co_return true;
-	}
-
-	ParserDispatcher dispatcher { parser, host };
+	ParserDispatcher dispatcher { parser, std::move( url_classes ), host };
 	co_return co_await dispatchURL( runtime, dispatcher, host, url, match );
 }
 
 static folly::coro::Task< bool > attempt(
 	const js::JSExecutors& executors,
 	const ParserScript& script,
+	std::vector< URLClass > url_classes,
 	const std::shared_ptr< ParserHost >& host,
 	const ada::url_aggregator& url,
 	std::optional< URLMatch > match )
@@ -146,7 +141,9 @@ static folly::coro::Task< bool > attempt(
 			auto text_e { value.toString() };
 			job_error = text_e.has_value() ? std::move( *text_e ) : "Unprintable parser job exception";
 		} );
-	const auto result { co_await folly::coro::co_awaitTry( dispatch( runtime, script, host, url, match ) ) };
+	const auto result {
+		co_await folly::coro::co_awaitTry( dispatch( runtime, script, std::move( url_classes ), host, url, match ) )
+	};
 	const auto idle { co_await folly::coro::co_awaitTry( runtime->waitIdle() ) };
 	co_await runtime->shutdown();
 	runtime->enter();
@@ -175,7 +172,22 @@ folly::coro::Task< bool > Downloader::State::runNext(
 	if ( match )
 	{
 		const auto normalized { parseHttpUrl( match->match.identity.normalized ) };
-		co_return co_await attempt( executors, *match->script, host, normalized, std::move( match->match ) );
+		if ( !match->script )
+		{
+			const auto& parser_id { match->match.identity.parser };
+			const auto reason { parser_id.empty() ? std::string { "has no parser" } :
+			                                        "needs parser " + parser_id + ", which is not installed" };
+			if ( !match->match.pattern.empty() )
+				throw std::runtime_error { "URL class " + match->match.url_class + " " + reason };
+
+			co_await folly::coro::co_withExecutor(
+				executors.work, importDirectUrl( executors.network, host, normalized ) );
+			co_return true;
+		}
+
+		auto url_classes { urlClassesFor( *match->script ) };
+		co_return co_await attempt(
+			executors, *match->script, std::move( url_classes ), host, normalized, std::move( match->match ) );
 	}
 
 	if ( routed.next_discovery < discoveries.size() )
@@ -183,7 +195,9 @@ folly::coro::Task< bool > Downloader::State::runNext(
 		if ( !routed.discovery_url ) routed.discovery_url = normalizeQuery( routed.url, true );
 
 		const auto& script { discoveries[ routed.next_discovery++ ] };
-		co_return co_await attempt( executors, *script, host, *routed.discovery_url, std::nullopt );
+		auto url_classes { urlClassesFor( *script ) };
+		co_return co_await attempt(
+			executors, *script, std::move( url_classes ), host, *routed.discovery_url, std::nullopt );
 	}
 
 	if ( unmatched == UnmatchedURL::return_unhandled ) co_return false;

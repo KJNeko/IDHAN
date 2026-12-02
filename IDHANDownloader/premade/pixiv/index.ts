@@ -1,4 +1,3 @@
-import {bindParser} from "../packages/sdk/runtime.js";
 import {applyOptions, generator, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
@@ -196,7 +195,6 @@ function inputId(params: {
 	{
 		id: parserId,
 		version: 1,
-		urlClasses,
 	}
 )
 export default class Pixiv {
@@ -352,5 +350,3 @@ export default class Pixiv {
 			throw new AggregateError(failures, `Pixiv page imports failed: ${String(failures[0])}`);
 	}
 }
-
-export const run = bindParser(Pixiv);
