@@ -17,6 +17,12 @@ Dev: ![Dev Build](https://github.com/KJNeko/IDHAN/actions/workflows/docker-build
 
 Issues should be brought up [here](https://github.com/KJNeko/IDHAN/issues)
 
+# Guides
+
+[Quickstart](docs/quickstart.md)
+
+[Parsers](docs/downloader/server/Overview.md)
+
 # Features
 
 - Media file imports
@@ -47,7 +53,7 @@ If you don't know what Hydrus is, Just skip this section
 
 If your library is small, You likely don't want to use IDHAN. Alternatively, if you are unhappy with the performance of
 Hydrus, You
-might want to try IDHAN. It's still recommended to use Hydrus currently for downloaders.
+might want to try IDHAN.
 
 ### IDHAN
 
