@@ -35,18 +35,18 @@ struct DiscoveredSite
 	std::string url_class;
 };
 
+struct ParserDispatchSite
+{
+	std::shared_ptr< ParserSite > native {};
+	js::JSValueHandle object {};
+	js::JSValueHandle parser {};
+	folly::coro::Baton ready {};
+	std::exception_ptr failure {};
+};
+
 class ParserDispatcher
 {
-	struct Site
-	{
-		std::shared_ptr< ParserSite > native {};
-		js::JSValueHandle object {};
-		js::JSValueHandle parser {};
-		folly::coro::Baton ready {};
-		std::exception_ptr failure {};
-	};
-
-	using Sites = std::map< std::string, Site >;
+	using Sites = std::map< std::string, ParserDispatchSite >;
 
 	std::shared_ptr< ParserInstance > m_parser;
 	ParserManifest m_manifest;
@@ -55,21 +55,20 @@ class ParserDispatcher
 	Sites m_sites {};
 
 	void construct(
-		Site& site,
+		ParserDispatchSite& site,
 		const ada::url_aggregator& domain,
 		const Json::Value& options,
 		const Json::Value& secrets );
-	folly::coro::Task<> configure( Site& site );
+	folly::coro::Task<> configure( ParserDispatchSite& site );
 	folly::coro::Task< Sites::iterator > prepare( ada::url_aggregator domain, Json::Value options );
-	[[nodiscard]] js::JSValueHandle sessionFor(
-		const Site& site, const ada::url_aggregator& url ) const;
+	[[nodiscard]] js::JSValueHandle sessionFor( const ParserDispatchSite& site, const ada::url_aggregator& url ) const;
 	folly::coro::Task< js::JSValueHandle > call(
-		const Site& site,
+		const ParserDispatchSite& site,
 		std::string method,
 		js::JSValueHandle input,
 		js::JSValueHandle session );
 	[[nodiscard]] std::optional< URLMatch > matchUrl( const ParserInvocation& invocation );
-	[[nodiscard]] const ParserHandler& handlerFor( const URLMatch& match ) const;
+	[[nodiscard]] const ParserHandler* handlerFor( const URLMatch& match ) const;
 
   public:
 

@@ -30,6 +30,16 @@ struct NewDownloadSession
 	std::vector< PendingDownloadUrl > urls;
 };
 
+struct LearnedDownloadHost
+{
+	std::string parser;
+	std::string origin;
+	std::string url_class;
+};
+
+[[nodiscard]] runtime::Task< std::vector< LearnedDownloadHost > > learnedDownloadHosts( DBContext& db );
+[[nodiscard]] runtime::Task<> saveLearnedDownloadHost( DBContext& db, LearnedDownloadHost host );
+
 [[nodiscard]] runtime::Task< NewDownloadSession > createDownloadSession(
 	DBContext& db,
 	std::optional< std::string > name,

@@ -9,6 +9,38 @@
 namespace idhan::db
 {
 
+runtime::Task< std::vector< LearnedDownloadHost > > learnedDownloadHosts( DBContext& db )
+{
+	const auto rows {
+		co_await db
+			.query(
+				"SELECT parser_id, origin, url_class_id FROM downloader_learned_hosts ORDER BY origin, url_class_id, parser_id" )
+			.rows< std::string, std::string, std::string >()
+	};
+	std::vector< LearnedDownloadHost > hosts;
+	hosts.reserve( rows.size() );
+	for ( const auto& [ parser, origin, url_class ] : rows ) hosts.push_back( { parser, origin, url_class } );
+
+	co_return hosts;
+}
+
+runtime::Task<> saveLearnedDownloadHost( DBContext& db, LearnedDownloadHost host )
+{
+	DBBindings bindings;
+	bindings.bind( host.parser );
+	bindings.bind( host.origin );
+	bindings.bind( host.url_class );
+	co_await db
+		.query(
+			R"SQL(
+		INSERT INTO downloader_learned_hosts (parser_id, origin, url_class_id)
+		VALUES ($1, $2, $3)
+		ON CONFLICT DO NOTHING
+	)SQL",
+			std::move( bindings ) )
+		.result();
+}
+
 runtime::Task< NewDownloadSession > createDownloadSession(
 	DBContext& db,
 	std::optional< std::string > name,

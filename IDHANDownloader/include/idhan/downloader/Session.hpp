@@ -16,45 +16,44 @@
 namespace idhan::downloader
 {
 
+using SessionCompletion = std::move_only_function< folly::coro::Task<>( folly::Try< bool > ) >;
+
+enum class SessionSource
+{
+	root,
+	follow
+};
+
+struct SessionEntry
+{
+	std::string url;
+	std::shared_ptr< ParserHost > host;
+	SessionCompletion complete;
+	SessionSource source;
+	bool started {};
+	std::optional< RoutedURL > routed {};
+};
+
+struct ParserQueue;
+
 class Session
 {
   public:
 
-	using Completion = std::move_only_function< folly::coro::Task<>( folly::Try< bool > ) >;
-
-	enum class Source
-	{
-		root,
-		follow
-	};
+	using Completion = SessionCompletion;
+	using Source = SessionSource;
 
   private:
 
-	struct Entry
-	{
-		std::string url;
-		std::shared_ptr< ParserHost > host;
-		Completion complete;
-		Source source;
-		bool started {};
-		std::optional< Downloader::RoutedURL > routed {};
-	};
-
-	struct ParserQueue
-	{
-		std::deque< Entry > entries;
-		bool running {};
-	};
-
 	Downloader m_downloader;
 	UnmatchedURL m_unmatched;
-	std::deque< Entry > m_incoming;
+	std::deque< SessionEntry > m_incoming;
 	folly::coro::Baton m_ready;
 	bool m_draining {};
 	std::atomic_bool m_start_roots { true };
 
-	[[nodiscard]] bool canStart( const Entry& entry ) const noexcept;
-	folly::coro::Task<> enqueueOnExecutor( Entry entry );
+	[[nodiscard]] bool canStart( const SessionEntry& entry ) const noexcept;
+	folly::coro::Task<> enqueueOnExecutor( SessionEntry entry );
 	folly::coro::Task<> drainOnExecutor();
 	folly::coro::Task<> runQueue( const ParserScript* parser, ParserQueue& queue, std::size_t& running );
 

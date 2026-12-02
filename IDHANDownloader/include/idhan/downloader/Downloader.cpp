@@ -18,14 +18,14 @@
 namespace idhan::downloader
 {
 
-struct Downloader::State
+struct DownloaderState
 {
 	ParserRegistry registry;
 	std::mutex registry_mutex;
 	js::JSExecutors executors;
 	std::vector< std::shared_ptr< ParserScript > > discoveries;
 
-	State( std::filesystem::path parser_dir, js::JSExecutors configured ) :
+	DownloaderState( std::filesystem::path parser_dir, js::JSExecutors configured ) :
 	  registry( std::move( parser_dir ) ),
 	  executors( std::move( configured ) ),
 	  discoveries( registry.discoveryScripts() )
@@ -50,12 +50,37 @@ struct Downloader::State
 		return registry.urlClassesFor( script );
 	}
 
-	Downloader::RoutedURL route( std::string_view url )
+	RoutedURL route( std::string_view url )
 	{
 		auto parsed { parseHttpUrl( url ) };
 		auto parser { matchUrl( parsed ) };
 		return { std::move( parsed ), std::move( parser ) };
 	}
+
+	bool learnHost( std::string_view parser, std::string_view origin, std::string_view url_class )
+	{
+		const auto parsed { parseHttpUrl( origin ) };
+		const std::lock_guard lock { registry_mutex };
+		auto lanes { registry.learnHost( parser, parsed, url_class ) };
+		if ( !lanes ) return false;
+
+		executors.network->addHostLanes( std::move( *lanes ) );
+		return true;
+	}
+
+	folly::coro::Task< bool > attempt(
+		const ParserScript& script,
+		std::vector< URLClass > url_classes,
+		const std::shared_ptr< ParserHost >& host,
+		const ada::url_aggregator& url,
+		std::optional< URLMatch > match );
+	folly::coro::Task< bool > dispatch(
+		std::shared_ptr< js::IDHANJSRuntime > runtime,
+		const ParserScript& script,
+		std::vector< URLClass > url_classes,
+		std::shared_ptr< ParserHost > host,
+		const ada::url_aggregator& url,
+		const std::optional< URLMatch >& match );
 
 	[[nodiscard]] const ParserScript* nextParser( const RoutedURL& routed ) const;
 	folly::coro::Task< bool > runNext(
@@ -65,13 +90,17 @@ struct Downloader::State
 	folly::coro::Task< bool > run( std::string url, std::shared_ptr< ParserHost > host, UnmatchedURL unmatched );
 };
 
-static folly::coro::Task< bool > dispatchURL(
+folly::coro::Task< bool > DownloaderState::dispatch(
 	std::shared_ptr< js::IDHANJSRuntime > runtime,
-	ParserDispatcher& dispatcher,
-	const std::shared_ptr< ParserHost >& host,
+	const ParserScript& script,
+	std::vector< URLClass > url_classes,
+	std::shared_ptr< ParserHost > host,
 	const ada::url_aggregator& url,
-	std::optional< URLMatch > match )
+	const std::optional< URLMatch >& match )
 {
+	const auto parser { script.createInstance(
+		runtime, [ host ]( std::string target ) { return host->lookupUrl( std::move( target ) ); } ) };
+	ParserDispatcher dispatcher { parser, std::move( url_classes ), host };
 	const auto& parser_id { dispatcher.manifest().m_id };
 	auto options { host->options( parser_id ) };
 	ParserInvocation invocation { .url = url, .domain = parseHttpUrl( url.get_origin() ) };
@@ -81,7 +110,9 @@ static folly::coro::Task< bool > dispatchURL(
 	}
 	else
 	{
-		auto result { co_await folly::coro::co_awaitTry( dispatcher.discover( url, options ) ) };
+		auto result {
+			co_await folly::coro::co_awaitTry( dispatcher.discover( normalizeQuery( url, true ), options ) )
+		};
 		if ( result.hasException() )
 		{
 			if ( result.exception().is_compatible_with< folly::OperationCancelled >() )
@@ -96,34 +127,17 @@ static folly::coro::Task< bool > dispatchURL(
 
 		invocation.domain = parseHttpUrl( discovered->origin );
 		invocation.url_class = discovered->url_class;
-		const auto& executors { runtime->executors().value() };
 		co_await folly::coro::co_withExecutor(
 			executors.work, host->learnHost( parser_id, discovered->origin, discovered->url_class ) );
+		if ( !learnHost( parser_id, discovered->origin, discovered->url_class ) )
+			throw std::runtime_error { "Could not register the discovered URL class for parser " + parser_id };
 	}
 
 	invocation.options = std::move( options );
-	const bool handled { co_await dispatcher.run( std::move( invocation ) ) };
-	if ( match && !handled ) throw std::runtime_error { "Parser no longer matches the registered URL class" };
-
-	co_return handled;
+	co_return co_await dispatcher.run( std::move( invocation ) );
 }
 
-static folly::coro::Task< bool > dispatch(
-	std::shared_ptr< js::IDHANJSRuntime > runtime,
-	const ParserScript& script,
-	std::vector< URLClass > url_classes,
-	std::shared_ptr< ParserHost > host,
-	const ada::url_aggregator& url,
-	const std::optional< URLMatch >& match )
-{
-	const auto parser { script.createInstance(
-		runtime, [ host ]( std::string target ) { return host->lookupUrl( std::move( target ) ); } ) };
-	ParserDispatcher dispatcher { parser, std::move( url_classes ), host };
-	co_return co_await dispatchURL( runtime, dispatcher, host, url, match );
-}
-
-static folly::coro::Task< bool > attempt(
-	const js::JSExecutors& executors,
+folly::coro::Task< bool > DownloaderState::attempt(
 	const ParserScript& script,
 	std::vector< URLClass > url_classes,
 	const std::shared_ptr< ParserHost >& host,
@@ -154,7 +168,7 @@ static folly::coro::Task< bool > attempt(
 	co_return handled;
 }
 
-const ParserScript* Downloader::State::nextParser( const RoutedURL& routed ) const
+const ParserScript* DownloaderState::nextParser( const RoutedURL& routed ) const
 {
 	if ( routed.parser ) return routed.parser->script.get();
 
@@ -163,7 +177,7 @@ const ParserScript* Downloader::State::nextParser( const RoutedURL& routed ) con
 	return discoveries[ routed.next_discovery ].get();
 }
 
-folly::coro::Task< bool > Downloader::State::runNext(
+folly::coro::Task< bool > DownloaderState::runNext(
 	RoutedURL& routed,
 	const std::shared_ptr< ParserHost >& host,
 	const UnmatchedURL unmatched )
@@ -174,11 +188,14 @@ folly::coro::Task< bool > Downloader::State::runNext(
 		const auto normalized { parseHttpUrl( match->match.identity.normalized ) };
 		if ( !match->script )
 		{
-			const auto& parser_id { match->match.identity.parser };
-			const auto reason { parser_id.empty() ? std::string { "has no parser" } :
-			                                        "needs parser " + parser_id + ", which is not installed" };
 			if ( !match->match.pattern.empty() )
-				throw std::runtime_error { "URL class " + match->match.url_class + " " + reason };
+			{
+				spdlog::warn(
+					"No installed parser for URL class {} (parser: {})",
+					match->match.url_class,
+					match->match.identity.parser );
+				co_return false;
+			}
 
 			co_await folly::coro::co_withExecutor(
 				executors.work, importDirectUrl( executors.network, host, normalized ) );
@@ -187,17 +204,14 @@ folly::coro::Task< bool > Downloader::State::runNext(
 
 		auto url_classes { urlClassesFor( *match->script ) };
 		co_return co_await attempt(
-			executors, *match->script, std::move( url_classes ), host, normalized, std::move( match->match ) );
+			*match->script, std::move( url_classes ), host, normalized, std::move( match->match ) );
 	}
 
 	if ( routed.next_discovery < discoveries.size() )
 	{
-		if ( !routed.discovery_url ) routed.discovery_url = normalizeQuery( routed.url, true );
-
 		const auto& script { discoveries[ routed.next_discovery++ ] };
 		auto url_classes { urlClassesFor( *script ) };
-		co_return co_await attempt(
-			executors, *script, std::move( url_classes ), host, *routed.discovery_url, std::nullopt );
+		co_return co_await attempt( *script, std::move( url_classes ), host, routed.url, std::nullopt );
 	}
 
 	if ( unmatched == UnmatchedURL::return_unhandled ) co_return false;
@@ -207,7 +221,7 @@ folly::coro::Task< bool > Downloader::State::runNext(
 	co_return true;
 }
 
-folly::coro::Task< bool > Downloader::State::run(
+folly::coro::Task< bool > DownloaderState::run(
 	std::string url,
 	std::shared_ptr< ParserHost > host,
 	const UnmatchedURL unmatched )
@@ -225,11 +239,11 @@ folly::coro::Task< bool > Downloader::State::run(
 }
 
 Downloader::Downloader( std::filesystem::path parser_dir, js::JSExecutors executors ) :
-  m_state( std::make_shared< State >( std::move( parser_dir ), std::move( executors ) ) )
+  m_state( std::make_shared< DownloaderState >( std::move( parser_dir ), std::move( executors ) ) )
 {}
 
 folly::coro::Task< bool > Downloader::runOnExecutor(
-	const std::shared_ptr< State > state,
+	const std::shared_ptr< DownloaderState > state,
 	std::string url,
 	std::shared_ptr< ParserHost > host,
 	const UnmatchedURL unmatched )
@@ -240,7 +254,7 @@ folly::coro::Task< bool > Downloader::runOnExecutor(
 		state->executors.js, state->run( std::move( url ), std::move( host ), unmatched ) );
 }
 
-Downloader::RoutedURL Downloader::route( const std::string_view url ) const
+RoutedURL Downloader::route( const std::string_view url ) const
 {
 	return m_state->route( url );
 }
@@ -261,6 +275,14 @@ folly::coro::Task< bool > Downloader::runNext(
 	const UnmatchedURL unmatched ) const
 {
 	return m_state->runNext( routed, host, unmatched );
+}
+
+bool Downloader::learnHost(
+	const std::string_view parser,
+	const std::string_view origin,
+	const std::string_view url_class ) const
+{
+	return m_state->learnHost( parser, origin, url_class );
 }
 
 URLIdentity Downloader::identify( const std::string_view url ) const

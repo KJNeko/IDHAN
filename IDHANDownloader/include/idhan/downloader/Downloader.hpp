@@ -23,21 +23,20 @@ enum class UnmatchedURL
 	import_directly
 };
 
+struct DownloaderState;
+
+struct RoutedURL
+{
+	ada::url_aggregator url;
+	std::optional< ParserInfo > parser;
+	std::size_t next_discovery {};
+};
+
 class Downloader
 {
 	friend class Session;
 
-	struct State;
-
-	struct RoutedURL
-	{
-		ada::url_aggregator url;
-		std::optional< ParserInfo > parser;
-		std::optional< ada::url_aggregator > discovery_url {};
-		std::size_t next_discovery {};
-	};
-
-	std::shared_ptr< State > m_state;
+	std::shared_ptr< DownloaderState > m_state;
 
 	[[nodiscard]] RoutedURL route( std::string_view url ) const;
 	[[nodiscard]] const ParserScript* nextParser( const RoutedURL& routed ) const;
@@ -48,7 +47,7 @@ class Downloader
 		UnmatchedURL unmatched ) const;
 
 	static folly::coro::Task< bool > runOnExecutor(
-		std::shared_ptr< State > state,
+		std::shared_ptr< DownloaderState > state,
 		std::string url,
 		std::shared_ptr< ParserHost > host,
 		UnmatchedURL unmatched );
@@ -56,6 +55,8 @@ class Downloader
   public:
 
 	Downloader( std::filesystem::path parser_dir, js::JSExecutors executors );
+
+	bool learnHost( std::string_view parser, std::string_view origin, std::string_view url_class ) const;
 
 	[[nodiscard]] URLIdentity identify( std::string_view url ) const;
 

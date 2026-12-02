@@ -4,6 +4,7 @@
 #include <folly/executors/SerialExecutor.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +26,7 @@ class RecordingHost final : public ParserHost
 	std::string looked_up;
 	std::vector< std::string > followed;
 	Json::Value follow_tags;
+	std::size_t learned_hosts {};
 
 	std::string userAgent() const override { return "IDHANDownloaderTests"; }
 
@@ -50,7 +52,14 @@ class RecordingHost final : public ParserHost
 		co_return;
 	}
 
-	folly::coro::Task<> learnHost( std::string, std::string, std::string ) override { co_return; }
+	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
+	{
+		EXPECT_EQ( parser, "fixture" );
+		EXPECT_EQ( origin, "https://learned.test" );
+		EXPECT_EQ( url_class, "fixture" );
+		++learned_hosts;
+		co_return;
+	}
 
 	folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) override
 	{
@@ -101,7 +110,12 @@ TEST( Downloader, RunsRegisteredModuleAndAwaitsHostCallbacks )
 export const urlClasses = [
 	{
 		id: "fixture", version: 1, hosts: ["fixture.test"], parser: "fixture",
-		url_patterns: [{name: "Post", generator: "post", patterns: [{pathname: "/post"}]}]
+		requestRate: {requests: 3, seconds: 7},
+		url_patterns: [
+			{name: "Post", generator: "post", patterns: [{pathname: "/post"}]},
+			{name: "Missing generator", generator: "missing", patterns: [{pathname: "/missing"}]},
+			{name: "No generator", patterns: [{pathname: "/no-generator"}]}
+		]
 	},
 	{
 		id: "orphan", version: 1, hosts: ["orphan.test"], parser: "absent",
@@ -123,9 +137,14 @@ async function importRecord(session, filename) {
 export default class Fixture {
 	static metadata = {
 		formatVersion: 1, sdkVersion: "test", id: "fixture", version: 1,
-		options: [], discoveries: [],
+		options: [], discoveries: [{method: "discover", urlClass: "fixture"}],
 		handlers: [{id: "post", method: "post", parameters: {}}]
 	};
+
+	discover(input) {
+		const candidate = new URL(input.url);
+		return candidate.hostname === "learned.test" ? {origin: candidate.origin} : null;
+	}
 
 	async post(input, session) {
 		const state = await idhan.fetchUrlState(input.url);
@@ -158,7 +177,25 @@ export default class Fixture {
 	ASSERT_TRUE( host->follow_tags[ "fixture" ].isArray() );
 	ASSERT_EQ( host->follow_tags[ "fixture" ].size(), 1u );
 	EXPECT_EQ( host->follow_tags[ "fixture" ][ 0u ].asString(), "queued" );
-	EXPECT_THROW( folly::coro::blockingWait( downloader.run( "https://orphan.test/post", host ) ), std::runtime_error );
+	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://orphan.test/post", host ) ) );
+	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://fixture.test/missing", host ) ) );
+	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://fixture.test/no-generator", host ) ) );
+
+	EXPECT_TRUE( folly::coro::blockingWait( downloader.run( "https://learned.test/post", host ) ) );
+	EXPECT_EQ( downloader.identify( "https://learned.test/post" ).url_class, "fixture" );
+	EXPECT_TRUE( folly::coro::blockingWait( downloader.run( "https://learned.test/post", host ) ) );
+	EXPECT_EQ( host->learned_hosts, 1u );
+	EXPECT_TRUE( downloader.identify( "https://learned.test:8443/post" ).url_class.empty() );
+
+	ParserRegistry registry { parsers.path() };
+	auto origin { ada::parse< ada::url_aggregator >( "https://learned.test" ) };
+	ASSERT_TRUE( origin.has_value() );
+	const auto lanes { registry.learnHost( "fixture", *origin, "fixture" ) };
+	ASSERT_TRUE( lanes.has_value() );
+	const auto policy { lanes->resolve( "learned.test" ).policy };
+	ASSERT_TRUE( policy.rate.has_value() );
+	EXPECT_EQ( policy.rate->requests, 3 );
+	EXPECT_EQ( policy.rate->window, std::chrono::seconds { 7 } );
 }
 
 } // namespace idhan::downloader::tests

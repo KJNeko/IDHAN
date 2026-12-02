@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "db/downloadSessions.hpp"
 #include "db/downloaderSecrets.hpp"
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
@@ -168,7 +169,11 @@ class ServerParserHost final : public ParserHost
 		return m_follow( std::move( url ), std::move( tags ) );
 	}
 
-	folly::coro::Task<> learnHost( std::string, std::string, std::string ) override { co_return; }
+	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
+	{
+		return db::saveLearnedDownloadHost(
+			m_db, { std::move( parser ), std::move( origin ), std::move( url_class ) } );
+	}
 
 	folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) override
 	{

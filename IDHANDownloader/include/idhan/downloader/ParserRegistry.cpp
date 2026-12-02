@@ -12,6 +12,7 @@
 #include "ParserInstance.hpp"
 #include "ParserScript.hpp"
 #include "SensitiveQuery.hpp"
+#include "URLHostname.hpp"
 
 static constexpr idhan::network::HostLaneRate unrated_class_rate {
 	.requests = 1,
@@ -79,8 +80,9 @@ ParserRegistry::ParserRegistry( std::filesystem::path search_dir )
 					manifest->m_version );
 				idhan::downloader::addSensitiveQueryParameters( manifest->m_sensitive_query );
 				addParser(
-					Parser { .id = manifest->m_id,
-					         .script = std::move( script ),
+					RegisteredParser {
+						.id = manifest->m_id,
+						.script = std::move( script ),
 					         .supports_discovery = !manifest->m_discoveries.empty() } );
 			}
 
@@ -94,15 +96,15 @@ ParserRegistry::ParserRegistry( std::filesystem::path search_dir )
 	}
 }
 
-std::optional< ParserRegistry::Parser > ParserRegistry::findParser( const std::string_view id ) const
+std::optional< RegisteredParser > ParserRegistry::findParser( const std::string_view id ) const
 {
-	const auto parser { std::ranges::find( m_parsers, id, &Parser::id ) };
+	const auto parser { std::ranges::find( m_parsers, id, &RegisteredParser::id ) };
 	if ( parser == m_parsers.end() ) return std::nullopt;
 
 	return *parser;
 }
 
-void ParserRegistry::addParser( Parser parser )
+void ParserRegistry::addParser( RegisteredParser parser )
 {
 	if ( findParser( parser.id ) )
 	{
@@ -135,6 +137,31 @@ void ParserRegistry::addUrlClass( URLClass url_class )
 	*existing = std::move( url_class );
 }
 
+static void addHostLane( idhan::network::HostLanes& lanes, const std::string_view host, const RequestRatePolicy& rate )
+{
+	const auto* configured { std::get_if< RequestRate >( &rate ) };
+	const bool share_subdomains { configured != nullptr && configured->m_shared_subdomains };
+	lanes.add( host, share_subdomains, lanePolicy( rate ) );
+}
+
+std::optional< idhan::network::HostLanes > ParserRegistry::learnHost(
+	const std::string_view parser_id,
+	const ada::url_aggregator& origin,
+	const std::string_view class_id )
+{
+	const auto parser { findParser( parser_id ) };
+	if ( !parser || !parser->supports_discovery ) return std::nullopt;
+
+	const auto url_class { std::ranges::find( m_url_classes, class_id, &URLClass::m_id ) };
+	if ( url_class == m_url_classes.end() || url_class->m_parser != parser_id ) return std::nullopt;
+
+	const std::string hostname { idhan::downloader::normalizeHostname( origin.get_hostname() ) };
+	m_learned_hosts.emplace( origin.get_origin(), url_class->m_id );
+	idhan::network::HostLanes lanes;
+	addHostLane( lanes, hostname, url_class->m_request_rate );
+	return lanes;
+}
+
 std::optional< ParserInfo > ParserRegistry::tryParseUrl( const std::string& url )
 {
 	auto url_e { ada::parse< ada::url_aggregator >( url ) };
@@ -156,13 +183,28 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregat
 		auto match { url_class.tryMatch( candidate ) };
 		if ( !match ) continue;
 
-		std::optional< Parser > parser {};
+		std::optional< RegisteredParser > parser {};
 		if ( url_class.m_parser ) parser = findParser( *url_class.m_parser );
 
 		std::shared_ptr< ParserScript > script {};
 		if ( parser ) script = parser->script;
 
 		return ParserInfo { .script = std::move( script ), .match = std::move( *match ) };
+	}
+
+	const auto origin { url.get_origin() };
+	for ( auto& url_class : m_url_classes )
+	{
+		if ( !m_learned_hosts.contains( { origin, url_class.m_id } ) ) continue;
+
+		const auto& candidate { url_class.m_sort_query ? normalized : url };
+		auto match { url_class.matchPatterns( candidate ) };
+		if ( !match ) continue;
+
+		const auto parser { findParser( match->identity.parser ) };
+		if ( !parser ) continue;
+
+		return ParserInfo { .script = parser->script, .match = std::move( *match ) };
 	}
 
 	return std::nullopt;
@@ -182,7 +224,7 @@ std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts(
 std::vector< URLClass > ParserRegistry::urlClassesFor( const ParserScript& script ) const
 {
 	const auto parser {
-		std::ranges::find( m_parsers, &script, []( const Parser& entry ) { return entry.script.get(); } )
+		std::ranges::find( m_parsers, &script, []( const RegisteredParser& entry ) { return entry.script.get(); } )
 	};
 	if ( parser == m_parsers.end() ) return {};
 
@@ -204,9 +246,7 @@ idhan::network::HostLanes ParserRegistry::hostLanes() const
 		{
 			const bool host_rated { !std::holds_alternative< std::monostate >( host.m_request_rate ) };
 			const auto& rate { host_rated ? host.m_request_rate : url_class.m_request_rate };
-			const auto* configured { std::get_if< RequestRate >( &rate ) };
-			const bool share_subdomains { configured != nullptr && configured->m_shared_subdomains };
-			lanes.add( host.name, share_subdomains, lanePolicy( rate ) );
+			addHostLane( lanes, host.name, rate );
 		}
 	}
 

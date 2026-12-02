@@ -11,6 +11,12 @@
 namespace idhan::downloader
 {
 
+struct ParserQueue
+{
+	std::deque< SessionEntry > entries;
+	bool running {};
+};
+
 Session::Session( Downloader downloader, const UnmatchedURL unmatched ) :
   m_downloader( std::move( downloader ) ),
   m_unmatched( unmatched )
@@ -32,12 +38,12 @@ void Session::stopStartingRoots() noexcept
 	m_start_roots = false;
 }
 
-bool Session::canStart( const Entry& entry ) const noexcept
+bool Session::canStart( const SessionEntry& entry ) const noexcept
 {
 	return entry.started || entry.source == Source::follow || m_start_roots.load();
 }
 
-folly::coro::Task<> Session::enqueueOnExecutor( Entry entry )
+folly::coro::Task<> Session::enqueueOnExecutor( SessionEntry entry )
 {
 	if ( !entry.host ) throw std::invalid_argument { "A queued URL requires a parser host" };
 
@@ -67,7 +73,8 @@ folly::coro::Task<> Session::runQueue( const ParserScript* parser, ParserQueue& 
 		auto result {
 			co_await folly::coro::co_awaitTry( m_downloader.runNext( *entry.routed, entry.host, m_unmatched ) )
 		};
-		if ( result.hasValue() && !result.value() && parser )
+		const bool can_try_next_parser { parser && !entry.routed->parser };
+		if ( can_try_next_parser && result.hasValue() && !result.value() )
 		{
 			m_incoming.push_back( std::move( entry ) );
 			m_ready.post();

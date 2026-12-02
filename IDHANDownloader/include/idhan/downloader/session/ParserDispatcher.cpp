@@ -181,7 +181,7 @@ ParserDispatcher::ParserDispatcher(
 {}
 
 void ParserDispatcher::construct(
-	Site& site,
+	ParserDispatchSite& site,
 	const ada::url_aggregator& domain,
 	const Json::Value& options,
 	const Json::Value& secrets )
@@ -207,7 +207,7 @@ void ParserDispatcher::construct(
 	site.parser = std::move( instance );
 }
 
-folly::coro::Task<> ParserDispatcher::configure( Site& site )
+folly::coro::Task<> ParserDispatcher::configure( ParserDispatchSite& site )
 {
 	const auto parser { objectOf( site.parser.duplicate() ) };
 	const auto configure { js::requireJS( parser.getProperty( "configure" ) ) };
@@ -253,8 +253,7 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 	co_return entry;
 }
 
-js::JSValueHandle ParserDispatcher::sessionFor(
-	const Site& site, const ada::url_aggregator& url ) const
+js::JSValueHandle ParserDispatcher::sessionFor( const ParserDispatchSite& site, const ada::url_aggregator& url ) const
 {
 	const auto context { m_parser->runtime()->sharedContext() };
 	const auto session { objectOf( wrapNative( context, std::make_shared< ParserSession >( site.native, url ) ) ) };
@@ -267,7 +266,7 @@ js::JSValueHandle ParserDispatcher::sessionFor(
 }
 
 folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
-	const Site& site,
+	const ParserDispatchSite& site,
 	std::string method,
 	js::JSValueHandle input,
 	js::JSValueHandle session )
@@ -292,23 +291,22 @@ std::optional< URLMatch > ParserDispatcher::matchUrl( const ParserInvocation& in
 		const bool excluded { invocation.url_class && *invocation.url_class != url_class.m_id };
 		if ( excluded ) continue;
 
-		auto match { url_class.matchPatterns( invocation.url ) };
+		const auto candidate { normalizeQuery( invocation.url, url_class.m_sort_query ) };
+		auto match { url_class.matchPatterns( candidate ) };
 		if ( match ) return match;
 	}
 
 	return std::nullopt;
 }
 
-const ParserHandler& ParserDispatcher::handlerFor( const URLMatch& match ) const
+const ParserHandler* ParserDispatcher::handlerFor( const URLMatch& match ) const
 {
-	const auto unimplemented { std::runtime_error {
-		"URL class requires an unimplemented generator: " + match.generator.value_or( match.pattern ) } };
-	if ( !match.generator ) throw unimplemented;
+	if ( !match.generator ) return nullptr;
 
 	const auto handler { std::ranges::find( m_manifest.m_handlers, *match.generator, &ParserHandler::m_id ) };
-	if ( handler == m_manifest.m_handlers.end() ) throw unimplemented;
+	if ( handler == m_manifest.m_handlers.end() ) return nullptr;
 
-	return *handler;
+	return &*handler;
 }
 
 folly::coro::Task< bool > ParserDispatcher::run( ParserInvocation invocation )
@@ -317,7 +315,18 @@ folly::coro::Task< bool > ParserDispatcher::run( ParserInvocation invocation )
 	const auto match { matchUrl( invocation ) };
 	if ( !match ) co_return false;
 
-	const auto& handler { handlerFor( *match ) };
+	const auto* handler { handlerFor( *match ) };
+	if ( !handler )
+	{
+		spdlog::warn(
+			"Parser {} does not provide generator {} for URL class {}",
+			m_manifest.m_id,
+			match->generator.value_or( match->pattern ),
+			match->url_class );
+		co_return false;
+	}
+
+	invocation.url = parseHttpUrl( match->identity.normalized );
 	const auto entry { co_await prepare( invocation.domain, std::move( invocation.options ) ) };
 	m_parser->runtime()->enter();
 	const auto context { m_parser->runtime()->sharedContext() };
@@ -325,9 +334,9 @@ folly::coro::Task< bool > ParserDispatcher::run( ParserInvocation invocation )
 	js::requireJS( input.defineProperty( "url", stringValue( context, invocation.url.get_href() ) ) );
 	js::requireJS( input.defineProperty( "domain", stringValue( context, invocation.domain.get_origin() ) ) );
 	js::requireJS(
-		input.defineProperty( "params", parameterValues( context, match->captures, handler.m_parameters ) ) );
+		input.defineProperty( "params", parameterValues( context, match->captures, handler->m_parameters ) ) );
 	auto session { sessionFor( entry->second, invocation.url ) };
-	co_await call( entry->second, handler.m_method, input.duplicate(), std::move( session ) );
+	co_await call( entry->second, handler->m_method, input.duplicate(), std::move( session ) );
 	co_return true;
 }
 
@@ -356,7 +365,11 @@ folly::coro::Task< std::optional< DiscoveredSite > > ParserDispatcher::discover(
 		if ( discovered.get_hostname() != url.get_hostname() )
 			throw std::runtime_error { "Discovery changed the site hostname" };
 
-		DiscoveredSite site { std::string { discovered.get_origin() }, discovery.m_url_class };
+		const auto url_class { std::ranges::find( m_url_classes, discovery.m_url_class, &URLClass::m_id ) };
+		if ( url_class == m_url_classes.end() )
+			throw std::runtime_error { "Discovery selected an unknown URL class: " + discovery.m_url_class };
+
+		DiscoveredSite site { discovered.get_origin(), discovery.m_url_class };
 		co_return site;
 	}
 

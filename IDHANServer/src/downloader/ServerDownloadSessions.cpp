@@ -41,6 +41,17 @@ void ServerDownloadSessions::restoreSync()
 
 runtime::Task<> ServerDownloadSessions::restore()
 {
+	const auto learned { co_await db::learnedDownloadHosts( m_db ) };
+	for ( const auto& [ parser, origin, url_class ] : learned )
+	{
+		if ( !m_downloader.learnHost( parser, origin, url_class ) )
+			log::warn(
+				"Skipping learned downloader origin {} for missing parser or URL class: {}/{}",
+				origin,
+				parser,
+				url_class );
+	}
+
 	auto urls { co_await db::pendingDownloadUrls( m_db ) };
 	std::size_t start_index {};
 	while ( start_index < urls.size() )
