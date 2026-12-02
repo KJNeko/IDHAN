@@ -12,7 +12,6 @@ namespace idhan
 class IDHANClient;
 }
 
-class SessionsWidget;
 class SecretsWidget;
 
 struct ConnectionOverrides
@@ -29,7 +28,6 @@ class MainWindow final : public QMainWindow
 	ConnectionOverrides m_overrides;
 	std::unique_ptr< idhan::IDHANClient > m_client {};
 	QTimer m_heartbeat_timer { this };
-	SessionsWidget* m_sessions { nullptr };
 	SecretsWidget* m_secrets { nullptr };
 
   public:

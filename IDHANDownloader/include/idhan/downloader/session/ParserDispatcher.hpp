@@ -11,7 +11,6 @@
 #include <optional>
 #include <string>
 
-#include "InvocationHooks.hpp"
 #include "idhan/downloader/ParserInstance.hpp"
 #include "idhan/downloader/manifest/ParserManifest.hpp"
 
@@ -27,7 +26,6 @@ struct ParserInvocation
 	ada::url_aggregator domain;
 	std::optional< std::string > url_class {};
 	Json::Value options { Json::objectValue };
-	InvocationHooks hooks {};
 };
 
 struct DiscoveredSite
@@ -53,7 +51,6 @@ class ParserDispatcher
 	ParserManifest m_manifest;
 	std::shared_ptr< ParserHost > m_host;
 	Sites m_sites {};
-	bool m_shared_runtime;
 
 	void construct(
 		Site& site,
@@ -63,9 +60,7 @@ class ParserDispatcher
 	folly::coro::Task<> configure( Site& site );
 	folly::coro::Task< Sites::iterator > prepare( ada::url_aggregator domain, Json::Value options );
 	[[nodiscard]] js::JSValueHandle sessionFor(
-		const Site& site,
-		const ada::url_aggregator& url,
-		InvocationHooks hooks = {} ) const;
+		const Site& site, const ada::url_aggregator& url ) const;
 	folly::coro::Task< js::JSValueHandle > call(
 		const Site& site,
 		std::string method,
@@ -77,9 +72,7 @@ class ParserDispatcher
   public:
 
 	ParserDispatcher(
-		std::shared_ptr< ParserInstance > parser,
-		std::shared_ptr< ParserHost > host,
-		bool shared_runtime = false );
+		std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host );
 
 	ParserDispatcher( const ParserDispatcher& ) = delete;
 	ParserDispatcher& operator=( const ParserDispatcher& ) = delete;

@@ -21,14 +21,14 @@ namespace folly
 class CPUThreadPoolExecutor;
 }
 
-namespace idhan::downloader
-{
-class DownloadService;
-}
-
 namespace idhan::db
 {
 class DBContext;
+}
+
+namespace idhan::downloader
+{
+class ServerDownloadSessions;
 }
 
 namespace idhan::maintenance
@@ -63,7 +63,7 @@ class ServerContext
 	std::shared_ptr< folly::CPUThreadPoolExecutor > m_db_executor {};
 	std::unique_ptr< db::DBContext > m_db_context {};
 	std::unique_ptr< folly::CPUThreadPoolExecutor > m_download_executor {};
-	std::unique_ptr< downloader::DownloadService > m_downloads {};
+	std::unique_ptr< downloader::ServerDownloadSessions > m_downloads {};
 
 	std::unique_ptr< maintenance::ModuleMaintenance > m_module_maintenance {};
 	std::unique_ptr< maintenance::HashMaintenance > m_hash_maintenance {};

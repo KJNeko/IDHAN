@@ -27,9 +27,6 @@ class DBContext
 	DBContext( const DBContext& ) = delete;
 	DBContext& operator=( const DBContext& ) = delete;
 
-	//! The process constructs exactly one DBContext (ServerContext, at startup). Code that would
-	//! otherwise need it threaded through as an explicit parameter (e.g. singletons such as
-	//! DownloadSessionManager) can acquire it here instead.
 	[[nodiscard]] static DBContext& instance();
 
 	[[nodiscard]] runtime::Task<> start();

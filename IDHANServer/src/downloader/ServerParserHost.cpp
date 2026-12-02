@@ -14,7 +14,6 @@
 #include "httpapi/records.hpp"
 #include "httpapi/tagHelpers.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
-#include "idhan/downloader/session/FollowState.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "import/ImportFile.hpp"
@@ -84,7 +83,7 @@ static runtime::Task<> associateDomainTags( db::DBContext& db, const RecordID re
 	for ( const auto& domain : tags.getMemberNames() ) co_await associateTags( db, record, domain, tags[ domain ] );
 }
 
-class ServerParserHost final : public ParserHost
+struct ServerParserValues
 {
 	using Clock = std::chrono::steady_clock;
 
@@ -95,13 +94,29 @@ class ServerParserHost final : public ParserHost
 		std::chrono::seconds lifetime;
 	};
 
+	std::mutex mutex;
+	std::map< std::pair< std::string, std::string >, Entry > entries;
+};
+
+class ServerParserHost final : public ParserHost
+{
 	db::DBContext& m_db;
-	std::mutex m_mutex;
-	std::map< std::pair< std::string, std::string >, Entry > m_values;
+	std::shared_ptr< ServerParserValues > m_values;
+	ServerParserFollow m_follow;
+	Json::Value m_inherited_tags;
 
   public:
 
-	explicit ServerParserHost( db::DBContext& db ) : m_db( db ) {}
+	ServerParserHost(
+		db::DBContext& db,
+		std::shared_ptr< ServerParserValues > values,
+		ServerParserFollow follow,
+		Json::Value inherited_tags ) :
+	  m_db( db ),
+	  m_values( std::move( values ) ),
+	  m_follow( std::move( follow ) ),
+	  m_inherited_tags( std::move( inherited_tags ) )
+	{}
 
 	[[nodiscard]] std::string userAgent() const override { return "IDHANDownloader"; }
 
@@ -114,15 +129,15 @@ class ServerParserHost final : public ParserHost
 
 	std::optional< std::string > loadValue( const std::string& parser, const std::string& key ) override
 	{
-		const auto now { Clock::now() };
-		const std::lock_guard lock { m_mutex };
-		const auto found { m_values.find( { parser, key } ) };
-		if ( found == m_values.end() ) return std::nullopt;
+		const auto now { ServerParserValues::Clock::now() };
+		const std::lock_guard lock { m_values->mutex };
+		const auto found { m_values->entries.find( { parser, key } ) };
+		if ( found == m_values->entries.end() ) return std::nullopt;
 
 		auto& entry { found->second };
 		if ( entry.expires <= now )
 		{
-			m_values.erase( found );
+			m_values->entries.erase( found );
 			return std::nullopt;
 		}
 
@@ -136,20 +151,21 @@ class ServerParserHost final : public ParserHost
 		std::string value,
 		const std::chrono::seconds lifetime ) override
 	{
-		const std::lock_guard lock { m_mutex };
-		m_values.insert_or_assign( { parser, key }, Entry { std::move( value ), Clock::now() + lifetime, lifetime } );
+		const std::lock_guard lock { m_values->mutex };
+		m_values->entries.insert_or_assign(
+			{ parser, key },
+			ServerParserValues::Entry { std::move( value ), ServerParserValues::Clock::now() + lifetime, lifetime } );
 	}
 
 	bool eraseValue( const std::string& parser, const std::string& key ) override
 	{
-		const std::lock_guard lock { m_mutex };
-		return m_values.erase( { parser, key } ) != 0;
+		const std::lock_guard lock { m_values->mutex };
+		return m_values->entries.erase( { parser, key } ) != 0;
 	}
 
-	folly::coro::Task<> follow( std::string, Json::Value ) override
+	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
 	{
-		throw std::logic_error { "A download session is required to follow a URL" };
-		co_return;
+		return m_follow( std::move( url ), std::move( tags ) );
 	}
 
 	folly::coro::Task<> learnHost( std::string, std::string, std::string ) override { co_return; }
@@ -209,38 +225,45 @@ class ServerParserHost final : public ParserHost
 		if ( imported.status == Deleted ) throw std::runtime_error { "Downloaded file was previously deleted" };
 
 		ImportOutcome outcome { .existing = imported.status == Exists, .record_id = imported.record_id };
-		if ( file.completion )
-		{
-			co_await file.completion->commitImport( outcome );
-			outcome.reported = true;
-		}
-
 		try
 		{
-			co_await associateDomainTags( m_db, imported.record_id, file.inherited_tags );
+			auto& tags { file.metadata[ "tags" ] };
+			if ( m_inherited_tags.isObject() )
+			{
+				for ( const auto& domain : m_inherited_tags.getMemberNames() )
+				{
+					const auto& inherited { std::as_const( m_inherited_tags )[ domain ] };
+					if ( !inherited.isArray() ) continue;
+
+					for ( const auto& tag : inherited ) tags[ domain ].append( tag );
+				}
+			}
+
+			co_await associateUrls( m_db, imported.record_id, file.metadata );
+			co_await associateDomainTags( m_db, imported.record_id, tags );
 		}
 		catch ( const std::exception& error )
 		{
 			outcome.metadata_error = error.what();
 		}
 
-		try
-		{
-			co_await associateUrls( m_db, imported.record_id, file.metadata );
-			co_await associateDomainTags( m_db, imported.record_id, std::as_const( file.metadata )[ "tags" ] );
-		}
-		catch ( const std::exception& error )
-		{
-			if ( outcome.metadata_error.empty() ) outcome.metadata_error = error.what();
-		}
-
 		co_return outcome;
 	}
 };
 
-std::shared_ptr< ParserHost > createServerParserHost( db::DBContext& db )
+std::shared_ptr< ServerParserValues > createServerParserValues()
 {
-	return std::make_shared< ServerParserHost >( db );
+	return std::make_shared< ServerParserValues >();
+}
+
+std::shared_ptr< ParserHost > createServerParserHost(
+	db::DBContext& db,
+	std::shared_ptr< ServerParserValues > values,
+	ServerParserFollow follow,
+	Json::Value inherited_tags )
+{
+	return std::make_shared< ServerParserHost >(
+		db, std::move( values ), std::move( follow ), std::move( inherited_tags ) );
 }
 
 } // namespace idhan::downloader

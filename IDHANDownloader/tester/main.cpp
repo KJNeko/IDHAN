@@ -48,7 +48,8 @@ struct KeyValue
 
 struct Run
 {
-	std::vector< std::string > urls {};
+	std::set< std::string > seen {};
+	std::mutex seen_mutex {};
 	Json::Value secrets { Json::objectValue };
 	Json::Value parser_options { Json::objectValue };
 	std::map< std::pair< std::string, std::string >, KeyValue > kv {};
@@ -100,17 +101,49 @@ static folly::coro::Task< ImportOutcome > hashImport(
 	}
 }
 
-class TesterHost final : public ParserHost
+static folly::coro::Task<> finishUrl( std::shared_ptr< Run > run, folly::Try< bool > result )
+{
+	if ( result.hasException() )
+	{
+		run->failed = true;
+		spdlog::error( "URL processing failed: {}", result.exception().what() );
+	}
+
+	co_return;
+}
+
+class TesterHost final : public ParserHost, public std::enable_shared_from_this< TesterHost >
 {
 	std::shared_ptr< Run > m_run;
-	std::shared_ptr< Session > m_session;
+	Downloader m_downloader;
+	std::weak_ptr< Session > m_session;
 
   public:
 
-	TesterHost( std::shared_ptr< Run > run, std::shared_ptr< Session > session ) noexcept :
+	TesterHost( std::shared_ptr< Run > run, Downloader downloader, const std::shared_ptr< Session >& session ) :
 	  m_run( std::move( run ) ),
-	  m_session( std::move( session ) )
+	  m_downloader( std::move( downloader ) ),
+	  m_session( session )
 	{}
+
+	folly::coro::Task<> enqueue( std::string url, const Session::Source source = Session::Source::root )
+	{
+		auto session { m_session.lock() };
+		if ( !session ) throw std::runtime_error { "The tester session is unavailable" };
+
+		auto identity { m_downloader.identify( url ) };
+		{
+			const std::lock_guard lock { m_run->seen_mutex };
+			const bool inserted { m_run->seen.insert( std::move( identity.comparison_key ) ).second };
+			if ( !inserted ) co_return;
+		}
+
+		co_await session->enqueue(
+			std::move( url ),
+			shared_from_this(),
+			[ run = m_run ]( folly::Try< bool > result ) { return finishUrl( run, std::move( result ) ); },
+			source );
+	}
 
 	[[nodiscard]] std::string userAgent() const override { return std::string { user_agent }; }
 
@@ -166,10 +199,9 @@ class TesterHost final : public ParserHost
 		return live;
 	}
 
-	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
+	folly::coro::Task<> follow( std::string url, Json::Value ) override
 	{
-		(void)m_session->enqueue( { .url = std::move( url ), .tags = std::move( tags ) } );
-		co_return;
+		return enqueue( std::move( url ), Session::Source::follow );
 	}
 
 	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
@@ -195,13 +227,29 @@ class TesterHost final : public ParserHost
 	}
 };
 
-static folly::coro::Task< int > process( const Downloader& downloader, std::shared_ptr< Run > run )
+static folly::coro::Task< int > process(
+	const Downloader& downloader,
+	std::shared_ptr< Run > run,
+	std::vector< std::string > urls )
 {
-	const auto session { std::make_shared< Session >( downloader, std::move( run->urls ) ) };
-	const auto host { std::make_shared< TesterHost >( run, session ) };
-	co_await downloader.runSession( session, host, UnmatchedURL::import_directly );
-	spdlog::info( "Processed {} URL(s) and hashed {} import(s)", session->exploredCount(), run->imports );
-	co_return run->failed || session->failed() ? EXIT_FAILURE : EXIT_SUCCESS;
+	const auto session { std::make_shared< Session >( downloader, UnmatchedURL::import_directly ) };
+	const auto host { std::make_shared< TesterHost >( run, downloader, session ) };
+	for ( auto& url : urls )
+	{
+		try
+		{
+			co_await host->enqueue( std::move( url ) );
+		}
+		catch ( const std::exception& error )
+		{
+			run->failed = true;
+			spdlog::error( "URL processing failed: {}", error.what() );
+		}
+	}
+
+	co_await session->drain();
+	spdlog::info( "Processed {} URL(s) and hashed {} import(s)", run->seen.size(), run->imports );
+	co_return run->failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 static void usage( std::ostream& output )
@@ -266,6 +314,7 @@ static int runMain( int argc, char** argv )
 	spdlog::set_level( spdlog::level::debug );
 	spdlog::cfg::load_env_levels();
 	auto run { std::make_shared< Run >() };
+	std::vector< std::string > urls;
 	std::filesystem::path parser_dir { IDHAN_DOWNLOADER_PARSER_DIR };
 	std::optional< std::filesystem::path > secrets_path;
 	for ( int index { 1 }; index < argc; ++index )
@@ -304,10 +353,10 @@ static int runMain( int argc, char** argv )
 		if ( argument.starts_with( '-' ) )
 			throw std::invalid_argument { "Unknown argument " + std::string { argument } };
 
-		run->urls.emplace_back( parseHttpUrl( argument ).get_href() );
+		urls.emplace_back( parseHttpUrl( argument ).get_href() );
 	}
 
-	if ( run->urls.empty() )
+	if ( urls.empty() )
 	{
 		usage( std::cerr );
 		return EXIT_FAILURE;
@@ -332,7 +381,8 @@ static int runMain( int argc, char** argv )
 	const auto js { folly::SerialExecutor::create( work ) };
 	const JSExecutors executors { js, work };
 	const Downloader downloader { std::move( parser_dir ), executors };
-	return folly::coro::blockingWait( folly::coro::co_withExecutor( js, process( downloader, run ) ) );
+	return folly::coro::blockingWait(
+		folly::coro::co_withExecutor( js, process( downloader, run, std::move( urls ) ) ) );
 }
 
 } // namespace idhan::downloader::tester

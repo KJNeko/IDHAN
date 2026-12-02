@@ -262,35 +262,6 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	QFuture< void > addUrls( RecordID record_id, const std::vector< std::string >& urls );
 
-	struct DownloadSessionSummary
-	{
-		DownloadSessionID id;
-		QString name;
-		bool is_subscription;
-	};
-
-	struct DownloadSessionStatus
-	{
-		DownloadSessionID id;
-		QString name;
-		bool is_subscription;
-		std::size_t pending;
-		std::size_t running;
-		bool failed;
-		QJsonValue results;
-		QJsonArray urls;
-	};
-
-	QFuture< std::vector< DownloadSessionSummary > > listDownloadSessions();
-
-	QFuture< DownloadSessionStatus > getDownloadSessionStatus( DownloadSessionID session_id );
-
-	QFuture< DownloadSessionSummary > createDownloadSession( const QString& name, const QStringList& urls );
-
-	QFuture< std::size_t > addDownloadSessionUrls( DownloadSessionID session_id, const QStringList& urls );
-
-	QFuture< void > deleteDownloadSession( DownloadSessionID session_id );
-
 	QFuture< QStringList > listDownloaderSecretHosts();
 
 	QFuture< void > setDownloaderSecrets( const QJsonObject& updates );
@@ -336,6 +307,4 @@ using TagRelationshipInfo = IDHANClient::TagRelationshipInfo;
 using TagInfo = IDHANClient::TagInfo;
 using TagDomainInfo = IDHANClient::TagDomainInfo;
 using ActiveTagVerboseInfo = IDHANClient::ActiveTagVerboseInfo;
-using DownloadSessionSummary = IDHANClient::DownloadSessionSummary;
-using DownloadSessionStatus = IDHANClient::DownloadSessionStatus;
 } // namespace idhan

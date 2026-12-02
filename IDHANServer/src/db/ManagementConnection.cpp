@@ -86,6 +86,15 @@ ManagementConnection::ManagementConnection( const ConnectionArguments& arguments
 	log::info( "Database loading finished" );
 }
 
+void ManagementConnection::acquireDownloaderLock( const std::string& schema )
+{
+	pqxx::nontransaction transaction { connection };
+	const auto result { transaction.exec(
+		"SELECT pg_try_advisory_lock(hashtextextended($1, 0))", pqxx::params { "idhan-downloader:" + schema } ) };
+	if ( !result[ 0 ][ 0 ].as< bool >() )
+		throw std::runtime_error { "Another downloader already owns this database schema" };
+}
+
 std::string ConnectionArguments::format() const
 {
 	std::string str;
@@ -103,12 +112,4 @@ std::string ConnectionArguments::format() const
 	return str;
 }
 
-void ManagementConnection::acquireDownloaderLock( const std::string& schema )
-{
-	pqxx::nontransaction transaction { connection };
-	const auto result { transaction.exec(
-		"SELECT pg_try_advisory_lock(hashtextextended($1, 0))", pqxx::params { "idhan-downloader:" + schema } ) };
-	if ( !result[ 0 ][ 0 ].as< bool >() )
-		throw std::runtime_error { "Another downloader already owns this database schema" };
-}
 } // namespace idhan

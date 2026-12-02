@@ -14,7 +14,6 @@ namespace idhan::downloader
 {
 
 class ParserHost;
-class FollowState;
 
 struct TextResponse
 {
@@ -40,8 +39,6 @@ void addHeader( network::NetworkContext::Request& request, std::string name, std
 [[nodiscard]] folly::coro::Task<> importDirectUrl(
 	std::shared_ptr< network::NetworkContext > network,
 	std::shared_ptr< ParserHost > host,
-	ada::url_aggregator url,
-	std::shared_ptr< FollowState > completion = {},
-	Json::Value tags = {} );
+	ada::url_aggregator url );
 
 } // namespace idhan::downloader

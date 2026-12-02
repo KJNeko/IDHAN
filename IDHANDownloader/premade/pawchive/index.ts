@@ -224,7 +224,7 @@ export default class Pawchive {
 			);
 
 			for (const id of ids) {
-				session.queueFollow(
+				await session.queueFollow(
 					{
 						url: postUrl(
 							site,

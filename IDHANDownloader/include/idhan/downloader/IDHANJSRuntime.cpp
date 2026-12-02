@@ -34,20 +34,7 @@ folly::coro::Task<> IDHANJSRuntime::runPending( folly::coro::Task<> task )
 	}
 
 	--m_pending_count;
-	auto progress { std::move( m_progress ) };
-	m_progress.clear();
-	for ( const auto& item : progress )
-	{
-		const auto waiter { item.lock() };
-		if ( waiter ) waiter->post();
-	}
-
-	if ( !hasPendingWork() )
-	{
-		m_idle.post();
-		const auto notification { m_idle_notification.lock() };
-		if ( notification ) notification->post();
-	}
+	if ( m_pending_count == 0 ) m_idle.post();
 }
 
 IDHANJSRuntime::IDHANJSRuntime() : m_runtime( JS_NewRuntime(), RuntimeDeleter {} )
@@ -68,15 +55,9 @@ IDHANJSRuntime::IDHANJSRuntime() : m_runtime( JS_NewRuntime(), RuntimeDeleter {}
 	m_job_error_handler = logJobError;
 }
 
-IDHANJSRuntime::IDHANJSRuntime(
-	JSExecutors executors,
-	std::weak_ptr< folly::coro::Baton > idle_notification,
-	std::shared_ptr< bool > request_deferred ) :
-  IDHANJSRuntime()
+IDHANJSRuntime::IDHANJSRuntime( JSExecutors executors ) : IDHANJSRuntime()
 {
 	m_executors.emplace( std::move( executors ) );
-	m_idle_notification = std::move( idle_notification );
-	m_request_deferred = std::move( request_deferred );
 }
 
 IDHANJSRuntime::~IDHANJSRuntime()
@@ -115,13 +96,6 @@ std::shared_ptr< network::NetworkContext > IDHANJSRuntime::networkContext() cons
 void IDHANJSRuntime::enter() const noexcept
 {
 	JS_UpdateStackTop( m_runtime.get() );
-}
-
-void IDHANJSRuntime::recordTaskError( const folly::exception_wrapper& error ) noexcept
-{
-	if ( !m_request_deferred ) return;
-
-	if ( error.is_compatible_with< network::RequestDeferred >() ) *m_request_deferred = true;
 }
 
 std::expected< void, JSException > IDHANJSRuntime::schedule( folly::coro::Task<> task )
@@ -167,20 +141,6 @@ void IDHANJSRuntime::reportJobError( const JSException& error )
 void IDHANJSRuntime::setJobErrorHandler( JSJobErrorHandler handler )
 {
 	m_job_error_handler = handler ? std::move( handler ) : JSJobErrorHandler { logJobError };
-}
-
-bool IDHANJSRuntime::hasPendingWork() const noexcept
-{
-	return m_pending_count != 0;
-}
-
-folly::coro::Task<> IDHANJSRuntime::waitForProgress()
-{
-	if ( m_pending_count == 0 ) throw std::runtime_error { "Parser promise is pending with no native work" };
-
-	auto waiter { std::make_shared< folly::coro::Baton >() };
-	m_progress.push_back( waiter );
-	co_await *waiter;
 }
 
 folly::coro::Task<> IDHANJSRuntime::waitIdle()

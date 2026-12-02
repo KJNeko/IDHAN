@@ -52,9 +52,8 @@ using NoteID = Integer;
 
 using SubscriptionGroupID = Integer;
 using SubscriptionID = Integer;
-
-using DownloadSessionID = BigInt;
-using DownloadSessionUrlID = Integer;
+using DownloadSessionID = Integer;
+using SessionUrlID = Integer;
 
 enum class SimpleMimeType : std::uint16_t
 {

@@ -2,12 +2,6 @@ export interface ImportOutcome {
 	readonly existing: boolean;
 }
 
-export interface FollowResult {
-	readonly status: "completed" | "failed" | "already_explored" | "unsupported";
-	readonly imports: readonly (ImportOutcome & { readonly recordId?: number })[];
-	readonly error?: string;
-}
-
 export interface RequestOptions extends FileRequest {
 	responseType: "text";
 	/** Return HTTP error responses to the caller, including a discovery probe's expected 404. */
@@ -93,15 +87,10 @@ export interface Session extends DomainContext {
 
 	delay(milliseconds: number): Promise<void>;
 
-	queueFollow(input: string | {
+	/** Submits the URL to the host and resolves once the host accepts it. */
+	queueFollow(options: string | {
 		url: string;
-		tags?: Readonly<Record<string, readonly string[]>>
-	}): PromiseLike<FollowResult>;
-
-	/** Resolves once the source URL has been accepted for processing. */
-	follow(options: {
-		url: string;
-		/** Added to descendant imports alongside the destination parser's tags. */
+		/** Tags supplied to the host with the followed URL. */
 		tags?: Readonly<Record<string, readonly string[]>>
 	}): Promise<void>;
 

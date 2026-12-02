@@ -13,7 +13,6 @@
 #include "ConnectionDialog.hpp"
 #include "NET_CONSTANTS.hpp"
 #include "SecretsWidget.hpp"
-#include "SessionsWidget.hpp"
 
 struct ConnectionInfo
 {
@@ -74,9 +73,7 @@ MainWindow::MainWindow( ConnectionOverrides overrides, QWidget* parent ) :
 	connect( file_menu->addAction( "&Quit" ), &QAction::triggered, this, &MainWindow::close );
 
 	auto* tabs { new QTabWidget( this ) };
-	m_sessions = new SessionsWidget( tabs );
 	m_secrets = new SecretsWidget( tabs );
-	tabs->addTab( m_sessions, "Sessions" );
 	tabs->addTab( m_secrets, "Secrets" );
 	setCentralWidget( tabs );
 
@@ -110,7 +107,6 @@ void MainWindow::applyConnectionSettings()
 	m_client->openConnection( connection.hostname, connection.port, apiKey(), connection.use_tls );
 
 	checkHeartbeat();
-	m_sessions->refresh();
 	m_secrets->refresh();
 }
 

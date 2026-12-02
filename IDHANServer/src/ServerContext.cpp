@@ -7,6 +7,7 @@
 
 #include <folly/coro/Task.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
+#include <folly/executors/SerialExecutor.h>
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
 #include <spdlog/async_logger.h>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -20,23 +21,20 @@
 #include <fstream>
 #include <paths.hpp>
 
-#include <folly/executors/SerialExecutor.h>
-
 #include "ConnectionArguments.hpp"
-#include "downloader/DownloadService.hpp"
-#include "downloader/ServerParserHost.hpp"
 #include "NET_CONSTANTS.hpp"
 #include "auth/authKeys.hpp"
 #include "idhan/SHA256.hpp"
 #include "db/ManagementConnection.hpp"
+#include "downloader/ServerDownloadSessions.hpp"
 #include "events/ServerEvents.hpp"
 #include "embeddings/embeddings.hpp"
 #include "filesystem/ThumbnailCache.hpp"
 #include "idhan/io/IOUring.hpp"
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
-#include "httpapi/events.hpp"
 #include "httpapi/downloadSession.hpp"
+#include "httpapi/events.hpp"
 #include "httpapi/embeddings.hpp"
 #include "httpapi/fileMetadata.hpp"
 #include "httpapi/generateApiKey.hpp"
@@ -236,6 +234,20 @@ void ServerContext::startReplacementStack()
 	m_hash_maintenance = std::make_unique< maintenance::HashMaintenance >( *m_db_context, db_executor );
 	m_tag_count_maintenance = std::make_unique< maintenance::TagCountMaintenance >( *m_db_context, db_executor );
 
+	if ( config::getSilentDefault< bool >( "downloader", "enabled", true ) )
+	{
+		m_postgresql_management->acquireDownloaderLock( args.schema );
+		const auto parser_dir {
+			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
+		};
+		m_download_executor = std::make_unique< folly::CPUThreadPoolExecutor >( 4 );
+		const auto work { folly::getKeepAliveToken( *m_download_executor ) };
+		const auto js_executor { folly::SerialExecutor::create( work ) };
+		m_downloads = std::make_unique< downloader::ServerDownloadSessions >(
+			*m_db_context, parser_dir, js::JSExecutors { js_executor, work } );
+		m_downloads->restoreSync();
+	}
+
 	http::HTTPConfig http_config { http::HTTPConfig::defaults() };
 	http_config.ipv4_listen = config::get< std::string >( "host", "ipv4_listen", "127.0.0.1" );
 	http_config.ipv6_listen = config::get< std::string >( "host", "ipv6_listen", "::1" );
@@ -251,23 +263,6 @@ void ServerContext::startReplacementStack()
 	m_heartbeat = std::make_unique< httpapi::HeartbeatService >();
 	httpapi::registerNativeRoutes( routes, *m_db_context );
 	for ( auto& route : httpapi::hydrusRoutes( *m_db_context ) ) routes.add( std::move( route ) );
-
-	if ( config::getSilentDefault< bool >( "downloader", "enabled", true ) )
-	{
-		m_postgresql_management->acquireDownloaderLock( args.schema );
-		const auto parser_dir {
-			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
-		};
-		m_download_executor = std::make_unique< folly::CPUThreadPoolExecutor >( 4 );
-		const auto work { folly::getKeepAliveToken( *m_download_executor ) };
-		const auto js_executor { folly::SerialExecutor::create( work ) };
-		m_downloads = std::make_unique< downloader::DownloadService >(
-			parser_dir,
-			js::JSExecutors { js_executor, work },
-			downloader::createServerParserHost( *m_db_context ),
-			*m_db_context );
-		folly::coro::co_withExecutor( js_executor, m_downloads->restore() ).start().get();
-	}
 
 	routes.seal();
 
@@ -341,23 +336,23 @@ ServerContext::~ServerContext()
 {
 	if ( m_heartbeat != nullptr ) m_heartbeat->shutdown();
 	if ( m_http_server != nullptr ) m_http_server->stopAdmission();
-	httpapi::setDownloadSessionService( nullptr );
-	server::events().shutdown();
-	if ( m_http_server != nullptr ) m_http_server->stop();
-
 	if ( m_downloads )
 	{
 		try
 		{
-			m_downloads->shutdownSync();
+			m_downloads->stopAdmissionSync();
 		}
 		catch ( const std::exception& error )
 		{
-			log::error( "Downloader shutdown failed: {}", error.what() );
+			log::error( "Could not stop downloader admission: {}", error.what() );
 		}
-
-		m_downloads.reset();
 	}
+
+	server::events().shutdown();
+	if ( m_http_server != nullptr ) m_http_server->stop();
+	httpapi::setDownloadSessionService( nullptr );
+	m_downloads.reset();
+	m_download_executor.reset();
 
 	m_tag_count_maintenance.reset();
 	m_hash_maintenance.reset();

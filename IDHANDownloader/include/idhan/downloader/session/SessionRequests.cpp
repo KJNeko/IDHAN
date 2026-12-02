@@ -9,7 +9,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "FollowState.hpp"
 #include "ParserHost.hpp"
 #include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
@@ -140,9 +139,7 @@ static std::string importFilename( const ada::url_aggregator& url )
 folly::coro::Task<> importDirectUrl(
 	std::shared_ptr< network::NetworkContext > network,
 	std::shared_ptr< ParserHost > host,
-	ada::url_aggregator url,
-	std::shared_ptr< FollowState > completion,
-	Json::Value tags )
+	ada::url_aggregator url )
 {
 	const std::string href { url.get_href() };
 	auto body { co_await openResponseBody( std::move( network ), { .url = href }, host->userAgent() ) };
@@ -158,9 +155,8 @@ folly::coro::Task<> importDirectUrl(
 	metadata[ "metadata" ] = Json::Value { Json::objectValue };
 	auto filename { metadata[ "filename" ].asString() };
 	const auto outcome { co_await host->importFile(
-		ParserImport {
-			std::move( blob ), std::move( filename ), std::move( metadata ), completion, std::move( tags ) } ) };
-	if ( completion && !outcome.reported ) co_await completion->commitImport( outcome );
+		ParserImport { std::move( blob ), std::move( filename ), std::move( metadata ) } )
+	};
 
 	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 }

@@ -119,7 +119,7 @@ export default class HyShare {
 		const hashes = v.parseJson(response, decodeGallery, "HyShare gallery API");
 
 		for (const hash of hashes) {
-			session.queueFollow(
+			await session.queueFollow(
 				{
 					url: new URL(`/view/${hash}`, response.url).href
 				}

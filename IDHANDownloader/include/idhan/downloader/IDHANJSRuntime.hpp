@@ -65,10 +65,7 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 	bool m_pending_joined { false };
 	std::size_t m_pending_count {};
 	folly::coro::Baton m_idle {};
-	std::weak_ptr< folly::coro::Baton > m_idle_notification {};
-	std::vector< std::weak_ptr< folly::coro::Baton > > m_progress;
 	JSJobErrorHandler m_job_error_handler {};
-	std::shared_ptr< bool > m_request_deferred {};
 
 	folly::coro::Task<> runPending( folly::coro::Task<> task );
 
@@ -76,10 +73,7 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
   public:
 
 	IDHANJSRuntime();
-	explicit IDHANJSRuntime(
-		JSExecutors executors,
-		std::weak_ptr< folly::coro::Baton > idle_notification = {},
-		std::shared_ptr< bool > request_deferred = {} );
+	explicit IDHANJSRuntime( JSExecutors executors );
 	~IDHANJSRuntime();
 
 	[[nodiscard]] static std::shared_ptr< IDHANJSRuntime > fromContext( JSContext* context );
@@ -90,14 +84,11 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 	[[nodiscard]] std::shared_ptr< network::NetworkContext > networkContext() const;
 
 	void enter() const noexcept;
-	void recordTaskError( const folly::exception_wrapper& error ) noexcept;
 	[[nodiscard]] std::expected< void, JSException > schedule( folly::coro::Task<> task );
 	void drainJobs();
 	void reportJobError( const JSException& error );
 	void setJobErrorHandler( JSJobErrorHandler handler );
-	[[nodiscard]] bool hasPendingWork() const noexcept;
 	folly::coro::Task<> waitIdle();
-	folly::coro::Task<> waitForProgress();
 	folly::coro::Task<> shutdown();
 
 	[[nodiscard]] JSContext* context() const noexcept;
