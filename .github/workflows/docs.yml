@@ -49,6 +49,9 @@ jobs:
           cp -a master/docs/out/html/. site/
           mkdir -p site/dev
           cp -a dev/docs/out/html/. site/dev/
+          mkdir -p site/docs site/dev/docs
+          cp -a master/docs/images site/docs/
+          cp -a dev/docs/images site/dev/docs/
 
       - name: Upload documentation
         uses: actions/upload-pages-artifact@v4
