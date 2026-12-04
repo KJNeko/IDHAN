@@ -7,21 +7,21 @@
 #include <pqxx/pqxx>
 #pragma GCC diagnostic pop
 
+#include <string>
+
 namespace idhan
 {
 
 struct ConnectionArguments;
 
-//! This class is used for the inital setup, migrations, and management of the idhan database.
 class ManagementConnection
 {
 	pqxx::connection connection;
 
   public:
 
-	inline pqxx::connection& conn() { return connection; }
-
 	ManagementConnection( const ConnectionArguments& arguments );
+	void acquireDownloaderLock( const std::string& schema );
 };
 
 } // namespace idhan

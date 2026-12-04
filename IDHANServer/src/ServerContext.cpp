@@ -7,6 +7,7 @@
 
 #include <folly/coro/Task.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
+#include <folly/executors/SerialExecutor.h>
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
 #include <spdlog/async_logger.h>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -19,24 +20,21 @@
 #include <filesystem>
 #include <fstream>
 #include <paths.hpp>
-#include <ranges>
 
 #include "ConnectionArguments.hpp"
 #include "NET_CONSTANTS.hpp"
 #include "auth/authKeys.hpp"
 #include "idhan/SHA256.hpp"
 #include "db/ManagementConnection.hpp"
+#include "downloader/ServerDownloadSessions.hpp"
 #include "events/ServerEvents.hpp"
-#include "downloader/DebugEvents.hpp"
-#include "downloader/DownloadSessionManager.hpp"
 #include "embeddings/embeddings.hpp"
 #include "filesystem/ThumbnailCache.hpp"
-#include "filesystem/io/IOUring.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
-#include "httpapi/downloadSessions.hpp"
-#include "httpapi/downloaderDebug.hpp"
-#include "httpapi/downloaderSecrets.hpp"
+#include "httpapi/downloadSession.hpp"
+#include "httpapi/events.hpp"
 #include "httpapi/embeddings.hpp"
 #include "httpapi/fileMetadata.hpp"
 #include "httpapi/generateApiKey.hpp"
@@ -46,24 +44,20 @@
 #include "httpapi/importFile.hpp"
 #include "httpapi/info.hpp"
 #include "httpapi/jobs.hpp"
-#include "httpapi/layouts.hpp"
 #include "httpapi/maintenance.hpp"
-#include "httpapi/plugins.hpp"
-#include "httpapi/rateLimit.hpp"
 #include "httpapi/recordFile.hpp"
 #include "httpapi/records.hpp"
 #include "httpapi/relationships.hpp"
 #include "httpapi/search.hpp"
 #include "httpapi/tags.hpp"
 #include "httpapi/thumbnail.hpp"
-#include "httpapi/ui.hpp"
 #include "httpapi/version.hpp"
 #include "idhan/db/DBConfig.hpp"
 #include "idhan/db/DBContext.hpp"
-#include "idhan/http/HTTPConfig.hpp"
-#include "idhan/http/HTTPServer.hpp"
-#include "idhan/http/RouteRegistry.hpp"
-#include "httpapi/parameterDeclarations.hpp"
+#include "idhan/http/server/HTTPConfig.hpp"
+#include "idhan/http/server/HTTPServer.hpp"
+#include "idhan/http/routing/RouteRegistry.hpp"
+#include "httpapi/nativeRoutes.hpp"
 #include "logging/log.hpp"
 #include "spdlog/async.h"
 
@@ -82,8 +76,6 @@ void printCoreLocation()
 
 std::shared_ptr< spdlog::logger > ServerContext::createLogger( const ConnectionArguments& arguments )
 {
-	constexpr std::string_view server_format_str { "[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [thread %t] %v" };
-
 	if ( !arguments.use_stdout ) log::warn( "use_stdout is false, This will be the last IDHAN output via stdout!" );
 
 	constexpr std::size_t KiB { 1024 };
@@ -100,7 +92,6 @@ std::shared_ptr< spdlog::logger > ServerContext::createLogger( const ConnectionA
 	{
 		ring_buffer = std::make_shared< spdlog::sinks::ringbuffer_sink_mt >( ring_buffer_size );
 		sinks.emplace_back( ring_buffer );
-		ring_buffer->set_pattern( std::string( server_format_str ) );
 		ring_buffer->set_level( spdlog::level::trace );
 	}
 	else
@@ -111,19 +102,16 @@ std::shared_ptr< spdlog::logger > ServerContext::createLogger( const ConnectionA
 	auto& trace_file_logger { sinks.emplace_back(
 		std::make_shared< spdlog::sinks::rotating_file_sink_mt >( log_path / "trace.log", MiB * 2, 4, true ) ) };
 
-	trace_file_logger->set_pattern( std::string( server_format_str ) );
 	trace_file_logger->set_level( spdlog::level::trace );
 
 	auto& info_file_logger { sinks.emplace_back(
 		std::make_shared< spdlog::sinks::rotating_file_sink_mt >( log_path / "info.log", MiB * 2, 4, true ) ) };
 
-	info_file_logger->set_pattern( std::string( server_format_str ) );
 	info_file_logger->set_level( spdlog::level::info );
 
 	auto& error_file_logger { sinks.emplace_back(
 		std::make_shared< spdlog::sinks::rotating_file_sink_mt >( log_path / "error.log", MiB * 16, 4, true ) ) };
 
-	error_file_logger->set_pattern( std::string( server_format_str ) );
 	error_file_logger->set_level( spdlog::level::warn );
 
 	if ( arguments.use_stdout )
@@ -134,7 +122,7 @@ std::shared_ptr< spdlog::logger > ServerContext::createLogger( const ConnectionA
 
 	auto logger { std::make_shared< spdlog::logger >( "default", sinks.begin(), sinks.end() ) };
 
-	logger->set_pattern( std::string( server_format_str ) );
+	logger->set_formatter( log::makeServerFormatter() );
 	logger->set_level( spdlog::level::trace );
 
 	spdlog::set_default_logger( logger );
@@ -158,7 +146,6 @@ void setupTempPath()
 		config::getSilentDefault< std::string >( "server", "temp_path", "/tmp/idhan" )
 	};
 
-	// The marker names the PID of the instance that owns tmp_path.
 	constexpr std::string_view marker_file { "idhan.active" };
 	const auto marker_path { tmp_path / marker_file };
 
@@ -169,7 +156,6 @@ void setupTempPath()
 			__pid_t pid;
 			ifs >> pid;
 
-			// kill(pid, 0) succeeds only while that process still exists.
 			if ( 0 == kill( pid, 0 ) )
 			{
 				log::critical(
@@ -201,32 +187,6 @@ void setupTempPath()
 	}
 }
 
-//! URLs a shutdown left unfinished are only recorded in the database, since jobs themselves live in
-//! memory and their ids reset on restart. The submits run here rather than inside a database
-//! coroutine on purpose: submit() reaches downloader host callbacks that block on their own
-//! queries, and those resume on the database executor's single thread, so submitting from that
-//! thread deadlocks startup.
-static void resumeDownloads( db::DBContext& db, const folly::Executor::KeepAlive<>& db_executor )
-{
-	auto& downloads { downloader::downloadSessionManager() };
-	auto pending { folly::coro::co_withExecutor( db_executor, downloads.resumable( db ) ).start().get() };
-
-	if ( pending.empty() ) return;
-
-	log::info( "Resuming {} interrupted download(s)", pending.size() );
-
-	for ( auto& root : pending )
-	{
-		auto scheduled { downloads.submit( root.job_id, root.session_id, std::move( root.url ) ) };
-		if ( scheduled ) continue;
-
-		folly::coro::co_withExecutor(
-			db_executor, downloads.markUnresumable( root.job_id, std::move( scheduled.error() ), db ) )
-			.start()
-			.get();
-	}
-}
-
 void ServerContext::startReplacementStack()
 {
 	log::trace( "Starting replacement HTTP/DB stack (prep only, no routes yet)" );
@@ -241,7 +201,6 @@ void ServerContext::startReplacementStack()
 	db_config.extension_schema = args.extension_schema;
 	db_config.validate();
 
-	// IDHANDb gets one dedicated thread of its own, isolated from everything else.
 	m_db_executor = std::make_shared< folly::CPUThreadPoolExecutor >(
 		1, std::make_shared< folly::NamedThreadFactory >( "idhan-db" ) );
 
@@ -249,8 +208,7 @@ void ServerContext::startReplacementStack()
 
 	const auto db_executor { folly::getKeepAliveToken( m_db_executor.get() ) };
 
-	// Runs on IDHANDb's own thread rather than being driven inline on this one (which blockingWait
-	// would do); this thread only blocks waiting on the future's result.
+	// Run on IDHANDb's executor; blockingWait would drive it inline on this thread.
 	folly::coro::co_withExecutor( db_executor, m_db_context->start() ).start().get();
 
 	log::info( "Replacement DB stack connected to {}:{}", db_config.host, db_config.port );
@@ -272,10 +230,23 @@ void ServerContext::startReplacementStack()
 		.start()
 		.get();
 
-	resumeDownloads( *m_db_context, db_executor );
 	m_module_maintenance = std::make_unique< maintenance::ModuleMaintenance >( *m_module_loader );
 	m_hash_maintenance = std::make_unique< maintenance::HashMaintenance >( *m_db_context, db_executor );
 	m_tag_count_maintenance = std::make_unique< maintenance::TagCountMaintenance >( *m_db_context, db_executor );
+
+	if ( config::getSilentDefault< bool >( "downloader", "enabled", true ) )
+	{
+		m_postgresql_management->acquireDownloaderLock( args.schema );
+		const auto parser_dir {
+			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
+		};
+		m_download_executor = std::make_unique< folly::CPUThreadPoolExecutor >( 4 );
+		const auto work { folly::getKeepAliveToken( *m_download_executor ) };
+		const auto js_executor { folly::SerialExecutor::create( work ) };
+		m_downloads = std::make_unique< downloader::ServerDownloadSessions >(
+			*m_db_context, parser_dir, js::JSExecutors { js_executor, work } );
+		m_downloads->restoreSync();
+	}
 
 	http::HTTPConfig http_config { http::HTTPConfig::defaults() };
 	http_config.ipv4_listen = config::get< std::string >( "host", "ipv4_listen", "127.0.0.1" );
@@ -290,68 +261,18 @@ void ServerContext::startReplacementStack()
 
 	http::RouteRegistry routes {};
 	m_heartbeat = std::make_unique< httpapi::HeartbeatService >();
-	routes.add( httpapi::declareEndpointParameters( httpapi::versionRoute() ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::healthRoute() ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::generateApiKeyRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::importFileRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::verifyRoute( *m_db_context ) ) );
-	routes.add(
-		httpapi::declareEndpointParameters( httpapi::recordFileRoute( *m_db_context, "/records/{record_id}/file" ) ) );
-	routes.add(
-		httpapi::declareEndpointParameters( httpapi::recordFileRoute( *m_db_context, "/records/{record_id}" ) ) );
-	routes.add(
-		httpapi::declareEndpointParameters( httpapi::recordInfoRoute( *m_db_context, "/records/{record_id}/info" ) ) );
-	routes.add(
-		httpapi::declareEndpointParameters(
-			httpapi::recordInfoRoute( *m_db_context, "/records/{record_id}/metadata" ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::recordMetadataBatchRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::recordMetadataScanRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::thumbnailRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::searchRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::searchPostRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::rateLimitListRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::rateLimitResetRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::apiDocsIndexRoute() ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::logRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::pluginsRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::downloaderDebugRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::eventsRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::downloaderSecretsListRoute( *m_db_context ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::downloaderSecretsSetRoute( *m_db_context ) ) );
-	for ( auto& route : httpapi::layoutRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::indexRoute( "/" ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::indexRoute( "/status" ) ) );
-	// useStaleBuild() fetches this to compare the served entry module against the running one.
-	routes.add( httpapi::declareEndpointParameters( httpapi::indexRoute( "/index.html" ) ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::assetsRoute() ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::apiDocsFilesRoute() ) );
-	routes.add( httpapi::declareEndpointParameters( httpapi::pluginFilesRoute() ) );
-	for ( auto& route : httpapi::tagRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::relationshipRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::embeddingRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::recordRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::maintenanceRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::jobRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::clusterRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::downloadSessionRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
-	for ( auto& route : httpapi::hydrusRoutes( *m_db_context ) )
-		routes.add( httpapi::declareEndpointParameters( std::move( route ) ) );
+	httpapi::registerNativeRoutes( routes, *m_db_context );
+	for ( auto& route : httpapi::hydrusRoutes( *m_db_context ) ) routes.add( std::move( route ) );
+
 	routes.seal();
 
 	m_http_server = std::make_unique< http::HTTPServer >( http_config, std::move( routes ) );
 	m_http_server->start();
+	httpapi::setDownloadSessionService( m_downloads.get() );
 
 	log::info( "IDHAN initialization finished" );
 	log::info( "Server available at http://localhost:{}", m_http_server->port() );
+	log::info( "{} on port {}", log::ready_marker, m_http_server->port() );
 }
 
 ServerContext::ServerContext( const ConnectionArguments& arguments ) :
@@ -394,19 +315,17 @@ ServerContext::ServerContext( const ConnectionArguments& arguments ) :
 	startReplacementStack();
 }
 
-void ServerContext::run()
+void ServerContext::run( const sigset_t& shutdown_signals )
 {
 	log::info( "Starting runtime" );
 
-	// The HTTP server runs independently; this keeps the main thread alive until asked to stop.
-	sigset_t signal_set {};
-	sigemptyset( &signal_set );
-	sigaddset( &signal_set, SIGINT );
-	sigaddset( &signal_set, SIGTERM );
-	pthread_sigmask( SIG_BLOCK, &signal_set, nullptr );
-
 	int received_signal {};
-	sigwait( &signal_set, &received_signal );
+	const int error { sigwait( &shutdown_signals, &received_signal ) };
+	if ( error != 0 )
+	{
+		log::error( "Could not wait for shutdown signals (error {})", error );
+		return;
+	}
 
 	log::info( "Received signal {}, shutting down", received_signal );
 
@@ -416,14 +335,29 @@ void ServerContext::run()
 ServerContext::~ServerContext()
 {
 	if ( m_heartbeat != nullptr ) m_heartbeat->shutdown();
-	if ( m_http_server != nullptr ) m_http_server->stop();
+	if ( m_http_server != nullptr ) m_http_server->stopAdmission();
+	if ( m_downloads )
+	{
+		try
+		{
+			m_downloads->stopAdmissionSync();
+		}
+		catch ( const std::exception& error )
+		{
+			log::error( "Could not stop downloader admission: {}", error.what() );
+		}
+	}
+
 	server::events().shutdown();
+	if ( m_http_server != nullptr ) m_http_server->stop();
+	httpapi::setDownloadSessionService( nullptr );
+	m_downloads.reset();
+	m_download_executor.reset();
+
 	m_tag_count_maintenance.reset();
 	m_hash_maintenance.reset();
 	m_module_maintenance.reset();
-	downloader::downloadSessionManager().shutdown();
-	// The same key setupTempPath() created it under. Reading a different one deleted /tmp/idhan and
-	// left the configured directory behind, marker file and all, which aborts the next boot.
+	// Must match the key setupTempPath() created the directory under.
 	const auto upload_path { config::getSilentDefault< std::string >( "server", "temp_path", "/tmp/idhan" ) };
 	std::filesystem::remove_all( upload_path );
 }

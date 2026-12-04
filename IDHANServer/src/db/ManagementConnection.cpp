@@ -11,8 +11,6 @@ namespace idhan
 
 void checkPgVersion( const std::string& pg_version )
 {
-	// Example input: "PostgreSQL 18.0 (Debian 18.0-1.pgdg13+3) on x86_64-pc-linux-gnu, compiled by
-	// gcc (Debian 14.2.0-19) 14.2.0, 64-bit"
 	if ( pg_version.empty() )
 	{
 		log::critical( "Postgres version string was missing" );
@@ -53,9 +51,9 @@ void checkPgVersion( const std::string& pg_version )
 		std::abort();
 	}
 
-	if ( major < 18 )
+	if ( major < 19 )
 	{
-		log::critical( "Minimum of postgres 18 required for IDHAN" );
+		log::critical( "Minimum of postgres 19 required for IDHAN" );
 		std::abort();
 	}
 }
@@ -67,7 +65,14 @@ ManagementConnection::ManagementConnection( const ConnectionArguments& arguments
 	log::info( "Interrogating postgres version" );
 	{
 		pqxx::work tx { connection };
-		const auto version { tx.exec( "SELECT version()" ) };
+		const auto version{
+			tx.exec(
+				//language=postgresql
+				R"SQL(
+				SELECT
+				    version()
+			)SQL" )
+		};
 		const auto version_string { version[ 0 ][ 0 ].as< std::string >() };
 		log::info( "Postgres version: {}", version_string );
 		checkPgVersion( version_string );
@@ -79,6 +84,15 @@ ManagementConnection::ManagementConnection( const ConnectionArguments& arguments
 	db::updateMigrations( tx, arguments.schema );
 
 	log::info( "Database loading finished" );
+}
+
+void ManagementConnection::acquireDownloaderLock( const std::string& schema )
+{
+	pqxx::nontransaction transaction { connection };
+	const auto result { transaction.exec(
+		"SELECT pg_try_advisory_lock(hashtextextended($1, 0))", pqxx::params { "idhan-downloader:" + schema } ) };
+	if ( !result[ 0 ][ 0 ].as< bool >() )
+		throw std::runtime_error { "Another downloader already owns this database schema" };
 }
 
 std::string ConnectionArguments::format() const
@@ -97,4 +111,5 @@ std::string ConnectionArguments::format() const
 
 	return str;
 }
+
 } // namespace idhan

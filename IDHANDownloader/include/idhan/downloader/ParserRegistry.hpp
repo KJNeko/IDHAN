@@ -1,0 +1,71 @@
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "bindings/fetch/HostLanes.hpp"
+#include "manifest/ParserManifest.hpp"
+#include "manifest/URLClass.hpp"
+
+class ParserScript;
+
+class ParserInfo
+{
+  public:
+
+	std::shared_ptr< ParserScript > script;
+	URLMatch match;
+};
+
+struct RegisteredParser
+{
+	std::string id;
+	std::shared_ptr< ParserScript > script;
+	bool supports_discovery {};
+	ParserManifest manifest;
+};
+
+struct GeneratorInfo
+{
+	std::string parser;
+	std::string generator;
+	std::vector< Parameter > parameters;
+	std::vector< std::string > sites;
+};
+
+class ParserRegistry
+{
+	std::vector< RegisteredParser > m_parsers {};
+	std::vector< URLClass > m_url_classes {};
+	std::map< std::string, std::set< std::string > > m_learned_hosts;
+
+	void addParser( RegisteredParser parser );
+	void addUrlClass( URLClass url_class );
+
+  public:
+
+	explicit ParserRegistry( std::filesystem::path search_dir );
+
+	[[nodiscard]] const RegisteredParser* findParser( std::string_view id ) const;
+	[[nodiscard]] std::vector< URLClass >::iterator findUrlClass( std::string_view id );
+	[[nodiscard]] const RegisteredParser& requireParser( std::string_view id ) const;
+
+	[[nodiscard]] std::vector< GeneratorInfo > generators() const;
+	[[nodiscard]] std::vector< std::string > sitesFor( std::string_view parser, std::string_view generator ) const;
+
+	[[nodiscard]] std::optional< idhan::network::HostLanes > learnHost(
+		std::string_view parser,
+		const ada::url_aggregator& origin,
+		std::string_view url_class );
+	[[nodiscard]] std::vector< std::shared_ptr< ParserScript > > discoveryScripts() const;
+	[[nodiscard]] idhan::network::HostLanes hostLanes() const;
+	std::optional< ParserInfo > tryParseUrl( const std::string& url );
+	std::optional< ParserInfo > tryParseUrl( const ada::url_aggregator& url );
+	std::optional< URLMatch > matchClass( const ada::url_aggregator& url, std::string_view class_id );
+};

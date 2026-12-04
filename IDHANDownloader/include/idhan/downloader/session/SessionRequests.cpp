@@ -1,0 +1,194 @@
+#include "SessionRequests.hpp"
+
+#include <folly/OperationCancelled.h>
+#include <folly/coro/CurrentExecutor.h>
+
+#include <ada.h>
+#include <algorithm>
+#include <array>
+#include <stdexcept>
+#include <utility>
+
+#include "ParserHost.hpp"
+#include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
+#include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
+#include "idhan/downloader/bindings/file/Blob.hpp"
+#include "idhan/io/IOUring.hpp"
+
+namespace idhan::downloader
+{
+
+using Network = network::NetworkContext;
+
+static constexpr std::array< long, 5 > redirect_statuses { { 301, 302, 303, 307, 308 } };
+static constexpr unsigned max_redirects { 10 };
+
+ada::url_aggregator parseHttpUrl( const std::string_view url, const ada::url_aggregator* base )
+{
+	auto parsed_e { ada::parse< ada::url_aggregator >( url, base ) };
+	if ( !parsed_e.has_value() ) throw std::invalid_argument { "Invalid URL" };
+
+	auto& parsed { parsed_e.value() };
+	const bool http { parsed.get_protocol() == "https:" || parsed.get_protocol() == "http:" };
+	if ( !http ) throw std::invalid_argument { "Expected an HTTP or HTTPS URL" };
+
+	return std::move( parsed );
+}
+
+void addHeader( Network::Request& request, std::string name, std::string value )
+{
+	if ( !network::isHeaderToken( name ) ) throw std::invalid_argument { "Invalid HTTP header name" };
+
+	const bool invalid_value { std::ranges::any_of(
+		value,
+		[]( const unsigned char character ) { return ( character < 32 && character != '\t' ) || character == 127; } ) };
+	if ( invalid_value ) throw std::invalid_argument { "Invalid HTTP header value" };
+
+	request.headers.emplace_back( std::move( name ), std::move( value ) );
+}
+
+void addDefaultHeader( Network::Request& request, std::string name, std::string value )
+{
+	if ( request.hasHeader( name ) ) return;
+
+	addHeader( request, std::move( name ), std::move( value ) );
+}
+
+static folly::coro::Task< Network::Response > sendFollowingRedirects(
+	std::shared_ptr< Network > network,
+	Network::Request request,
+	std::string user_agent )
+{
+	addDefaultHeader( request, "User-Agent", user_agent );
+
+	for ( unsigned redirects {};; ++redirects )
+	{
+		auto response_e { co_await network->request( request ) };
+		if ( !response_e.has_value() ) throw std::runtime_error { response_e.error() };
+
+		auto& response { response_e.value() };
+		if ( !std::ranges::contains( redirect_statuses, response.status ) ) co_return std::move( response );
+
+		const auto location { std::ranges::find_if(
+			response.headers,
+			[]( const auto& header ) { return network::equalsIgnoreCase( header.first, "Location" ); } ) };
+		if ( location == response.headers.end() ) co_return std::move( response );
+
+		response.body->cancel();
+		if ( redirects == max_redirects ) throw std::runtime_error { "Too many HTTP redirects" };
+
+		const auto current { parseHttpUrl( response.url ) };
+		const auto target { parseHttpUrl( location->second, &current ) };
+		if ( current.get_origin() != target.get_origin() )
+		{
+			request.headers.clear();
+			addHeader( request, "User-Agent", user_agent );
+		}
+
+		request.url = target.get_href();
+	}
+}
+
+static folly::coro::Task< Network::Response > receive(
+	std::shared_ptr< Network > network,
+	Network::Request request,
+	std::string user_agent,
+	const bool allow_errors )
+{
+	auto response {
+		co_await sendFollowingRedirects( std::move( network ), std::move( request ), std::move( user_agent ) )
+	};
+
+	const bool successful { response.status >= 200 && response.status < 300 };
+	if ( successful || allow_errors ) co_return response;
+
+	response.body->cancel();
+	throw std::runtime_error { "HTTP " + std::to_string( response.status ) };
+}
+
+folly::coro::Task< TextResponse > requestText(
+	std::shared_ptr< network::NetworkContext > network,
+	Network::Request request,
+	std::string user_agent,
+	const bool allow_errors )
+{
+	auto response {
+		co_await receive( std::move( network ), std::move( request ), std::move( user_agent ), allow_errors )
+	};
+	auto text { co_await js::fetch::readResponseText( response.body ) };
+	co_return TextResponse { std::move( response ), std::move( text ) };
+}
+
+folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
+	std::shared_ptr< network::NetworkContext > network,
+	Network::Request request,
+	std::string user_agent )
+{
+	const auto response {
+		co_await receive( std::move( network ), std::move( request ), std::move( user_agent ), false )
+	};
+	co_return co_await response.body->takeBlob( std::string {} );
+}
+
+folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file )
+{
+	auto outcome { co_await host->importFile( std::move( file ) ) };
+	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
+
+	co_return outcome;
+}
+
+folly::coro::Task<> importUrl(
+	std::shared_ptr< network::NetworkContext > network,
+	std::shared_ptr< ParserHost > host,
+	UrlImport job,
+	folly::CancellationToken cancellation )
+{
+	if ( cancellation.isCancellationRequested() ) throw folly::OperationCancelled {};
+
+	auto source_url { job.request.url };
+	if ( co_await host->reuseUrlImport( source_url, job.metadata ) ) co_return;
+
+	auto blob { co_await folly::coro::co_withCancellation(
+		std::move( cancellation ),
+		downloadBlob( std::move( network ), std::move( job.request ), host->userAgent() ) ) };
+	co_await importChecked(
+		std::move( host ),
+		ParserImport {
+			std::move( blob ), std::move( job.filename ), std::move( job.metadata ), std::move( source_url ) } );
+}
+
+static std::string importFilename( const ada::url_aggregator& url )
+{
+	const auto path { url.get_pathname() };
+	const auto name { path.substr( path.rfind( '/' ) + 1 ) };
+	if ( name.empty() ) return std::string { url.get_hostname() };
+
+	return std::string { name };
+}
+
+folly::coro::Task<> importDirectUrl(
+	std::shared_ptr< network::NetworkContext > network,
+	std::shared_ptr< ParserHost > host,
+	ada::url_aggregator url )
+{
+	const std::string href { url.get_href() };
+	Json::Value metadata { Json::objectValue };
+	metadata[ "filename" ] = importFilename( url );
+	Json::Value source { Json::objectValue };
+	source[ "url" ] = href;
+	source[ "type" ] = "file";
+	metadata[ "urls" ].append( source );
+	metadata[ "discoveredUrls" ] = Json::Value { Json::arrayValue };
+	metadata[ "tags" ] = Json::Value { Json::objectValue };
+	metadata[ "metadata" ] = Json::Value { Json::objectValue };
+	auto filename { metadata[ "filename" ].asString() };
+	const auto& cancellation { co_await folly::coro::co_current_cancellation_token };
+	co_await importUrl(
+		std::move( network ),
+		std::move( host ),
+		{ { .url = href }, std::move( filename ), std::move( metadata ) },
+		cancellation );
+}
+
+} // namespace idhan::downloader

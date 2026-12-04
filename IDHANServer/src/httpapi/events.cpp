@@ -1,0 +1,57 @@
+#include "events.hpp"
+
+#include <format>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "apiAuth.hpp"
+#include "events/ServerEvents.hpp"
+#include "idhan/http/routing/ReflectedRoutes.hpp"
+#include "idhan/http/streaming/SSEBodySource.hpp"
+#include "jobs/JobContext.hpp"
+
+namespace idhan::httpapi
+{
+static std::vector< std::string > splitTypes( const std::string_view text )
+{
+	std::vector< std::string > types {};
+	std::size_t begin { 0 };
+	while ( begin < text.size() )
+	{
+		const auto end { text.find( ',', begin ) };
+		const auto length { end == std::string_view::npos ? text.size() - begin : end - begin };
+		if ( length > 0 ) types.emplace_back( text.substr( begin, length ) );
+		if ( end == std::string_view::npos ) break;
+		begin = end + 1;
+	}
+
+	return types;
+}
+
+http::HTTPTask< http::EncodedResult< std::string, "text/event-stream" > > events(
+	http::Query< EventsQuery > query )
+{
+	auto streams {
+		query.value.filter.has_value() ? splitTypes( query.value.filter.value() ) : std::vector< std::string > {}
+	};
+	for ( const auto& stream : streams )
+	{
+		if ( stream == "job" ) continue;
+
+		co_return http::Response::error( 400, std::format( "Unknown event stream '{}'", stream ) );
+	}
+
+	// Subscribe before reading any baseline so changes made while it is read stay queued behind it.
+	auto subscription { server::events().subscribeEvents( std::move( streams ), {}, false ) };
+	std::vector< http::SSEInitialEvent > jobs;
+	jobs.push_back( getJobRuntime().eventSnapshot() );
+	subscription.prependSnapshots( std::move( jobs ), subscription.checkpoint() );
+
+	http::Response response {};
+	response.body = proxygen::coro::HTTPSourceHolder { new http::SSEBodySource {
+		std::move( response.message ), std::move( subscription ) } };
+	co_return http::encodedResponse< std::string, "text/event-stream" >( std::move( response ) );
+}
+
+} // namespace idhan::httpapi

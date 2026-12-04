@@ -16,15 +16,14 @@
 #include "modules/CallInput.hpp"
 #include "modules/ModuleLoader.hpp"
 #include "modules/RemoteModule.hpp"
+#include "queryVector.hpp"
 
 namespace idhan::embeddings
 {
 
-//! model_ids with a backfill currently running.
 std::mutex g_running_mutex {};
 std::unordered_set< std::int32_t > g_running {};
 
-//! Releases a model's backfill claim when the job's frame is destroyed, however it ends.
 struct RunningGuard
 {
 	std::int32_t m_model_id;
@@ -43,42 +42,18 @@ struct RunningGuard
 	}
 };
 
-//! Records pulled from the database per sweep page.
 constexpr std::size_t SWEEP_PAGE { 512 };
 
-//! Rows per INSERT. Deliberately smaller than a sweep page: a 1152-dimension vector serialises to
-//! ~13.8 KiB of text, so 128 rows is already ~1.8 MiB in one statement.
 constexpr std::size_t INSERT_CHUNK { 128 };
 
-//! Embed calls in flight at once. The module coalesces whatever arrives concurrently into one
-//! forward pass, so this is what actually determines the batch size it gets to work with.
 constexpr std::size_t IN_FLIGHT { 32 };
 
-//! One record's pending work.
 struct Candidate
 {
 	RecordID m_record_id { 0 };
 	MimeID m_mime_id { 0 };
 };
 
-//! Formats a vector as the text pgvector parses into a halfvec.
-[[nodiscard]] std::string toVectorLiteral( const std::vector< float >& values )
-{
-	std::string literal {};
-	literal.reserve( values.size() * 12 + 2 );
-	literal.push_back( '[' );
-
-	for ( std::size_t index = 0; index < values.size(); ++index )
-	{
-		if ( index > 0 ) literal.push_back( ',' );
-		literal += std::format( "{:.6g}", values[ index ] );
-	}
-
-	literal.push_back( ']' );
-	return literal;
-}
-
-//! Resolves record_id's stored file into a CallInput. nullopt if it has none.
 static runtime::Task< std::optional< modules::CallInput > > openRecordInput(
 	const RecordID record_id,
 	db::DBContext& db )
@@ -88,11 +63,18 @@ static runtime::Task< std::optional< modules::CallInput > > openRecordInput(
 	const auto rows {
 		co_await db
 			.query(
-				"SELECT records.sha256, file_info.cluster_id, "
-				"COALESCE(file_info.extension, mime.best_extension, '') "
-				"FROM records JOIN file_info USING (record_id) "
-				"LEFT JOIN mime ON mime.mime_id = file_info.mime_id "
-				"WHERE records.record_id = $1 AND file_info.cluster_id IS NOT NULL",
+				//language=postgresql
+				R"SQL(
+					SELECT
+					    records.sha256,
+					    file_info.cluster_id,
+					    COALESCE(file_info.extension, mime.best_extension, '')
+					FROM records
+					    JOIN file_info USING (record_id)
+					    LEFT JOIN mime ON mime.mime_id = file_info.mime_id
+					WHERE records.record_id = $1
+					    AND file_info.cluster_id IS NOT NULL
+				)SQL",
 				std::move( bindings ) )
 			.rows< std::span< const std::byte >, ClusterID, std::string >()
 	};
@@ -122,7 +104,6 @@ static runtime::Task< std::optional< modules::CallInput > > openRecordInput(
 	co_return std::move( *input_e );
 }
 
-//! Embeds one record. Captureless by requirement, not by style.
 runtime::Task< std::optional< std::pair< RecordID, std::string > > > embedOne(
 	std::shared_ptr< modules::RemoteModule > module,
 	RecordID record_id,
@@ -145,12 +126,11 @@ runtime::Task< std::optional< std::pair< RecordID, std::string > > > embedOne(
 
 	if ( !result )
 	{
-		// A corrupt or undecodable file is one record's problem, never the backfill's.
 		log::warn( "Embedding: record {} failed: {}", record_id, result.error() );
 		co_return std::nullopt;
 	}
 
-	co_return std::pair { record_id, toVectorLiteral( result->m_vector ) };
+	co_return std::pair { record_id, toHalfvecLiteral( result->m_vector ) };
 }
 
 runtime::Task< std::optional< EmbeddingModelInfo > > findEmbeddingModel(
@@ -163,7 +143,15 @@ runtime::Task< std::optional< EmbeddingModelInfo > > findEmbeddingModel(
 	const auto rows {
 		co_await db
 			.query(
-				"SELECT model_id, model_dimensions FROM embedding_models WHERE model_name = $1", std::move( bindings ) )
+				//language=postgresql
+				R"SQL(
+					SELECT
+					    model_id,
+					    model_dimensions
+					FROM embedding_models
+					WHERE model_name = $1
+				)SQL",
+				std::move( bindings ) )
 			.rows< std::int32_t, std::int32_t >()
 	};
 
@@ -187,32 +175,30 @@ runtime::Task< void > registerEmbeddingModels( db::DBContext& db )
 	{
 		try
 		{
-			const auto existing { co_await findEmbeddingModel( model_name, db ) };
+			db::DBBindings bindings {};
+			bindings.bind( model_name );
+			bindings.bind( static_cast< std::int32_t >( dimensions ) );
 
-			if ( !existing )
-			{
-				db::DBBindings bindings {};
-				bindings.bind( model_name );
-				bindings.bind( static_cast< std::int32_t >( dimensions ) );
+			const auto rows {
+				co_await db
+					.query(
+						//language=postgresql
+						R"SQL(
+							INSERT INTO embedding_models (model_name, model_dimensions)
+							    VALUES ($1, $2)
+							ON CONFLICT (model_name)
+							    DO SELECT
+							RETURNING
+							    model_id,
+							    model_dimensions
+						)SQL",
+						std::move( bindings ) )
+					.rows< std::int32_t, std::int32_t >()
+			};
 
-				const auto inserted {
-					co_await db
-						.query(
-							"INSERT INTO embedding_models (model_name, model_dimensions) VALUES ($1, $2) RETURNING model_id",
-							std::move( bindings ) )
-						.rows< std::int32_t >()
-				};
+			const auto [ model_id, stored ] { rows.row( 0 ) };
 
-				log::info(
-					"Registered embedding model '{}' ({} dims) as model_id {}",
-					model_name,
-					dimensions,
-					std::get< 0 >( inserted.row( 0 ) ) );
-
-				continue;
-			}
-
-			if ( const auto stored { existing->dimensions }; stored != static_cast< std::int32_t >( dimensions ) )
+			if ( stored != static_cast< std::int32_t >( dimensions ) )
 			{
 				log::error(
 					"Embedding model '{}' is registered with {} dimensions but the loaded module produces {}. "
@@ -221,7 +207,11 @@ runtime::Task< void > registerEmbeddingModels( db::DBContext& db )
 					stored,
 					dimensions,
 					stored );
+
+				continue;
 			}
+
+			log::info( "Embedding model '{}' ({} dims) is ready as model_id {}", model_name, dimensions, model_id );
 		}
 		catch ( const std::exception& e )
 		{
@@ -264,21 +254,38 @@ JobTask backfillJob( const std::int32_t model_id, std::string model_name, db::DB
 	RecordID cursor { 0 };
 
 	const auto sweep { std::format(
-		"SELECT fi.record_id as record_id, fi.mime_id as mime_id "
-		"FROM file_info fi "
-		"JOIN mime m USING (mime_id) "
-		"WHERE fi.cluster_id IS NOT NULL "
-		"  AND m.name LIKE 'image/%' "
-		"  AND fi.record_id > $1 "
-		"  AND NOT EXISTS ( SELECT 1 FROM {} e WHERE e.record_id = fi.record_id ) "
-		"ORDER BY fi.record_id LIMIT {}",
+		//language=postgresql
+		R"SQL(
+			SELECT
+			    fi.record_id as record_id,
+			    fi.mime_id as mime_id
+			FROM file_info fi
+			    JOIN mime m USING (mime_id)
+			WHERE fi.cluster_id IS NOT NULL
+			    AND m.name LIKE 'image/%'
+			    AND fi.record_id > $1
+			    AND NOT EXISTS (
+			        SELECT
+			            1
+			        FROM {} e
+			        WHERE e.record_id = fi.record_id
+			    )
+			ORDER BY
+			    fi.record_id
+			LIMIT {}
+		)SQL",
 		table,
 		SWEEP_PAGE ) };
 
 	const auto insert { std::format(
-		"INSERT INTO {} (record_id, embedding) "
-		"SELECT * FROM UNNEST($1::integer[], $2::text[]::halfvec[]) "
-		"ON CONFLICT (record_id) DO UPDATE SET embedding = EXCLUDED.embedding",
+		//language=postgresql
+		R"SQL(
+			INSERT INTO {} (record_id, embedding)
+			SELECT record_id, embedding
+			FROM UNNEST($1::integer[], $2::text[]::halfvec[]) AS input (record_id, embedding)
+			ON CONFLICT (record_id) DO UPDATE
+			    SET embedding = EXCLUDED.embedding
+		)SQL",
 		table ) };
 
 	const auto executor { getJobRuntime().executor() };

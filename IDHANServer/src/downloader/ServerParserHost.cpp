@@ -1,0 +1,361 @@
+#include "ServerParserHost.hpp"
+
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "db/downloadSessions.hpp"
+#include "db/downloaderSecrets.hpp"
+#include "db/fileInfo.hpp"
+#include "db/records.hpp"
+#include "filesystem/hashFile.hpp"
+#include "filesystem/recordFilePath.hpp"
+#include "httpapi/ImportBody.hpp"
+#include "httpapi/records.hpp"
+#include "httpapi/tagHelpers.hpp"
+#include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/bindings/file/Blob.hpp"
+#include "idhan/downloader/session/ParserHost.hpp"
+#include "idhan/downloader/session/SessionRequests.hpp"
+#include "import/ImportFile.hpp"
+#include "splitTag.hpp"
+#include "urls/UrlNormalization.hpp"
+
+namespace idhan::downloader
+{
+
+static runtime::Task<> associateUrls(
+	db::DBContext& db,
+	const RecordID record,
+	const Json::Value& metadata,
+	const std::string& direct_url )
+{
+	std::vector< std::string > urls;
+	const auto append = [ &urls ]( const Json::Value& value )
+	{
+		if ( !value.isString() ) return;
+
+		const auto url { parseHttpUrl( value.asString() ) };
+		urls.emplace_back( url.get_href() );
+	};
+
+	const auto& associated { metadata[ "urls" ] };
+	if ( associated.isArray() )
+	{
+		for ( const auto& entry : associated )
+			if ( entry.isObject() ) append( entry[ "url" ] );
+	}
+
+	const auto& discovered { metadata[ "discoveredUrls" ] };
+	if ( discovered.isArray() )
+	{
+		for ( const auto& entry : discovered ) append( entry );
+	}
+
+	if ( !direct_url.empty() ) urls.push_back( direct_url );
+
+	co_await httpapi::mapRecordUrls( db, record, urls );
+
+	if ( direct_url.empty() ) co_return;
+
+	db::DBBindings bindings {};
+	bindings.bind( direct_url );
+	co_await db
+		.query(
+			//language=postgresql
+			R"SQL(
+				UPDATE urls SET url_type = 'file'
+				WHERE url = $1 AND url_type = 'unknown'
+			)SQL",
+			std::move( bindings ) )
+		.result();
+}
+
+static runtime::Task<> associateTags(
+	db::DBContext& db,
+	const RecordID record,
+	const std::string& domain,
+	const Json::Value& tags )
+{
+	if ( !tags.isArray() ) co_return;
+
+	std::vector< std::pair< std::string, std::string > > pairs;
+	for ( const auto& tag : tags )
+	{
+		if ( tag.isString() ) pairs.push_back( splitTag( tag.asString() ) );
+	}
+
+	if ( pairs.empty() ) co_return;
+
+	auto ids_e { co_await httpapi::createTagsFromPairs( std::move( pairs ), db ) };
+	if ( !ids_e.has_value() ) throw std::runtime_error { "Could not create downloaded file tags" };
+
+	const auto& ids { *ids_e };
+	const auto tag_domain { co_await httpapi::ensureTagDomain( domain, db ) };
+	if ( !tag_domain ) throw std::runtime_error { "Could not create downloaded file tag domain: " + domain };
+
+	co_await db::addRecordTagMappings( db, record, ids, tag_domain->domain.id );
+}
+
+static runtime::Task<> associateDomainTags( db::DBContext& db, const RecordID record, const Json::Value& tags )
+{
+	if ( !tags.isObject() ) co_return;
+
+	for ( const auto& domain : tags.getMemberNames() ) co_await associateTags( db, record, domain, tags[ domain ] );
+}
+
+struct ServerParserValues
+{
+	using Clock = std::chrono::steady_clock;
+
+	struct Entry
+	{
+		std::string value;
+		Clock::time_point expires;
+		std::chrono::seconds lifetime;
+	};
+
+	std::mutex mutex;
+	std::map< std::pair< std::string, std::string >, Entry > entries;
+};
+
+static runtime::Task< db::UrlRecordLookup > lookupUrlRecords( db::DBContext& db, std::string url )
+{
+	auto found { co_await db::recordsForUrl( db, url ) };
+	if ( found.type ) co_return found;
+
+	auto normalized { helpers::normalizeUrlSync( url ) };
+	if ( normalized && *normalized != url ) co_return co_await db::recordsForUrl( db, std::move( *normalized ) );
+
+	co_return found;
+}
+
+class ServerParserHost final : public ParserHost
+{
+	db::DBContext& m_db;
+	std::shared_ptr< ServerParserValues > m_values;
+	SessionUrlID m_item;
+	ServerParserFollow m_follow;
+	Json::Value m_inherited_tags;
+
+	folly::coro::Task< ImportOutcome > finishImport(
+		RecordID record,
+		bool existing,
+		Json::Value metadata,
+		const std::string& source_url );
+
+  public:
+
+	ServerParserHost(
+		db::DBContext& db,
+		std::shared_ptr< ServerParserValues > values,
+		const SessionUrlID item,
+		ServerParserFollow follow,
+		Json::Value inherited_tags ) :
+	  m_db( db ),
+	  m_values( std::move( values ) ),
+	  m_item( item ),
+	  m_follow( std::move( follow ) ),
+	  m_inherited_tags( std::move( inherited_tags ) )
+	{}
+
+	[[nodiscard]] std::string userAgent() const override { return "IDHANDownloader"; }
+
+	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
+	{
+		return db::findDownloaderSecrets( m_db, std::move( hostname ) );
+	}
+
+	Json::Value options( std::string_view ) override { return Json::Value { Json::objectValue }; }
+
+	std::optional< std::string > loadValue( const std::string& parser, const std::string& key ) override
+	{
+		const auto now { ServerParserValues::Clock::now() };
+		const std::lock_guard lock { m_values->mutex };
+		const auto found { m_values->entries.find( { parser, key } ) };
+		if ( found == m_values->entries.end() ) return std::nullopt;
+
+		auto& entry { found->second };
+		if ( entry.expires <= now )
+		{
+			m_values->entries.erase( found );
+			return std::nullopt;
+		}
+
+		entry.expires = now + entry.lifetime;
+		return entry.value;
+	}
+
+	void storeValue(
+		const std::string& parser,
+		const std::string& key,
+		std::string value,
+		const std::chrono::seconds lifetime ) override
+	{
+		const std::lock_guard lock { m_values->mutex };
+		m_values->entries.insert_or_assign(
+			{ parser, key },
+			ServerParserValues::Entry { std::move( value ), ServerParserValues::Clock::now() + lifetime, lifetime } );
+	}
+
+	bool eraseValue( const std::string& parser, const std::string& key ) override
+	{
+		const std::lock_guard lock { m_values->mutex };
+		return m_values->entries.erase( { parser, key } ) != 0;
+	}
+
+	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
+	{
+		return m_follow( std::move( url ), std::move( tags ), {} );
+	}
+
+	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
+	{
+		return db::saveLearnedDownloadHost(
+			m_db, { std::move( parser ), std::move( origin ), std::move( url_class ) } );
+	}
+
+	folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) override
+	{
+		const auto found { co_await lookupUrlRecords( m_db, std::move( url ) ) };
+
+		if ( !found.type ) co_return js::UrlLookupState {};
+
+		if ( *found.type == "file" )
+			co_return js::UrlLookupState { js::UrlKind::direct, true, !found.stored_record_ids.empty() };
+
+		if ( *found.type == "post" ) co_return js::UrlLookupState { js::UrlKind::post, true, false };
+
+		co_return js::UrlLookupState { js::UrlKind::unknown, true, false };
+	}
+
+	folly::coro::Task< bool > queueUrlImport( const UrlImport& job ) override
+	{
+		Json::Value headers { Json::arrayValue };
+		for ( const auto& [ name, value ] : job.request.headers )
+		{
+			Json::Value header { Json::arrayValue };
+			header.append( name );
+			header.append( value );
+			headers.append( std::move( header ) );
+		}
+
+		Json::Value stored { Json::objectValue };
+		stored[ "headers" ] = std::move( headers );
+		stored[ "filename" ] = job.filename;
+		stored[ "metadata" ] = job.metadata;
+		co_await m_follow( job.request.url, m_inherited_tags, std::move( stored ) );
+		co_return true;
+	}
+
+	folly::coro::Task< bool > reuseUrlImport( const std::string& url, const Json::Value& metadata ) override
+	{
+		const auto found { co_await lookupUrlRecords( m_db, url ) };
+		if ( found.type != "file" ) co_return false;
+
+		for ( const auto record : found.stored_record_ids )
+		{
+			auto path {
+				co_await filesystem::findPresentRecordFilePath( m_db, record, filesystem::MissingRecordPolicy::keep )
+			};
+			if ( !path || !*path ) continue;
+
+			(void)co_await ( **path ).close();
+			const auto outcome { co_await finishImport( record, true, metadata, url ) };
+			if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
+
+			co_return true;
+		}
+
+		co_return false;
+	}
+
+	folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override
+	{
+		if ( !file.blob ) throw std::invalid_argument { "Import requires a Blob" };
+
+		http::RequestBody upload {};
+		auto chunks { file.blob->memoryChunks() };
+		if ( chunks )
+			upload = std::move( chunks );
+		else
+		{
+			const auto size { static_cast< std::size_t >( file.blob->size() ) };
+			auto source { co_await file.blob->openFile() };
+			const auto hash {
+				co_await filesystem::hashFile( static_cast< IOUring::NativeHandle >( source.fd() ), size )
+			};
+			upload = http::TemporaryUpload { std::move( source ), size, hash, file.filename };
+		}
+
+		auto body_e { httpapi::ImportBody::create( std::move( upload ) ) };
+		if ( !body_e.has_value() ) throw std::runtime_error { body_e.error() };
+
+		auto& body { body_e.value() };
+		auto imported_e { co_await imports::importFile(
+			body.bytes(), body.descriptor(), body.hash(), std::move( file.filename ), false, m_db ) };
+		if ( !imported_e.has_value() ) throw std::runtime_error { imported_e.error().message };
+
+		const auto& imported { imported_e.value() };
+		if ( imported.status == Failed ) throw std::runtime_error { "Downloaded file has an unrecognized MIME type" };
+
+		if ( imported.status == Deleted ) throw std::runtime_error { "Downloaded file was previously deleted" };
+
+		co_return co_await finishImport(
+			imported.record_id, imported.status == Exists, std::move( file.metadata ), file.source_url );
+	}
+};
+
+folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
+	const RecordID record,
+	const bool existing,
+	Json::Value metadata,
+	const std::string& source_url )
+{
+	ImportOutcome outcome { .existing = existing, .record_id = record };
+	co_await db::addDownloadSessionRecord( m_db, m_item, record, existing );
+
+	try
+	{
+		auto& tags { metadata[ "tags" ] };
+		if ( m_inherited_tags.isObject() )
+		{
+			for ( const auto& domain : m_inherited_tags.getMemberNames() )
+			{
+				const auto& inherited { std::as_const( m_inherited_tags )[ domain ] };
+				if ( !inherited.isArray() ) continue;
+
+				for ( const auto& tag : inherited ) tags[ domain ].append( tag );
+			}
+		}
+
+		co_await associateUrls( m_db, record, metadata, source_url );
+		co_await associateDomainTags( m_db, record, tags );
+	}
+	catch ( const std::exception& error )
+	{
+		outcome.metadata_error = error.what();
+	}
+
+	co_return outcome;
+}
+
+std::shared_ptr< ServerParserValues > createServerParserValues()
+{
+	return std::make_shared< ServerParserValues >();
+}
+
+std::shared_ptr< ParserHost > createServerParserHost(
+	db::DBContext& db,
+	std::shared_ptr< ServerParserValues > values,
+	const SessionUrlID item,
+	ServerParserFollow follow,
+	Json::Value inherited_tags )
+{
+	return std::make_shared< ServerParserHost >(
+		db, std::move( values ), item, std::move( follow ), std::move( inherited_tags ) );
+}
+
+} // namespace idhan::downloader

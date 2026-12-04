@@ -104,25 +104,6 @@ Json::Value decompressToJson( const std::vector< char >& compressed_data )
 	return root;
 }
 
-UpdateType detectUpdateType( const Json::Value& root )
-{
-	if ( !root.isArray() || root.size() < 2 ) return UpdateType::Unknown;
-
-	const auto serialisable_type = root[ 0 ].asInt();
-
-	switch ( serialisable_type )
-	{
-		case SERIALISABLE_TYPE_DEFINITIONS_UPDATE:
-			return UpdateType::Definitions;
-		case SERIALISABLE_TYPE_CONTENT_UPDATE:
-			return UpdateType::Content;
-		case SERIALISABLE_TYPE_METADATA:
-			return UpdateType::Metadata;
-		default:
-			return UpdateType::Unknown;
-	}
-}
-
 DefinitionsUpdate parseDefinitionsUpdate( const Json::Value& serialisable_info )
 {
 	DefinitionsUpdate result;

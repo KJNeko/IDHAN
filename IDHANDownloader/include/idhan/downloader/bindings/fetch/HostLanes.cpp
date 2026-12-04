@@ -1,0 +1,53 @@
+#include "HostLanes.hpp"
+
+#include <folly/String.h>
+
+#include <chrono>
+#include <utility>
+
+#include "idhan/downloader/URLHostname.hpp"
+
+namespace idhan::network
+{
+
+static constexpr HostLanePolicy unlisted_host_policy {
+	.rate = HostLaneRate { .requests = 1, .window = std::chrono::seconds { 2 } }
+};
+
+void HostLanes::add( std::string_view host, const bool share_subdomains, const HostLanePolicy policy )
+{
+	const bool wildcard { host.starts_with( "*." ) };
+	if ( wildcard ) host.remove_prefix( 2 );
+
+	std::string name { downloader::normalizeHostname( host ) };
+	folly::toLowerAscii( name );
+	m_hosts.try_emplace(
+		std::move( name ), Entry { .include_subdomains = wildcard || share_subdomains, .policy = policy } );
+}
+
+void HostLanes::merge( HostLanes lanes )
+{
+	m_hosts.merge( lanes.m_hosts );
+}
+
+HostLanes::Assignment HostLanes::resolve( const std::string_view hostname ) const
+{
+	const auto requested { downloader::normalizeHostname( hostname ) };
+	auto found { m_hosts.find( requested ) };
+	for ( auto dot { requested.find( '.' ) }; dot != std::string_view::npos; dot = requested.find( '.', dot + 1 ) )
+	{
+		if ( found != m_hosts.end() ) break;
+
+		const auto parent { m_hosts.find( requested.substr( dot + 1 ) ) };
+		if ( parent == m_hosts.end() ) continue;
+
+		if ( parent->second.include_subdomains ) found = parent;
+	}
+
+	if ( found == m_hosts.end() )
+		return Assignment { .key = std::string { requested }, .policy = unlisted_host_policy };
+
+	return Assignment { .key = std::string { requested }, .policy = found->second.policy };
+}
+
+} // namespace idhan::network
