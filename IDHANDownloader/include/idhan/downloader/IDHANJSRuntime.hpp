@@ -13,6 +13,7 @@
 #include <optional>
 #include <vector>
 
+#include "bindings/conversions/BufferSource.hpp"
 #include "bindings/promise/PendingPromise.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
 #include "quickjs.h"
@@ -58,6 +59,7 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 	std::shared_ptr< JSRuntime > m_runtime {};
 	// Globals and execution
 	std::shared_ptr< JSContext > m_context {};
+	BufferSourceIntrinsics m_buffer_source {};
 
 	std::optional< JSExecutors > m_executors {};
 	folly::coro::CancellableAsyncScope m_pending {};
@@ -94,6 +96,8 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 	[[nodiscard]] JSContext* context() const noexcept;
 	[[nodiscard]] std::shared_ptr< JSContext > sharedContext() const noexcept;
 	[[nodiscard]] JSRuntime* runtime() const noexcept;
+
+	[[nodiscard]] BufferSourceIntrinsics& bufferSourceIntrinsics() noexcept { return m_buffer_source; }
 
 	[[nodiscard]] JSValueHandle createUndefined() const;
 

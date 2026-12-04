@@ -1,12 +1,10 @@
 #include "Crypto.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
 #include <span>
 #include <stdexcept>
-#include <string_view>
 #include <utility>
 
 #include "CryptoKey.hpp"
@@ -17,58 +15,19 @@
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 #include "idhan/downloader/handles/JSObject.hpp"
-#include "idhan/downloader/handles/ScopedJSAtom.hpp"
 
 namespace idhan::js::crypto
 {
 
 static constexpr std::size_t max_random_bytes { 65536 };
-static constexpr std::array< std::string_view, 9 > integer_arrays { {
-	"Int8Array",
-	"Uint8Array",
-	"Uint8ClampedArray",
-	"Int16Array",
-	"Uint16Array",
-	"Int32Array",
-	"Uint32Array",
-	"BigInt64Array",
-	"BigUint64Array",
-} };
-
-static std::expected< bool, JSException > isIntegerArray( const JSValueHandle& value )
-{
-	if ( !value.isObject() ) return false;
-
-	const auto& context { value.context() };
-	auto tag_key_e {
-		JSObject::global( context )
-			.and_then( []( const JSObject& global ) { return global.getProperty( "Symbol" ); } )
-			.and_then( JSObject::fromValue )
-			.and_then( []( const JSObject& symbol ) { return symbol.getProperty( "toStringTag" ); } )
-			.and_then( ScopedJSAtom::fromValue )
-	};
-	if ( !tag_key_e.has_value() ) return std::unexpected { std::move( tag_key_e.error() ) };
-
-	auto tag_e {
-		JSObject::fromValue( value.duplicate() )
-			.and_then( [ &tag_key_e ]( const JSObject& object ) { return object.getProperty( tag_key_e->get() ); } )
-	};
-	if ( !tag_e.has_value() ) return std::unexpected { std::move( tag_e.error() ) };
-
-	if ( !tag_e->isString() ) return false;
-
-	return tag_e->toString().transform( []( const std::string& tag )
-	                                    { return std::ranges::contains( integer_arrays, tag ); } );
-}
 
 std::expected< JSValueHandle, JSException > Crypto::getRandomValues( JSValueHandle array ) const
 {
 	const auto& context { array.context() };
 	auto* ctx { context.get() };
-	auto integer_e { isIntegerArray( array ) };
-	if ( !integer_e.has_value() ) return std::unexpected { std::move( integer_e.error() ) };
+	const auto runtime { IDHANJSRuntime::fromContext( ctx ) };
 
-	if ( !*integer_e )
+	if ( !runtime->bufferSourceIntrinsics().isIntegerTypedArray( array ) )
 		return std::unexpected {
 			domError( context, "TypeMismatchError", "getRandomValues requires an integer typed array" )
 		};

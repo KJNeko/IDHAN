@@ -80,6 +80,26 @@ TEST_F( DownloaderCrypto, DigestsMatchFipsVectors )
 )JS" );
 }
 
+TEST_F( DownloaderCrypto, DigestUsesNativeBufferViewMetadata )
+{
+	run( R"JS(
+    const bytes = ascii("xabcx");
+    const typedArray = bytes.subarray(1, 4);
+    const dataView = new DataView(bytes.buffer, 1, 3);
+    const replacement = {
+        buffer: {value: ascii("wrong").buffer},
+        byteOffset: {value: 0},
+        byteLength: {value: 1},
+    };
+    Object.defineProperties(typedArray, replacement);
+    Object.defineProperties(DataView.prototype, replacement);
+
+    const expected = "a9993e364706816aba3e25717850c26c9cd0d89d";
+    check(hex(await subtle.digest("SHA-1", typedArray)) === expected, "Typed array digest should use its native slice");
+    check(hex(await subtle.digest("SHA-1", dataView)) === expected, "DataView digest should use its native slice");
+)JS" );
+}
+
 TEST_F( DownloaderCrypto, AesCbcMatchesNistVectors )
 {
 	run( R"JS(
@@ -238,6 +258,13 @@ TEST_F( DownloaderCrypto, FillsRandomValuesAndUUIDs )
         throw new Error(`Expected ${name}`);
     }
     throwsNamed(() => crypto.getRandomValues(new Float64Array(4)), "TypeMismatchError");
+    const floats = new Float64Array(4);
+    Object.defineProperty(floats, Symbol.toStringTag, {value: "Uint8Array"});
+    throwsNamed(() => crypto.getRandomValues(floats), "TypeMismatchError");
+
+    Object.defineProperty(view, Symbol.toStringTag, {value: "Float64Array"});
+    check(crypto.getRandomValues(view) === view, "Integer views should be accepted regardless of their tag");
+
     throwsNamed(() => crypto.getRandomValues(new DataView(new ArrayBuffer(4))), "TypeMismatchError");
     throwsNamed(() => crypto.getRandomValues(new Uint8Array(65537)), "QuotaExceededError");
 

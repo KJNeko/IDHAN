@@ -21,6 +21,9 @@ std::expected< std::shared_ptr< IDHANJSRuntime >, JSException > installBindings(
 	std::shared_ptr< IDHANJSRuntime > ctx,
 	UrlStateLookup lookup )
 {
+	auto buffer_source_e { ctx->bufferSourceIntrinsics().initialize( ctx->sharedContext() ) };
+	if ( !buffer_source_e.has_value() ) return std::unexpected { std::move( buffer_source_e.error() ) };
+
 	auto headers_e { installClassBindings< Headers >( ctx ) };
 
 	if ( !headers_e.has_value() ) return std::unexpected { std::move( headers_e.error() ) };

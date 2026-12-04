@@ -1,23 +1,96 @@
 #include "BufferSource.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <utility>
 
-#include "idhan/downloader/handles/JSMethod.hpp"
-#include "idhan/downloader/handles/JSObject.hpp"
+#include "idhan/downloader/IDHANJSRuntime.hpp"
+#include "idhan/downloader/handles/ScopedJSAtom.hpp"
 
 namespace idhan::js
 {
 
-static std::expected< std::uint64_t, JSException > indexProperty( const JSObject& object, const char* name )
+static std::expected< JSValueHandle, JSException > ownGetter( const JSValueHandle& prototype, const char* name )
 {
-	auto value_e { object.getProperty( name ) };
-	if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
+	const auto& context { prototype.context() };
+	const ScopedJSAtom atom { context, JS_NewAtom( context.get(), name ) };
+	if ( atom.get() == JS_ATOM_NULL ) return std::unexpected { JSException::take( context ) };
+
+	JSPropertyDescriptor descriptor {};
+	const auto status { JS_GetOwnProperty( context.get(), &descriptor, prototype.get(), atom.get() ) };
+	if ( status < 0 ) return std::unexpected { JSException::take( context ) };
+	if ( status == 0 ) return std::unexpected { JSException { "Missing built-in DataView getter" } };
+
+	const JSValueHandle value { context, descriptor.value };
+	const JSValueHandle setter { context, descriptor.setter };
+	JSValueHandle getter { context, descriptor.getter };
+	if ( !getter.isFunction() ) return std::unexpected { JSException { "Invalid built-in DataView getter" } };
+
+	return getter;
+}
+
+std::expected< void, JSException > BufferSourceIntrinsics::initialize( const std::shared_ptr< JSContext >& context )
+{
+	auto* ctx { context.get() };
+	const std::uint8_t byte {};
+	const JSValueHandle buffer { context, JS_NewArrayBufferCopy( ctx, &byte, 1 ) };
+	if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
+
+	const JSValueHandle global { context, JS_GetGlobalObject( ctx ) };
+	const JSValueHandle constructor { context, JS_GetPropertyStr( ctx, global.get(), "DataView" ) };
+	if ( constructor.isException() ) return std::unexpected { JSException::take( context ) };
+
+	JSValueConst arguments[] { buffer.get() };
+	const JSValueHandle view { context, JS_CallConstructor( ctx, constructor.get(), 1, arguments ) };
+	if ( view.isException() ) return std::unexpected { JSException::take( context ) };
+
+	const JSValueHandle prototype { context, JS_GetPrototype( ctx, view.get() ) };
+	if ( prototype.isException() ) return std::unexpected { JSException::take( context ) };
+
+	auto buffer_getter { ownGetter( prototype, "buffer" ) };
+	if ( !buffer_getter ) return std::unexpected { std::move( buffer_getter.error() ) };
+
+	auto offset_getter { ownGetter( prototype, "byteOffset" ) };
+	if ( !offset_getter ) return std::unexpected { std::move( offset_getter.error() ) };
+
+	auto length_getter { ownGetter( prototype, "byteLength" ) };
+	if ( !length_getter ) return std::unexpected { std::move( length_getter.error() ) };
+
+	JSValueConst length[] { JS_NewInt32( ctx, 0 ) };
+	for ( std::size_t type {}; type < m_typed_arrays.size(); ++type )
+	{
+		const JSValueHandle sample {
+			context, JS_NewTypedArray( ctx, 1, length, static_cast< JSTypedArrayEnum >( type ) )
+		};
+		if ( sample.isException() ) return std::unexpected { JSException::take( context ) };
+
+		m_typed_arrays[ type ] = JS_GetClassID( sample.get() );
+	}
+
+	m_array_buffer = JS_GetClassID( buffer.get() );
+	m_data_view = JS_GetClassID( view.get() );
+	m_view_buffer = std::move( *buffer_getter );
+	m_view_offset = std::move( *offset_getter );
+	m_view_length = std::move( *length_getter );
+	return {};
+}
+
+bool BufferSourceIntrinsics::isIntegerTypedArray( const JSValueHandle& value ) const
+{
+	// QuickJS lists the integer variants before the floating-point variants.
+	const auto integer_arrays { std::span { m_typed_arrays }.first< JS_TYPED_ARRAY_FLOAT16 >() };
+	return value.isObject() && std::ranges::contains( integer_arrays, JS_GetClassID( value.get() ) );
+}
+
+static std::expected< std::uint64_t, JSException > viewIndex( const JSValueHandle& view, const JSValueHandle& getter )
+{
+	const auto& context { view.context() };
+	const JSValueHandle value { context, JS_Call( context.get(), getter.get(), view.get(), 0, nullptr ) };
+	if ( value.isException() ) return std::unexpected { JSException::take( context ) };
 
 	std::uint64_t index {};
-	if ( JS_ToIndex( object.context().get(), &index, value_e->get() ) < 0 )
-		return std::unexpected { JSException::take( object.context() ) };
+	if ( JS_ToIndex( context.get(), &index, value.get() ) < 0 ) return std::unexpected { JSException::take( context ) };
 
 	return index;
 }
@@ -43,60 +116,43 @@ static std::expected< std::vector< std::byte >, JSException > bufferBytes(
 	return std::vector< std::byte > { bytes.begin(), bytes.end() };
 }
 
-static std::expected< std::vector< std::byte >, JSException > viewBytes( const JSObject& view )
+std::expected< std::optional< std::vector< std::byte > >, JSException > BufferSourceIntrinsics::bytes(
+	const JSValueHandle& value ) const
 {
-	auto buffer_e { view.getProperty( "buffer" ) };
-	if ( !buffer_e.has_value() ) return std::unexpected { std::move( buffer_e.error() ) };
+	const auto& context { value.context() };
+	auto* ctx { context.get() };
+	const auto class_id { JS_GetClassID( value.get() ) };
+	if ( class_id == m_array_buffer ) return bufferBytes( value, 0, std::nullopt );
 
-	auto offset_e { indexProperty( view, "byteOffset" ) };
-	if ( !offset_e.has_value() ) return std::unexpected { std::move( offset_e.error() ) };
+	if ( std::ranges::contains( m_typed_arrays, class_id ) )
+	{
+		std::size_t offset {};
+		std::size_t length {};
+		const JSValueHandle buffer { context, JS_GetTypedArrayBuffer( ctx, value.get(), &offset, &length, nullptr ) };
+		if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
 
-	auto length_e { indexProperty( view, "byteLength" ) };
-	if ( !length_e.has_value() ) return std::unexpected { std::move( length_e.error() ) };
+		return bufferBytes( buffer, offset, length );
+	}
 
-	return bufferBytes( *buffer_e, *offset_e, *length_e );
-}
+	if ( class_id != m_data_view ) return std::nullopt;
 
-static std::expected< bool, JSException > isArrayBuffer( const JSValueHandle& value, const JSObject& constructor )
-{
-	const auto result { JS_IsInstanceOf( value.context().get(), value.get(), constructor.get() ) };
-	if ( result < 0 ) return std::unexpected { JSException::take( value.context() ) };
+	const JSValueHandle buffer { context, JS_Call( ctx, m_view_buffer.get(), value.get(), 0, nullptr ) };
+	if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
 
-	return result == 1;
-}
+	auto offset_e { viewIndex( value, m_view_offset ) };
+	if ( !offset_e ) return std::unexpected { std::move( offset_e.error() ) };
 
-static std::expected< bool, JSException > isBufferView( const JSValueHandle& value, const JSObject& constructor )
-{
-	auto is_view_e { constructor.getMethod( "isView" ) };
-	if ( !is_view_e.has_value() ) return std::unexpected { std::move( is_view_e.error() ) };
+	auto length_e { viewIndex( value, m_view_length ) };
+	if ( !length_e ) return std::unexpected { std::move( length_e.error() ) };
 
-	JSValueConst arguments[] { value.get() };
-	return is_view_e->call( 1, arguments ).transform( []( const JSValueHandle& result ) { return result.toBool(); } );
+	return bufferBytes( buffer, *offset_e, *length_e );
 }
 
 std::expected< std::optional< std::vector< std::byte > >, JSException > bufferSourceBytes( const JSValueHandle& value )
 {
 	if ( !value.isObject() ) return std::nullopt;
 
-	auto array_buffer_e {
-		JSObject::global( value.context() )
-			.and_then( []( const JSObject& global ) { return global.getProperty( "ArrayBuffer" ); } )
-			.and_then( JSObject::fromValue )
-	};
-	if ( !array_buffer_e.has_value() ) return std::unexpected { std::move( array_buffer_e.error() ) };
-
-	auto& array_buffer { *array_buffer_e };
-	auto buffer_e { isArrayBuffer( value, array_buffer ) };
-	if ( !buffer_e.has_value() ) return std::unexpected { std::move( buffer_e.error() ) };
-
-	if ( *buffer_e ) return bufferBytes( value, 0, std::nullopt );
-
-	auto view_e { isBufferView( value, array_buffer ) };
-	if ( !view_e.has_value() ) return std::unexpected { std::move( view_e.error() ) };
-
-	if ( !*view_e ) return std::nullopt;
-
-	return JSObject::fromValue( value.duplicate() ).and_then( viewBytes );
+	return IDHANJSRuntime::fromContext( value.context().get() )->bufferSourceIntrinsics().bytes( value );
 }
 
 } // namespace idhan::js
