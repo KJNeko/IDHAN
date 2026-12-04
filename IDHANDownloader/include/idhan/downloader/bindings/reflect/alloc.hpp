@@ -1,22 +1,22 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <expected>
+#include <format>
 #include <memory>
 #include <meta>
-#include <optional>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 #include "BindingClassID.hpp"
 #include "BindingHandle.hpp"
+#include "arguments.hpp"
 #include "callback.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/conversions/canConvert.hpp"
-#include "idhan/downloader/bindings/conversions/convertFromJS.hpp"
 #include "quickjs.h"
 
 namespace idhan::js
@@ -43,55 +43,15 @@ void deallocJSObject( JSRuntime*, JSValue value ) noexcept
 	delete bindingHandle< T >( value );
 }
 
-template < typename T, std::meta::info constructor, std::size_t ParamIndex = 0, typename... Converted >
-std::expected< std::unique_ptr< T >, JSException > allocJSObjectConverted(
-	JSContext* ctx,
-	int argument_count,
-	JSValueConst* arguments,
-	Converted&&... converted )
+template < typename T, std::meta::info constructor >
+std::expected< std::unique_ptr< T >, JSException > constructFromArgs( JSContext* ctx, int argc, JSValueConst* args )
 {
-	constexpr auto parameters { std::define_static_array( std::meta::parameters_of( constructor ) ) };
-	constexpr auto required_count { requiredArgumentCount( constructor ) };
+	using Result = std::expected< std::unique_ptr< T >, JSException >;
 
-	if constexpr ( ParamIndex == 0 )
-	{
-		if ( argument_count < static_cast< int >( required_count ) )
-		{
-			JS_ThrowTypeError(
-				ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count );
+	const auto construct { []< typename... Arguments >( Arguments&&... converted )
+	                       { return std::make_unique< T >( std::forward< Arguments >( converted )... ); } };
 
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
-		}
-	}
-
-	if constexpr ( ParamIndex == parameters.size() )
-	{
-		return std::make_unique< T >( std::forward< Converted >( converted )... );
-	}
-	else
-	{
-		using Parameter = typename[:std::meta::type_of( parameters[ ParamIndex ] ):];
-		using Argument = std::remove_cvref_t< Parameter >;
-
-		const JSValueConst value {
-			static_cast< int >( ParamIndex ) < argument_count ? arguments[ ParamIndex ] : JS_UNDEFINED
-		};
-		auto argument_e { convertFromJS< Argument >( ctx, value ) };
-
-		if ( !argument_e.has_value() )
-		{
-			return std::unexpected { std::move( argument_e.error() ) };
-		}
-
-		auto& argument { *argument_e };
-
-		return allocJSObjectConverted< T, constructor, ParamIndex + 1 >(
-			ctx,
-			argument_count,
-			arguments,
-			std::forward< Converted >( converted )...,
-			std::forward< Parameter >( argument ) );
-	}
+	return callWithJSArguments< Result, constructor, 0 >( ctx, argc, args, construct );
 }
 
 template < typename T >
@@ -102,88 +62,68 @@ std::expected< std::unique_ptr< T >, JSException > createFromArgs( JSContext* ct
 
 	if constexpr ( constructors.size() == 1 )
 	{
-		return allocJSObjectConverted< T, constructors[ 0 ] >( ctx, argc, args );
+		auto count_e { checkArgumentCount< constructors[ 0 ] >( ctx, argc ) };
+		if ( !count_e ) return std::unexpected { std::move( count_e.error() ) };
+
+		return constructFromArgs< T, constructors[ 0 ] >( ctx, argc, args );
 	}
 	else
 	{
-		std::optional< std::size_t > exact_selected;
-		std::optional< std::size_t > coercible_selected;
-		std::size_t exact_matches {};
-		std::size_t coercible_matches {};
-		std::size_t index {};
 		constexpr auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
 		const auto effective_count { std::min( static_cast< std::size_t >( argc ), maximumArgumentCount( ^^T ) ) };
 
+		std::array< ConversionMatch, constructors.size() > ranks {};
+		std::size_t index {};
+
 		template for ( constexpr auto constructor : constructors )
 		{
-			const auto candidate_index { index++ };
+			auto& rank { ranks[ index++ ] };
 			static constexpr auto parameters { std::define_static_array( std::meta::parameters_of( constructor ) ) };
 			constexpr auto required { requiredArgumentCount( constructor ) };
 
-			if ( effective_count < required ) continue;
+			const bool arity_fits { effective_count >= required && effective_count <= parameters.size() };
+			if ( !arity_fits ) continue;
 
-			if ( effective_count > parameters.size() ) continue;
-
+			rank = ConversionMatch::exact;
 			std::size_t parameter_index {};
-			bool matches { true };
-			bool is_exact { true };
 
 			template for ( constexpr auto parameter : parameters )
 			{
 				using Argument = std::remove_cvref_t< typename[:std::meta::type_of( parameter ):] >;
-				JSValueConst value { parameter_index < effective_count ? args[ parameter_index ] : JS_UNDEFINED };
-				const auto match { matchFromJS< Argument >( ctx, value ) };
+				const JSValueConst value { parameter_index < effective_count ? args[ parameter_index ] : JS_UNDEFINED };
 
-				if ( match == ConversionMatch::none )
-				{
-					matches = false;
-					break;
-				}
+				rank = std::min( rank, matchFromJS< Argument >( ctx, value ) );
+				if ( rank == ConversionMatch::none ) break;
 
-				if ( match == ConversionMatch::coercible ) is_exact = false;
 				++parameter_index;
 			}
-
-			if ( !matches ) continue;
-
-			if ( is_exact )
-			{
-				exact_selected = candidate_index;
-				++exact_matches;
-			}
-			else
-			{
-				coercible_selected = candidate_index;
-				++coercible_matches;
-			}
 		}
 
-		if ( exact_matches > 1 || ( exact_matches == 0 && coercible_matches > 1 ) )
+		const auto best { std::ranges::max( ranks ) };
+		const auto best_count { std::ranges::count( ranks, best ) };
+		const auto context { IDHANJSRuntime::fromContext( ctx )->sharedContext() };
+
+		if ( best == ConversionMatch::none )
 		{
-			JS_ThrowTypeError( ctx, "Ambiguous constructor call for %s", class_name );
-
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
+			const auto message { std::format( "No matching constructor for {}", class_name ) };
+			return std::unexpected { JSException::typeError( context, message.c_str() ) };
 		}
 
-		const auto selected { exact_matches == 1 ? exact_selected : coercible_selected };
-
-		if ( !selected.has_value() )
+		if ( best_count > 1 )
 		{
-			JS_ThrowTypeError( ctx, "No matching constructor for %s", class_name );
-
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
+			const auto message { std::format( "Ambiguous constructor call for {}", class_name ) };
+			return std::unexpected { JSException::typeError( context, message.c_str() ) };
 		}
 
+		const auto selected { static_cast< std::size_t >( std::ranges::find( ranks, best ) - ranks.begin() ) };
 		index = 0;
 
 		template for ( constexpr auto constructor : constructors )
 		{
-			if ( selected.value() == index++ ) return allocJSObjectConverted< T, constructor >( ctx, argc, args );
+			if ( index++ == selected ) return constructFromArgs< T, constructor >( ctx, argc, args );
 		}
 
-		JS_ThrowInternalError( ctx, "Invalid constructor selection for %s", class_name );
-
-		return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
+		std::unreachable();
 	}
 }
 

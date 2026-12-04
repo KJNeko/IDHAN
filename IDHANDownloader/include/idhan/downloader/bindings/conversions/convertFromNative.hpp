@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "convertFromJS.hpp"
-#include "fgl/defines.hpp"
 #include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
@@ -115,11 +114,7 @@ JSValue convertFromNative( JSContext* ctx, T&& value )
 	{
 		return JS_NewBool( ctx, value );
 	}
-	else if constexpr ( std::floating_point< CleanT > )
-	{
-		return JS_NewFloat64( ctx, static_cast< double >( value ) );
-	}
-	else if constexpr ( std::same_as< CleanT, std::uint64_t > )
+	else if constexpr ( std::floating_point< CleanT > || std::same_as< CleanT, std::uint64_t > )
 	{
 		return JS_NewFloat64( ctx, static_cast< double >( value ) );
 	}
@@ -139,8 +134,6 @@ JSValue convertFromNative( JSContext* ctx, T&& value )
 	{
 		static_assert( false, missingConverterMessage< CleanT >() );
 	}
-
-	FGL_UNREACHABLE();
 }
 
 } // namespace idhan::js

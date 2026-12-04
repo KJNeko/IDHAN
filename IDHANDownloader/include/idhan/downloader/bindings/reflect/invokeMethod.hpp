@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <expected>
 #include <memory>
 #include <meta>
 #include <type_traits>
@@ -9,6 +10,7 @@
 #include "BindingHandle.hpp"
 #include "PromiseResult.hpp"
 #include "alloc.hpp"
+#include "arguments.hpp"
 #include "callback.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromJS.hpp"
@@ -32,99 +34,75 @@ consteval std::size_t methodReceiverParameterCount( std::meta::info member )
 	return std::meta::dealias( std::meta::type_of( parameters.front() ) ) == std::meta::dealias( ^^Receiver ) ? 1 : 0;
 }
 
-template < std::meta::info member, typename T, typename... Arguments >
-auto callNative( T* instance, Arguments&&... arguments )
+consteval bool isInstanceMethod( const std::meta::info member )
 {
-	if constexpr ( !std::meta::is_class_member( member ) || std::meta::is_static_member( member ) )
+	return std::meta::is_class_member( member ) && !std::meta::is_static_member( member );
+}
+
+template < std::meta::info member, typename T, typename... Arguments >
+auto callNative( const std::shared_ptr< T >& instance, Arguments&&... arguments )
+{
+	if constexpr ( isInstanceMethod( member ) )
+	{
+		return instance.get()->[:member:]( std::forward< Arguments >( arguments )... );
+	}
+	else
 	{
 		return [:member:]( std::forward< Arguments >( arguments )... );
 	}
-	else
-	{
-		return instance->[:member:]( std::forward< Arguments >( arguments )... );
-	}
 }
 
-template < typename T, std::meta::info member, std::size_t ParamIndex = 0, typename... Converted >
-JSValue invokeMethodConverted(
-	JSContext* ctx,
-	const std::shared_ptr< T >& instance,
-	int argument_count,
-	JSValueConst* arguments,
-	Converted&&... converted )
+template < std::meta::info member, typename T, typename... Arguments >
+JSValue callNativeToJS( JSContext* ctx, const std::shared_ptr< T >& instance, Arguments&&... arguments )
 {
-	constexpr auto return_type { returnTypeOf( member ) };
-	constexpr auto parameters { std::define_static_array( std::meta::parameters_of( member ) ) };
-	constexpr auto receiver_count { methodReceiverParameterCount( member ) };
+	constexpr auto return_type { std::meta::return_type_of( member ) };
 
-	if constexpr ( ParamIndex == parameters.size() )
+	if constexpr ( return_type == ^^void )
 	{
-		if constexpr ( return_type == ^^void )
-		{
-			callNative< member >( instance.get(), std::forward< Converted >( converted )... );
-			return JS_UNDEFINED;
-		}
-		else if constexpr ( isCoroutineType( return_type ) )
-		{
-			static_assert(
-				!hasReferenceParameter( member ),
-				"Bound coroutines must take parameters by value; references would dangle once the call returns" );
+		callNative< member >( instance, std::forward< Arguments >( arguments )... );
+		return JS_UNDEFINED;
+	}
+	else if constexpr ( isCoroutineType( return_type ) )
+	{
+		static_assert(
+			!hasReferenceParameter( member ),
+			"Bound coroutines must take parameters by value; references would dangle once the call returns" );
 
-			auto ret { callNative< member >( instance.get(), std::forward< Converted >( converted )... ) };
+		auto ret { callNative< member >( instance, std::forward< Arguments >( arguments )... ) };
 
-			return startPromise( ctx, std::move( ret ), std::shared_ptr< const void > { instance } );
-		}
-		else
-		{
-			auto ret { callNative< member >( instance.get(), std::forward< Converted >( converted )... ) };
-
-			return convertFromNative( ctx, std::move( ret ) );
-		}
+		return startPromise( ctx, std::move( ret ), std::shared_ptr< const void > { instance } );
 	}
 	else
 	{
-		// Grab argument type
-		using Argument = std::remove_cvref_t< typename[:std::meta::type_of( parameters[ ParamIndex ] ):] >;
-
-		// Missing optional arguments are converted from undefined.
-		constexpr auto argument_index { ParamIndex - receiver_count };
-		const JSValueConst value {
-			argument_index < static_cast< std::size_t >( argument_count ) ? arguments[ argument_index ] : JS_UNDEFINED
-		};
-
-		auto argument_e { convertFromJS< Argument >( ctx, value ) };
-
-		if ( !argument_e.has_value() ) return std::move( argument_e.error() ).raise( ctx );
-
-		return invokeMethodConverted< T, member, ParamIndex + 1 >(
-			ctx,
-			instance,
-			argument_count,
-			arguments,
-			std::forward< Converted >( converted )...,
-			std::move( *argument_e ) );
+		return convertFromNative( ctx, callNative< member >( instance, std::forward< Arguments >( arguments )... ) );
 	}
 }
 
 template < typename T, std::meta::info member >
-JSValue invokeMethodArguments(
+std::expected< JSValue, JSException > invokeMethodArguments(
 	JSContext* ctx,
 	JSValueConst this_value,
 	int argument_count,
 	JSValueConst* arguments,
 	const std::shared_ptr< T >& instance )
 {
-	if constexpr ( methodReceiverParameterCount( member ) != 0 )
+	using Result = std::expected< JSValue, JSException >;
+
+	const auto call {
+		[ ctx, &instance ]< typename... Arguments >( Arguments&&... converted )
+		{ return callNativeToJS< member >( ctx, instance, std::forward< Arguments >( converted )... ); }
+	};
+
+	if constexpr ( methodReceiverParameterCount( member ) == 0 )
 	{
-		auto receiver_e { JSObject::fromValue( JSValueHandle::duplicateOf( ctx, this_value ) ) };
-
-		if ( !receiver_e ) return std::move( receiver_e.error() ).raise( ctx );
-
-		return invokeMethodConverted< T, member, 1 >( ctx, instance, argument_count, arguments, *receiver_e );
+		return callWithJSArguments< Result, member, 0 >( ctx, argument_count, arguments, call );
 	}
 	else
 	{
-		return invokeMethodConverted< T, member >( ctx, instance, argument_count, arguments );
+		auto receiver_e { JSObject::fromValue( JSValueHandle::duplicateOf( ctx, this_value ) ) };
+		if ( !receiver_e ) return std::unexpected { std::move( receiver_e.error() ) };
+
+		return callWithJSArguments< Result, member, 1 >( ctx, argument_count, arguments, call, *receiver_e );
 	}
 }
 
@@ -136,14 +114,13 @@ JSValue invokeMethodWithInstance(
 	JSValueConst* arguments,
 	const std::shared_ptr< T >& instance )
 {
-	constexpr auto required_count { requiredArgumentCount( member ) - methodReceiverParameterCount( member ) };
-	if ( argument_count < static_cast< int >( required_count ) )
-		return JS_ThrowTypeError(
-			ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count );
+	auto count_e { checkArgumentCount< member, methodReceiverParameterCount( member ) >( ctx, argument_count ) };
+	if ( !count_e ) return std::move( count_e.error() ).raise( ctx );
 
-	auto result { invokeMethodArguments< T, member >( ctx, this_value, argument_count, arguments, instance ) };
-	if constexpr ( !std::meta::annotations_of_with_type( member, ^^PromiseResult ).empty() )
-		return promiseBindingResult( ctx, result );
+	auto result_e { invokeMethodArguments< T, member >( ctx, this_value, argument_count, arguments, instance ) };
+	const JSValue result { result_e ? *result_e : std::move( result_e.error() ).raise( ctx ) };
+
+	if constexpr ( hasAnnotation< PromiseResult >( member ) ) return promiseBindingResult( ctx, result );
 
 	return result;
 }
@@ -151,7 +128,7 @@ JSValue invokeMethodWithInstance(
 template < typename T, std::meta::info member >
 JSValue invokeMethodUnchecked( JSContext* ctx, JSValueConst this_value, int argument_count, JSValueConst* arguments )
 {
-	if constexpr ( std::meta::is_class_member( member ) && !std::meta::is_static_member( member ) )
+	if constexpr ( isInstanceMethod( member ) )
 	{
 		auto* handle { bindingHandle< T >( ctx, this_value ) };
 		if ( handle == nullptr ) return JS_EXCEPTION;

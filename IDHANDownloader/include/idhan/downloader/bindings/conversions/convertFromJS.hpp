@@ -43,18 +43,20 @@ std::expected< T, JSException > convertFromJS( JSContext* ctx, JSValueConst valu
 	{
 		if ( !JS_IsBool( value ) )
 		{
-			JS_ThrowTypeError( ctx, "Expected boolean." );
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
+			return std::unexpected {
+				JSException::typeError( IDHANJSRuntime::fromContext( ctx )->sharedContext(), "Expected boolean." )
+			};
 		}
 
 		return JS_ToBool( ctx, value ) != 0;
 	}
-	else if constexpr ( std::integral< CleanT > )
+	else if constexpr ( std::integral< CleanT > || std::floating_point< CleanT > )
 	{
 		if ( !JS_IsNumber( value ) )
 		{
-			JS_ThrowTypeError( ctx, "Expected number." );
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
+			return std::unexpected {
+				JSException::typeError( IDHANJSRuntime::fromContext( ctx )->sharedContext(), "Expected number." )
+			};
 		}
 
 		double number {};
@@ -62,25 +64,15 @@ std::expected< T, JSException > convertFromJS( JSContext* ctx, JSValueConst valu
 		if ( JS_ToFloat64( ctx, &number, value ) < 0 )
 			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
 
-		if ( !isValidIntegralNumber< CleanT >( number ) )
+		if constexpr ( std::integral< CleanT > )
 		{
-			JS_ThrowTypeError( ctx, "Expected an integer within the target type's range." );
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
+			if ( !isValidIntegralNumber< CleanT >( number ) )
+			{
+				return std::unexpected { JSException::typeError(
+					IDHANJSRuntime::fromContext( ctx )->sharedContext(),
+					"Expected an integer within the target type's range." ) };
+			}
 		}
-
-		return static_cast< CleanT >( number );
-	}
-	else if constexpr ( std::floating_point< CleanT > )
-	{
-		if ( !JS_IsNumber( value ) )
-		{
-			JS_ThrowTypeError( ctx, "Expected number." );
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
-		}
-
-		double number {};
-		if ( JS_ToFloat64( ctx, &number, value ) < 0 )
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
 
 		return static_cast< CleanT >( number );
 	}
@@ -137,12 +129,6 @@ std::expected< T, JSException > convertFromJS( JSContext* ctx, JSValueConst valu
 	else if constexpr ( std::same_as< CleanT, JSValueHandle > )
 	{
 		return JSValueHandle::duplicateOf( ctx, value );
-	}
-	else if constexpr ( std::same_as< CleanT, std::optional< JSValueHandle > > )
-	{
-		if ( JS_IsUndefined( value ) ) return std::nullopt;
-
-		return std::optional< JSValueHandle > { JSValueHandle::duplicateOf( ctx, value ) };
 	}
 	else if constexpr ( isSharedPtrType( ^^CleanT ) )
 	{

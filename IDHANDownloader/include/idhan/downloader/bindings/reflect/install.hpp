@@ -27,9 +27,7 @@ std::expected< void, JSException > installGlobalMethods( const std::shared_ptr< 
 
 	template for ( constexpr auto member : getPublicMembers( scope ) )
 	{
-		static constexpr auto annotations {
-			std::define_static_array( std::meta::annotations_of_with_type( member, ^^globalMethod ) )
-		};
+		static constexpr auto annotations { annotationsOf< globalMethod >( member ) };
 
 		template for ( constexpr auto annotation : annotations )
 		{
@@ -51,11 +49,10 @@ template < typename T >
 std::expected< void, JSException > installClassBindings(
 	const std::shared_ptr< IDHANJSRuntime >& runtime,
 	JSCFunction* constructor_callback,
-	int constructor_length = static_cast< int >( constructorLength< T >() ) )
+	int constructor_length = static_cast< int >( constructorLength( ^^T ) ) )
 {
 	static_assert( std::is_class_v< T >, "Class bindings must be installed from a class" );
-	static_assert(
-		getBindingBases( ^^T ).empty(), "JavaScript binding classes cannot inherit from other binding classes" );
+	static_assert( !hasBindingBase( ^^T ), "JavaScript binding classes cannot inherit from other binding classes" );
 	const auto class_name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
 	auto class_id_e { registerBindingClass< T >( runtime, class_name ) };
 
@@ -76,7 +73,7 @@ std::expected< void, JSException > installClassBindings(
 
 	auto& constructor { *constructor_e };
 
-	auto bindings_e { installPrototypeBindings< T, true >( prototype, &constructor ) };
+	auto bindings_e { installPrototypeBindings< T >( prototype, constructor ) };
 
 	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
 

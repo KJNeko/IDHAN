@@ -17,15 +17,6 @@
 namespace idhan::js
 {
 
-consteval bool isSpecializationOf( const std::meta::info type, const std::meta::info templ )
-{
-	const auto clean { std::meta::dealias( std::meta::remove_cvref( type ) ) };
-
-	if ( !std::meta::has_template_arguments( clean ) ) return false;
-
-	return std::meta::template_of( clean ) == templ;
-}
-
 consteval bool isSharedPtrType( const std::meta::info type )
 {
 	return isSpecializationOf( type, ^^std::shared_ptr );
@@ -33,11 +24,17 @@ consteval bool isSharedPtrType( const std::meta::info type )
 
 consteval bool hasBindingAnnotation( const std::meta::info member )
 {
-	if ( !std::meta::annotations_of_with_type( member, ^^Getter ).empty() ) return true;
+	return hasAnnotation< Getter >( member ) || hasAnnotation< Setter >( member ) || hasAnnotation< Method >( member );
+}
 
-	if ( !std::meta::annotations_of_with_type( member, ^^Setter ).empty() ) return true;
+consteval bool hasBindingMembers( const std::meta::info type )
+{
+	for ( const auto member : getPublicMembers( type ) )
+	{
+		if ( hasBindingAnnotation( member ) ) return true;
+	}
 
-	return !std::meta::annotations_of_with_type( member, ^^Method ).empty();
+	return false;
 }
 
 //! A non-template class with at least one annotated member is wrapped as a JS object.
@@ -51,26 +48,17 @@ consteval bool isBindingClass( const std::meta::info type )
 
 	if ( !std::meta::is_complete_type( clean ) ) return false;
 
-	for ( const auto member : getPublicMembers( clean ) )
+	return hasBindingMembers( clean );
+}
+
+consteval bool hasBindingBase( const std::meta::info type )
+{
+	for ( const auto base : std::meta::bases_of( type, std::meta::access_context::current() ) )
 	{
-		if ( hasBindingAnnotation( member ) ) return true;
+		if ( isBindingClass( std::meta::type_of( base ) ) ) return true;
 	}
 
 	return false;
-}
-
-consteval auto getBindingBases( const std::meta::info type )
-{
-	std::vector< std::meta::info > bases;
-
-	for ( const auto base : std::meta::bases_of( type, std::meta::access_context::current() ) )
-	{
-		const auto base_type { std::meta::type_of( base ) };
-
-		if ( isBindingClass( base_type ) ) bases.push_back( base_type );
-	}
-
-	return std::define_static_array( bases );
 }
 
 consteval bool isCoroutineType( const std::meta::info type )
@@ -113,7 +101,7 @@ consteval std::string_view bindingClassProblem( const std::meta::info type )
 			name + " is a template specialization; only non-template classes are bound as JS objects." );
 	}
 
-	if ( !isBindingClass( clean ) )
+	if ( !hasBindingMembers( clean ) )
 	{
 		return std::define_static_string(
 			name + " has no Getter, Setter or Method members, so it is not a bound JS class." );
@@ -122,19 +110,15 @@ consteval std::string_view bindingClassProblem( const std::meta::info type )
 	return {};
 }
 
-consteval bool isGetterDataMember( const std::meta::info member )
-{
-	if ( !std::meta::is_nonstatic_data_member( member ) ) return false;
-
-	return !std::meta::annotations_of_with_type( member, ^^Getter ).empty();
-}
-
 //! Data-member getters holding a bound object return the same wrapper on every read.
 consteval bool isCachedMember( const std::meta::info member )
 {
-	if ( !isGetterDataMember( member ) ) return false;
+	if ( !std::meta::is_nonstatic_data_member( member ) ) return false;
 
-	return isSharedPtrType( std::meta::type_of( member ) );
+	const bool is_getter { hasAnnotation< Getter >( member ) };
+	const bool holds_object { isSharedPtrType( std::meta::type_of( member ) ) };
+
+	return is_getter && holds_object;
 }
 
 consteval auto cachedMembers( const std::meta::info type )

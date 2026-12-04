@@ -11,11 +11,14 @@ struct PromiseResult
 
 inline JSValue promiseBindingResult( JSContext* ctx, JSValue result )
 {
-	if ( !JS_IsException( result ) && static_cast< int >( JS_PromiseState( ctx, result ) ) >= 0 ) return result;
+	const bool is_exception { JS_IsException( result ) != 0 };
+	const bool is_promise { !is_exception && static_cast< int >( JS_PromiseState( ctx, result ) ) >= 0 };
+
+	if ( is_promise ) return result;
 
 	const auto context { IDHANJSRuntime::fromContext( ctx )->sharedContext() };
-	if ( JS_IsException( result ) )
-		return completePromise( context, std::unexpected { JSException::take( context ) } ).release();
+
+	if ( is_exception ) return completePromise( context, std::unexpected { JSException::take( context ) } ).release();
 
 	return completePromise( context, JSValueHandle { context, result } ).release();
 }

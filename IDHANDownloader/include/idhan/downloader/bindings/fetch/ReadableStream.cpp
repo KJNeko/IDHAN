@@ -119,16 +119,10 @@ static std::expected< void, JSException > installStreamIterator(
 	const std::shared_ptr< IDHANJSRuntime >& runtime,
 	const JSAtom async_iterator )
 {
-	auto class_e { registerBindingClass< ReadableStreamIterator >( runtime, "ReadableStream Iterator" ) };
-	if ( !class_e.has_value() ) return std::unexpected { std::move( class_e.error() ) };
-
 	auto prototype_e { JSObject::create( runtime->sharedContext() ) };
 	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
 
 	auto& prototype { *prototype_e };
-	auto methods_e { installPrototypeBindings< ReadableStreamIterator >( prototype ) };
-	if ( !methods_e.has_value() ) return std::unexpected { std::move( methods_e.error() ) };
-
 	auto self_e { JSFunc::create( runtime->sharedContext(), "[Symbol.asyncIterator]", iteratorSelf, 0 ) };
 	if ( !self_e.has_value() ) return std::unexpected { std::move( self_e.error() ) };
 
@@ -136,8 +130,7 @@ static std::expected< void, JSException > installStreamIterator(
 	auto defined_e { prototype.defineProperty( async_iterator, self, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE ) };
 	if ( !defined_e.has_value() ) return std::unexpected { std::move( defined_e.error() ) };
 
-	const auto& class_id { *class_e };
-	return runtime->setClassProto( class_id, prototype );
+	return installPrototypeClass< ReadableStreamIterator >( runtime, "ReadableStream Iterator", prototype );
 }
 
 std::expected< void, JSException > ReadableStream::install( const std::shared_ptr< IDHANJSRuntime >& runtime )

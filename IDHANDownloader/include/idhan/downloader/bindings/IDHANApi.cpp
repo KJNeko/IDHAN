@@ -71,19 +71,8 @@ std::expected< void, JSException > installIDHANApi(
 	const std::shared_ptr< IDHANJSRuntime >& runtime,
 	UrlStateLookup lookup )
 {
-	auto class_e { registerBindingClass< IDHANApi >( runtime, "IDHAN" ) };
+	auto class_e { installPrototypeClass< IDHANApi >( runtime, "IDHAN" ) };
 	if ( !class_e.has_value() ) return std::unexpected { std::move( class_e.error() ) };
-
-	const auto class_id { *class_e };
-	auto prototype_e { JSObject::create( runtime->sharedContext() ) };
-	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
-
-	const auto& prototype { *prototype_e };
-	auto methods_e { installPrototypeBindings< IDHANApi >( prototype ) };
-	if ( !methods_e.has_value() ) return std::unexpected { std::move( methods_e.error() ) };
-
-	auto proto_e { runtime->setClassProto( class_id, prototype ) };
-	if ( !proto_e.has_value() ) return std::unexpected { std::move( proto_e.error() ) };
 
 	auto instance_e { JSObject::fromValue( runtime->wrap(
 		js::convertFromNative( runtime->context(), std::make_shared< IDHANApi >( std::move( lookup ) ) ) ) ) };

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
+#include <cstddef>
 #include <memory>
 #include <meta>
 #include <stdexcept>
@@ -20,21 +22,6 @@
 namespace idhan::js
 {
 
-consteval auto getMethodAnnotations( const std::meta::info info )
-{
-	return std::define_static_array( std::meta::annotations_of_with_type( info, ^^::idhan::js::Method ) );
-}
-
-consteval auto getSetterAnnotations( const std::meta::info info )
-{
-	return std::define_static_array( std::meta::annotations_of_with_type( info, ^^::idhan::js::Setter ) );
-}
-
-consteval auto getGetterAnnotations( const std::meta::info info )
-{
-	return std::define_static_array( std::meta::annotations_of_with_type( info, ^^::idhan::js::Getter ) );
-}
-
 consteval bool hasDuplicateMethodNames( const std::meta::info type )
 {
 	std::vector< std::string_view > names;
@@ -42,7 +29,7 @@ consteval bool hasDuplicateMethodNames( const std::meta::info type )
 
 	for ( const auto member : getPublicMembers( type ) )
 	{
-		for ( const auto annotation : getMethodAnnotations( member ) )
+		for ( const auto annotation : annotationsOf< Method >( member ) )
 		{
 			const auto method { std::meta::extract< Method >( annotation ) };
 			const std::string_view name { method.m_name };
@@ -66,38 +53,33 @@ consteval bool hasDuplicateMethodNames( const std::meta::info type )
 	return false;
 }
 
-consteval bool hasStaticMethodBindingsWithoutReceiver( const std::meta::info type )
+consteval bool isConstructorMethod( const std::meta::info member )
+{
+	return std::meta::is_static_member( member ) && methodReceiverParameterCount( member ) == 0;
+}
+
+consteval bool hasConstructorMethods( const std::meta::info type )
 {
 	for ( const auto member : getPublicMembers( type ) )
 	{
-		if ( std::meta::annotations_of_with_type( member, ^^Method ).empty() ) continue;
-
-		if ( std::meta::is_static_member( member ) && methodReceiverParameterCount( member ) == 0 ) return true;
+		if ( hasAnnotation< Method >( member ) && isConstructorMethod( member ) ) return true;
 	}
 
 	return false;
 }
 
 template < typename T, std::meta::info member >
-std::expected< void, JSException > installMethodBindings( const JSObject& proto, const JSFunc* constructor )
+std::expected< void, JSException > installMethodBindings( const JSObject& proto, const JSObject& constructor )
 {
-	static constexpr auto annotations { getMethodAnnotations( member ) };
+	static constexpr auto annotations { annotationsOf< Method >( member ) };
 
 	template for ( constexpr auto annotation : annotations )
 	{
-		constexpr auto method { std::meta::extract< Method >( annotation ) };
 		static_assert( std::meta::is_function( member ), "Method must be on a function" );
-		constexpr auto receiver_count { methodReceiverParameterCount( member ) };
-		constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
+		constexpr auto method { std::meta::extract< Method >( annotation ) };
+		constexpr auto required_count { requiredArgumentCount( member ) - methodReceiverParameterCount( member ) };
 
-		constexpr bool static_method { std::meta::is_static_member( member ) && receiver_count == 0 };
-		if constexpr ( static_method )
-		{
-			if ( constructor == nullptr )
-				return std::unexpected { JSException { "Static binding method requires a constructor" } };
-		}
-
-		const JSObject& target { static_method ? *constructor : proto };
+		const JSObject& target { isConstructorMethod( member ) ? constructor : proto };
 		auto function_e { JSFunc::create(
 			target.context(), method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) ) };
 		if ( !function_e ) return std::unexpected { std::move( function_e.error() ) };
@@ -123,92 +105,46 @@ std::expected< void, JSException > installMethodBindings( const JSObject& proto,
 	return {};
 }
 
-template < typename T, std::meta::info member >
-std::expected< void, JSException > installGetterBindings( const JSObject& proto )
+template < typename T, std::meta::info member, typename Accessor >
+std::expected< void, JSException > installAccessorBindings( const JSObject& proto )
 {
-	static constexpr auto annotations { getGetterAnnotations( member ) };
+	static constexpr auto annotations { annotationsOf< Accessor >( member ) };
+	constexpr bool is_getter { std::same_as< Accessor, Getter > };
+	constexpr std::size_t parameter_count { is_getter ? 0 : 1 };
 
 	template for ( constexpr auto annotation : annotations )
 	{
-		constexpr auto getter { std::meta::extract< Getter >( annotation ) };
+		constexpr auto accessor { std::meta::extract< Accessor >( annotation ) };
+		JSCFunction* callback {};
 
 		if constexpr ( std::meta::is_function( member ) )
 		{
-			// if getter is on a function we'll treat that as the get method for the value
-			static_assert( std::meta::parameters_of( member ).empty(), "Getter must have no parameters" );
-			auto function_e { JSFunc::create( proto.context(), getter.m_name, invokeMethod< T, member >, 0 ) };
-
-			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
-
-			auto& function { *function_e };
-			auto getter_result_e { proto.defineGetter( getter.m_name, function ) };
-
-			if ( !getter_result_e.has_value() ) return std::unexpected { std::move( getter_result_e.error() ) };
+			static_assert(
+				std::meta::parameters_of( member ).size() == parameter_count,
+				"Getter functions take no parameters and setter functions take one" );
+			callback = invokeMethod< T, member >;
+		}
+		else if constexpr ( std::meta::is_nonstatic_data_member( member ) && is_getter )
+		{
+			callback = invokeGenericGetMember< T, member >;
 		}
 		else if constexpr ( std::meta::is_nonstatic_data_member( member ) )
 		{
-			// if getter is on a data member then we need to use a conversion generic function
-
-			auto function_e {
-				JSFunc::create( proto.context(), getter.m_name, invokeGenericGetMember< T, member >, 0 )
-			};
-
-			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
-
-			auto& function { *function_e };
-
-			auto getter_result_e { proto.defineGetter( getter.m_name, function ) };
-
-			if ( !getter_result_e.has_value() ) return std::unexpected { std::move( getter_result_e.error() ) };
+			callback = invokeGenericSetMember< T, member >;
 		}
 		else
 		{
-			static_assert( false, "Getter must be on a function or nonstatic data member" );
+			static_assert( false, "Getter and Setter must be on a function or nonstatic data member" );
 		}
-	}
 
-	return {};
-}
+		auto function_e {
+			JSFunc::create( proto.context(), accessor.m_name, callback, static_cast< int >( parameter_count ) )
+		};
+		if ( !function_e ) return std::unexpected { std::move( function_e.error() ) };
 
-template < typename T, std::meta::info member >
-std::expected< void, JSException > installSetterBindings( const JSObject& proto )
-{
-	static constexpr auto annotations { getSetterAnnotations( member ) };
-
-	template for ( constexpr auto annotation : annotations )
-	{
-		constexpr auto setter { std::meta::extract< Setter >( annotation ) };
-		if constexpr ( std::meta::is_function( member ) )
-		{
-			static_assert( std::meta::parameters_of( member ).size() == 1, "Setter must have one parameter" );
-
-			auto function_e { JSFunc::create( proto.context(), setter.m_name, invokeMethod< T, member >, 1 ) };
-
-			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
-
-			auto& function { *function_e };
-			auto setter_result_e { proto.defineSetter( setter.m_name, function ) };
-
-			if ( !setter_result_e.has_value() ) return std::unexpected { std::move( setter_result_e.error() ) };
-		}
-		else if constexpr ( std::meta::is_nonstatic_data_member( member ) )
-		{
-			auto function_e {
-				JSFunc::create( proto.context(), setter.m_name, invokeGenericSetMember< T, member >, 1 )
-			};
-
-			if ( !function_e.has_value() ) return std::unexpected { std::move( function_e.error() ) };
-
-			auto& function { *function_e };
-
-			auto setter_result_e { proto.defineSetter( setter.m_name, function ) };
-
-			if ( !setter_result_e.has_value() ) return std::unexpected { std::move( setter_result_e.error() ) };
-		}
-		else
-		{
-			static_assert( false, "Setter must be on a function or nonstatic data member" );
-		}
+		auto defined_e { is_getter ? proto.defineGetter( accessor.m_name, *function_e ) :
+		                             proto.defineSetter( accessor.m_name, *function_e ) };
+		if ( !defined_e ) return std::unexpected { std::move( defined_e.error() ) };
 	}
 
 	return {};
@@ -236,31 +172,58 @@ inline std::expected< void, JSException > exposeBindingConstructor(
 	return global.defineProperty( class_name, constructor );
 }
 
-// Omit the constructor only for bindings without static methods exposed on the constructor.
-template < typename T, bool HasConstructor = false >
-std::expected< void, JSException > installPrototypeBindings(
-	const JSObject& proto,
-	const JSFunc* constructor = nullptr )
+template < typename T >
+std::expected< void, JSException > installPrototypeBindings( const JSObject& proto, const JSObject& constructor )
 {
 	static_assert( !hasDuplicateMethodNames( ^^T ), "JavaScript method names must be unique within a class" );
-	static_assert(
-		HasConstructor || !hasStaticMethodBindingsWithoutReceiver( ^^T ),
-		"Static JavaScript methods require a class constructor" );
 
 	template for ( constexpr auto member : getPublicMembers( ^^T ) )
 	{
 		auto methods_e { installMethodBindings< T, member >( proto, constructor ) };
-
 		if ( !methods_e.has_value() ) return std::unexpected { std::move( methods_e.error() ) };
-		auto getters_e { installGetterBindings< T, member >( proto ) };
 
+		auto getters_e { installAccessorBindings< T, member, Getter >( proto ) };
 		if ( !getters_e.has_value() ) return std::unexpected { std::move( getters_e.error() ) };
-		auto setters_e { installSetterBindings< T, member >( proto ) };
 
+		auto setters_e { installAccessorBindings< T, member, Setter >( proto ) };
 		if ( !setters_e.has_value() ) return std::unexpected { std::move( setters_e.error() ) };
 	}
 
 	return {};
+}
+
+template < typename T >
+std::expected< void, JSException > installPrototypeBindings( const JSObject& proto )
+{
+	static_assert( !hasConstructorMethods( ^^T ), "Static JavaScript methods require a class constructor" );
+
+	return installPrototypeBindings< T >( proto, proto );
+}
+
+template < typename T >
+std::expected< void, JSException > installPrototypeClass(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	const char* name,
+	const JSObject& prototype )
+{
+	auto class_id_e { registerBindingClass< T >( runtime, name ) };
+	if ( !class_id_e.has_value() ) return std::unexpected { std::move( class_id_e.error() ) };
+
+	auto bindings_e { installPrototypeBindings< T >( prototype ) };
+	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
+
+	return runtime->setClassProto( *class_id_e, prototype );
+}
+
+template < typename T >
+std::expected< void, JSException > installPrototypeClass(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	const char* name )
+{
+	auto prototype_e { JSObject::create( runtime->sharedContext() ) };
+	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
+
+	return installPrototypeClass< T >( runtime, name, *prototype_e );
 }
 
 } // namespace idhan::js

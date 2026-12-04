@@ -78,18 +78,8 @@ std::string Crypto::randomUUID() const
 
 std::expected< void, JSException > installCrypto( const std::shared_ptr< IDHANJSRuntime >& runtime )
 {
-	auto algorithm_class_e { registerBindingClass< KeyAlgorithm >( runtime, "KeyAlgorithm" ) };
-	if ( !algorithm_class_e.has_value() ) return std::unexpected { std::move( algorithm_class_e.error() ) };
-
-	auto algorithm_prototype_e { JSObject::create( runtime->sharedContext() ) };
-	if ( !algorithm_prototype_e.has_value() ) return std::unexpected { std::move( algorithm_prototype_e.error() ) };
-
-	const auto& algorithm_prototype { *algorithm_prototype_e };
-	auto algorithm_bindings_e { installPrototypeBindings< KeyAlgorithm >( algorithm_prototype ) };
-	if ( !algorithm_bindings_e.has_value() ) return std::unexpected { std::move( algorithm_bindings_e.error() ) };
-
-	auto algorithm_proto_e { runtime->setClassProto( *algorithm_class_e, algorithm_prototype ) };
-	if ( !algorithm_proto_e.has_value() ) return std::unexpected { std::move( algorithm_proto_e.error() ) };
+	auto algorithm_e { installPrototypeClass< KeyAlgorithm >( runtime, "KeyAlgorithm" ) };
+	if ( !algorithm_e.has_value() ) return std::unexpected { std::move( algorithm_e.error() ) };
 
 	auto key_e { installClassBindings< CryptoKey >( runtime ) };
 	if ( !key_e.has_value() ) return std::unexpected { std::move( key_e.error() ) };

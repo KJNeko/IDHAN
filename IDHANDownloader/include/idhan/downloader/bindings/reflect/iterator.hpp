@@ -14,11 +14,6 @@ std::expected< void, JSException > installIteratorBindings(
 	JSAtom tag_atom,
 	const char* name )
 {
-	auto class_id_e { registerBindingClass< T >( runtime, name ) };
-
-	if ( !class_id_e.has_value() ) return std::unexpected { std::move( class_id_e.error() ) };
-
-	const auto& class_id { *class_id_e };
 	auto array_e { JSArray::create( runtime->sharedContext() ) };
 
 	if ( !array_e.has_value() ) return std::unexpected { std::move( array_e.error() ) };
@@ -50,17 +45,11 @@ std::expected< void, JSException > installIteratorBindings(
 	if ( !proto_e.has_value() ) return std::unexpected { std::move( proto_e.error() ) };
 
 	auto& proto { *proto_e };
-	auto bindings_e { installPrototypeBindings< T >( proto ) };
-
-	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
 	auto tag_result_e { proto.defineTag( tag_atom, name ) };
 
 	if ( !tag_result_e.has_value() ) return std::unexpected { std::move( tag_result_e.error() ) };
-	auto class_proto_e { runtime->setClassProto( class_id, proto ) };
 
-	if ( !class_proto_e.has_value() ) return std::unexpected { std::move( class_proto_e.error() ) };
-
-	return {};
+	return installPrototypeClass< T >( runtime, name, proto );
 }
 
 } // namespace idhan::js

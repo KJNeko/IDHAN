@@ -11,21 +11,8 @@ inline std::expected< ScopedJSAtom, JSException > wellKnownSymbol(
 	const std::shared_ptr< JSContext >& context,
 	WellKnownSymbol key )
 {
-	const char* name {};
-	switch ( key )
-	{
-		case WellKnownSymbol::iterator:
-			name = "iterator";
-			break;
-		case WellKnownSymbol::asyncIterator:
-			name = "asyncIterator";
-			break;
-		case WellKnownSymbol::toStringTag:
-			name = "toStringTag";
-			break;
-		case WellKnownSymbol::none:
-			return std::unexpected { JSException { "Expected a well-known symbol" } };
-	}
+	const char* name { wellKnownSymbolName( key ) };
+	if ( name == nullptr ) return std::unexpected { JSException { "Expected a well-known symbol" } };
 
 	auto global_e { JSObject::global( context ) };
 	if ( !global_e ) return std::unexpected { std::move( global_e.error() ) };
