@@ -9,9 +9,10 @@
 #include <meta>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
-#include "BindingClassID.hpp"
 #include "BindingHandle.hpp"
+#include "Constructor.hpp"
 #include "arguments.hpp"
 #include "callback.hpp"
 #include "helpers.hpp"
@@ -22,25 +23,48 @@
 namespace idhan::js
 {
 
-template < typename T >
-void markBinding( JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark )
+consteval auto getConstructorBindings( const std::meta::info type )
 {
-	const auto* handle { bindingHandle< T >( value ) };
+	std::vector< std::meta::info > constructors;
 
-	if ( handle == nullptr ) return;
-
-	for ( const auto& cached : handle->m_cached ) cached.mark( runtime, mark );
-
-	if constexpr ( requires( const T& instance ) { instance.markJSValues( runtime, mark ); } )
+	for ( const auto member : getPublicMembers( type ) )
 	{
-		handle->m_instance->markJSValues( runtime, mark );
+		if ( !std::meta::is_constructor( member ) ) continue;
+
+		if ( std::meta::is_copy_constructor( member ) ) continue;
+
+		if ( std::meta::is_move_constructor( member ) ) continue;
+
+		if ( !hasAnnotation< Constructor >( member ) ) continue;
+
+		constructors.push_back( member );
 	}
+
+	return std::define_static_array( constructors );
 }
 
-template < typename T >
-void deallocJSObject( JSRuntime*, JSValue value ) noexcept
+consteval std::size_t maximumArgumentCount( const std::meta::info type )
 {
-	delete bindingHandle< T >( value );
+	std::size_t count {};
+
+	for ( const auto constructor : getConstructorBindings( type ) )
+		count = std::max( count, std::meta::parameters_of( constructor ).size() );
+
+	return count;
+}
+
+// An overloaded JavaScript constructor reports its minimum required arity.
+consteval std::size_t constructorLength( const std::meta::info type )
+{
+	const auto constructors { getConstructorBindings( type ) };
+
+	if ( constructors.empty() ) return 0;
+
+	auto count { requiredArgumentCount( constructors[ 0 ] ) };
+
+	for ( const auto constructor : constructors ) count = std::min( count, requiredArgumentCount( constructor ) );
+
+	return count;
 }
 
 template < typename T, std::meta::info constructor >
@@ -125,31 +149,6 @@ std::expected< std::unique_ptr< T >, JSException > createFromArgs( JSContext* ct
 
 		std::unreachable();
 	}
-}
-
-template < typename T >
-std::expected< JSClassID, JSException > registerBindingClass(
-	const std::shared_ptr< IDHANJSRuntime >& runtime,
-	const char* name )
-{
-	const auto class_id { allocateBindingClassID< T >() };
-
-	if ( runtime->isRegisteredClass( class_id ) ) return class_id;
-
-	const JSClassDef definition {
-		.class_name = name,
-		.finalizer = deallocJSObject< T >,
-		.gc_mark = markBinding< T >,
-		.call = nullptr,
-		.exotic = nullptr,
-	};
-
-	if ( runtime->newClass( class_id, &definition ) < 0 )
-	{
-		return std::unexpected { JSException { "Failed to register native JavaScript class" } };
-	}
-
-	return class_id;
 }
 
 template < typename T >

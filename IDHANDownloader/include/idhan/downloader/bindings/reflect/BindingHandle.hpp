@@ -64,6 +64,27 @@ T* bindingInstance( JSContext* ctx, JSValueConst value )
 }
 
 template < typename T >
+void markBinding( JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark )
+{
+	const auto* handle { bindingHandle< T >( value ) };
+
+	if ( handle == nullptr ) return;
+
+	for ( const auto& cached : handle->m_cached ) cached.mark( runtime, mark );
+
+	if constexpr ( requires( const T& instance ) { instance.markJSValues( runtime, mark ); } )
+	{
+		handle->m_instance->markJSValues( runtime, mark );
+	}
+}
+
+template < typename T >
+void deallocJSObject( JSRuntime*, JSValue value ) noexcept
+{
+	delete bindingHandle< T >( value );
+}
+
+template < typename T >
 JSValue wrapNativeObject( JSContext* ctx, std::shared_ptr< T > instance, JSValueConst prototype )
 {
 	static_assert( !std::is_const_v< T >, "Bound objects must be held as std::shared_ptr< T >, not a const T" );

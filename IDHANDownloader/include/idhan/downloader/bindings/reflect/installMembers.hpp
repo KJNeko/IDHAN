@@ -3,18 +3,19 @@
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
-#include <memory>
+#include <expected>
 #include <meta>
-#include <stdexcept>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "GetSet.hpp"
 #include "Method.hpp"
-#include "alloc.hpp"
+#include "arguments.hpp"
 #include "helpers.hpp"
-#include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/handles/JSFunc.hpp"
+#include "idhan/downloader/handles/JSObject.hpp"
+#include "invokeDataMember.hpp"
 #include "invokeMethod.hpp"
 #include "quickjs.h"
 #include "symbols.hpp"
@@ -77,11 +78,12 @@ std::expected< void, JSException > installMethodBindings( const JSObject& proto,
 	{
 		static_assert( std::meta::is_function( member ), "Method must be on a function" );
 		constexpr auto method { std::meta::extract< Method >( annotation ) };
-		constexpr auto required_count { requiredArgumentCount( member ) - methodReceiverParameterCount( member ) };
+		constexpr auto required_count { requiredJSArgumentCount( member, methodReceiverParameterCount( member ) ) };
 
 		const JSObject& target { isConstructorMethod( member ) ? constructor : proto };
-		auto function_e { JSFunc::create(
-			target.context(), method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) ) };
+		auto function_e {
+			JSFunc::create( target.context(), method.m_name, invokeMethod< T, member >, required_count )
+		};
 		if ( !function_e ) return std::unexpected { std::move( function_e.error() ) };
 
 		if constexpr ( method.m_named )
@@ -150,28 +152,6 @@ std::expected< void, JSException > installAccessorBindings( const JSObject& prot
 	return {};
 }
 
-inline std::expected< void, JSException > exposeBindingConstructor(
-	const std::shared_ptr< IDHANJSRuntime >& ctx,
-	JSClassID class_id,
-	const char* class_name,
-	const JSFunc& constructor,
-	const JSObject& proto )
-{
-	auto link_e { constructor.setConstructor( proto ) };
-
-	if ( !link_e.has_value() ) return std::unexpected { std::move( link_e.error() ) };
-	auto class_proto_e { ctx->setClassProto( class_id, proto ) };
-
-	if ( !class_proto_e.has_value() ) return std::unexpected { std::move( class_proto_e.error() ) };
-	auto global_e { JSObject::global( ctx->sharedContext() ) };
-
-	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
-
-	auto& global { *global_e };
-
-	return global.defineProperty( class_name, constructor );
-}
-
 template < typename T >
 std::expected< void, JSException > installPrototypeBindings( const JSObject& proto, const JSObject& constructor )
 {
@@ -198,32 +178,6 @@ std::expected< void, JSException > installPrototypeBindings( const JSObject& pro
 	static_assert( !hasConstructorMethods( ^^T ), "Static JavaScript methods require a class constructor" );
 
 	return installPrototypeBindings< T >( proto, proto );
-}
-
-template < typename T >
-std::expected< void, JSException > installPrototypeClass(
-	const std::shared_ptr< IDHANJSRuntime >& runtime,
-	const char* name,
-	const JSObject& prototype )
-{
-	auto class_id_e { registerBindingClass< T >( runtime, name ) };
-	if ( !class_id_e.has_value() ) return std::unexpected { std::move( class_id_e.error() ) };
-
-	auto bindings_e { installPrototypeBindings< T >( prototype ) };
-	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
-
-	return runtime->setClassProto( *class_id_e, prototype );
-}
-
-template < typename T >
-std::expected< void, JSException > installPrototypeClass(
-	const std::shared_ptr< IDHANJSRuntime >& runtime,
-	const char* name )
-{
-	auto prototype_e { JSObject::create( runtime->sharedContext() ) };
-	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
-
-	return installPrototypeClass< T >( runtime, name, *prototype_e );
 }
 
 } // namespace idhan::js

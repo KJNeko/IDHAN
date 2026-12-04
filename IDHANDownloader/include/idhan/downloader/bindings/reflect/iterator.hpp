@@ -1,8 +1,8 @@
 #pragma once
 
-#include "base.hpp"
 #include "idhan/downloader/handles/JSArray.hpp"
 #include "idhan/downloader/handles/JSMethod.hpp"
+#include "install.hpp"
 
 namespace idhan::js
 {

@@ -5,21 +5,50 @@
 #include <format>
 #include <functional>
 #include <meta>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
 #include "helpers.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromJS.hpp"
+#include "idhan/downloader/handles/JSObject.hpp"
 #include "quickjs.h"
 
 namespace idhan::js
 {
 
+consteval std::size_t methodReceiverParameterCount( std::meta::info member )
+{
+	if ( !std::meta::is_class_member( member ) ) return 0;
+
+	const auto parameters { std::meta::parameters_of( member ) };
+
+	if ( parameters.empty() ) return 0;
+
+	using Receiver = const JSObject&;
+	return std::meta::dealias( std::meta::type_of( parameters.front() ) ) == std::meta::dealias( ^^Receiver ) ? 1 : 0;
+}
+
+consteval std::size_t requiredArgumentCount( const std::meta::info member )
+{
+	const auto parameters { std::meta::parameters_of( member ) };
+	auto count { parameters.size() };
+
+	while ( count > 0 && isSpecializationOf( std::meta::type_of( parameters[ count - 1 ] ), ^^std::optional ) ) --count;
+
+	return count;
+}
+
+consteval int requiredJSArgumentCount( std::meta::info function, std::size_t first_js_parameter = 0 )
+{
+	return static_cast< int >( requiredArgumentCount( function ) - first_js_parameter );
+}
+
 template < std::meta::info function, std::size_t FirstJSParameter = 0 >
 std::expected< void, JSException > checkArgumentCount( JSContext* ctx, int argument_count )
 {
-	constexpr auto required_count { static_cast< int >( requiredArgumentCount( function ) - FirstJSParameter ) };
+	constexpr auto required_count { requiredJSArgumentCount( function, FirstJSParameter ) };
 
 	if ( argument_count >= required_count ) return {};
 
@@ -71,4 +100,4 @@ Result callWithJSArguments(
 	}
 }
 
-}
+} // namespace idhan::js

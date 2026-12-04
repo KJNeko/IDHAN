@@ -1,14 +1,24 @@
 #pragma once
 
+#include <expected>
 #include <memory>
 #include <meta>
 #include <type_traits>
+#include <utility>
 
-#include "base.hpp"
+#include "BindingClassID.hpp"
+#include "BindingHandle.hpp"
+#include "arguments.hpp"
+#include "callback.hpp"
+#include "construct.hpp"
 #include "globalMethod.hpp"
 #include "helpers.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
+#include "idhan/downloader/handles/JSFunc.hpp"
+#include "idhan/downloader/handles/JSObject.hpp"
+#include "installMembers.hpp"
 #include "invokeMethod.hpp"
+#include "quickjs.h"
 #include "traits.hpp"
 
 namespace idhan::js
@@ -33,16 +43,87 @@ std::expected< void, JSException > installGlobalMethods( const std::shared_ptr< 
 		{
 			static_assert( std::meta::is_function( member ), "globalMethod must annotate a function" );
 			constexpr auto method { std::meta::extract< globalMethod >( annotation ) };
-			constexpr auto required_count { requiredArgumentCount( member ) };
-			auto method_e {
-				global.defineMethod( method.m_name, invokeMethod< void, member >, static_cast< int >( required_count ) )
-			};
+			constexpr auto required_count { requiredJSArgumentCount( member ) };
+			auto method_e { global.defineMethod( method.m_name, invokeMethod< void, member >, required_count ) };
 
 			if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
 		}
 	}
 
 	return {};
+}
+
+template < typename T >
+std::expected< JSClassID, JSException > registerBindingClass(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	const char* name )
+{
+	const auto class_id { allocateBindingClassID< T >() };
+
+	if ( runtime->isRegisteredClass( class_id ) ) return class_id;
+
+	const JSClassDef definition {
+		.class_name = name,
+		.finalizer = deallocJSObject< T >,
+		.gc_mark = markBinding< T >,
+		.call = nullptr,
+		.exotic = nullptr,
+	};
+
+	if ( runtime->newClass( class_id, &definition ) < 0 )
+	{
+		return std::unexpected { JSException { "Failed to register native JavaScript class" } };
+	}
+
+	return class_id;
+}
+
+template < typename T >
+std::expected< void, JSException > installPrototypeClass(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	const char* name,
+	const JSObject& prototype )
+{
+	auto class_id_e { registerBindingClass< T >( runtime, name ) };
+	if ( !class_id_e.has_value() ) return std::unexpected { std::move( class_id_e.error() ) };
+
+	auto bindings_e { installPrototypeBindings< T >( prototype ) };
+	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
+
+	return runtime->setClassProto( *class_id_e, prototype );
+}
+
+template < typename T >
+std::expected< void, JSException > installPrototypeClass(
+	const std::shared_ptr< IDHANJSRuntime >& runtime,
+	const char* name )
+{
+	auto prototype_e { JSObject::create( runtime->sharedContext() ) };
+	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
+
+	return installPrototypeClass< T >( runtime, name, *prototype_e );
+}
+
+inline std::expected< void, JSException > exposeBindingConstructor(
+	const std::shared_ptr< IDHANJSRuntime >& ctx,
+	JSClassID class_id,
+	const char* class_name,
+	const JSFunc& constructor,
+	const JSObject& proto )
+{
+	auto link_e { constructor.setConstructor( proto ) };
+
+	if ( !link_e.has_value() ) return std::unexpected { std::move( link_e.error() ) };
+	auto class_proto_e { ctx->setClassProto( class_id, proto ) };
+
+	if ( !class_proto_e.has_value() ) return std::unexpected { std::move( class_proto_e.error() ) };
+	auto global_e { JSObject::global( ctx->sharedContext() ) };
+
+	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
+
+	auto& global { *global_e };
+
+	return global.defineProperty( class_name, constructor );
 }
 
 template < typename T >
@@ -77,11 +158,7 @@ std::expected< void, JSException > installClassBindings(
 
 	if ( !bindings_e.has_value() ) return std::unexpected { std::move( bindings_e.error() ) };
 
-	auto exposed_e { exposeBindingConstructor( runtime, class_id, class_name, constructor, prototype ) };
-
-	if ( !exposed_e.has_value() ) return std::unexpected { std::move( exposed_e.error() ) };
-
-	return {};
+	return exposeBindingConstructor( runtime, class_id, class_name, constructor, prototype );
 }
 
 template < typename T >
