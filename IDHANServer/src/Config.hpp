@@ -353,4 +353,6 @@ void setLocation( std::filesystem::path path );
 
 std::filesystem::path getLogPath();
 
+[[nodiscard]] std::size_t subscriptionMaxRunning();
+
 } // namespace idhan::config

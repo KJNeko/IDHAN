@@ -82,5 +82,9 @@ scan_concurrency = 12
 #user_agent = ""
 #tag_domain = "default"
 
+[subscriptions]
+# Maximum concurrent subscription runs, from 1 to 100.
+max_running = 4
+
 [parser.cbz]
 #guess_with_extension = true

@@ -236,6 +236,7 @@ void ServerContext::startReplacementStack()
 
 	if ( config::getSilentDefault< bool >( "downloader", "enabled", true ) )
 	{
+		log::debug( "Configured subscription concurrency limit: {}", config::subscriptionMaxRunning() );
 		m_postgresql_management->acquireDownloaderLock( args.schema );
 		const auto parser_dir {
 			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
