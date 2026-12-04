@@ -573,6 +573,11 @@ INSTANTIATE_TEST_SUITE_P(
 		URLFeatureCase { "InterfaceShape", R"JS(
             equal(URLSearchParams.length, 0);
             equal(URLSearchParams.prototype.constructor, URLSearchParams);
+            const iterator = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, Symbol.iterator);
+            equal(iterator.value, URLSearchParams.prototype.entries);
+            equal(iterator.enumerable, false);
+            equal(iterator.writable, true);
+            equal(iterator.configurable, true);
             const params = new URLSearchParams();
             equal(Object.prototype.toString.call(params), "[object URLSearchParams]");
             const size = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, "size");

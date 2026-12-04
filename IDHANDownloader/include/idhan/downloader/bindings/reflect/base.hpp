@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <meta>
 #include <stdexcept>
@@ -14,6 +15,7 @@
 #include "idhan/downloader/handles/JSFunc.hpp"
 #include "invokeMethod.hpp"
 #include "quickjs.h"
+#include "symbols.hpp"
 
 namespace idhan::js
 {
@@ -36,6 +38,7 @@ consteval auto getGetterAnnotations( const std::meta::info info )
 consteval bool hasDuplicateMethodNames( const std::meta::info type )
 {
 	std::vector< std::string_view > names;
+	std::vector< WellKnownSymbol > symbols;
 
 	for ( const auto member : getPublicMembers( type ) )
 	{
@@ -44,12 +47,19 @@ consteval bool hasDuplicateMethodNames( const std::meta::info type )
 			const auto method { std::meta::extract< Method >( annotation ) };
 			const std::string_view name { method.m_name };
 
-			for ( const auto existing : names )
+			if ( method.m_named )
 			{
-				if ( existing == name ) return true;
+				if ( std::ranges::contains( names, name ) ) return true;
+
+				names.push_back( name );
 			}
 
-			names.push_back( name );
+			if ( method.m_symbol != WellKnownSymbol::none )
+			{
+				if ( std::ranges::contains( symbols, method.m_symbol ) ) return true;
+
+				symbols.push_back( method.m_symbol );
+			}
 		}
 	}
 
@@ -80,23 +90,33 @@ std::expected< void, JSException > installMethodBindings( const JSObject& proto,
 		constexpr auto receiver_count { methodReceiverParameterCount( member ) };
 		constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
 
-		if constexpr ( std::meta::is_static_member( member ) && receiver_count == 0 )
+		constexpr bool static_method { std::meta::is_static_member( member ) && receiver_count == 0 };
+		if constexpr ( static_method )
 		{
 			if ( constructor == nullptr )
 				return std::unexpected { JSException { "Static binding method requires a constructor" } };
-
-			auto method_e { constructor->defineMethod(
-				method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) ) };
-
-			if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
 		}
-		else
-		{
-			auto method_e {
-				proto.defineMethod( method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) )
-			};
 
-			if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
+		const JSObject& target { static_method ? *constructor : proto };
+		auto function_e { JSFunc::create(
+			target.context(), method.m_name, invokeMethod< T, member >, static_cast< int >( required_count ) ) };
+		if ( !function_e ) return std::unexpected { std::move( function_e.error() ) };
+
+		if constexpr ( method.m_named )
+		{
+			auto defined_e { target.defineProperty( method.m_name, *function_e ) };
+			if ( !defined_e ) return std::unexpected { std::move( defined_e.error() ) };
+		}
+
+		if constexpr ( method.m_symbol != WellKnownSymbol::none )
+		{
+			auto symbol_e { wellKnownSymbol( target.context(), method.m_symbol ) };
+			if ( !symbol_e ) return std::unexpected { std::move( symbol_e.error() ) };
+
+			auto defined_e {
+				target.defineProperty( symbol_e->get(), *function_e, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE )
+			};
+			if ( !defined_e ) return std::unexpected { std::move( defined_e.error() ) };
 		}
 	}
 

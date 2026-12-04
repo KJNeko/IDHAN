@@ -1,15 +1,14 @@
 #include "ReadableStream.hpp"
 
-#include "ByteStreamSource.hpp"
-#include "ReadableStreamDefaultReader.hpp"
-#include "StreamPromise.hpp"
-
 #include <stdexcept>
 #include <utility>
 
+#include "ByteStreamSource.hpp"
+#include "ReadableStreamDefaultReader.hpp"
+#include "StreamPromise.hpp"
 #include "idhan/downloader/bindings/file/WritableStream.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
-#include "idhan/downloader/handles/ScopedJSAtom.hpp"
+#include "idhan/downloader/bindings/reflect/symbols.hpp"
 
 namespace idhan::js::fetch
 {
@@ -111,20 +110,6 @@ void ReadableStream::cancelSource()
 	if ( source ) source->cancel();
 }
 
-static std::expected< ScopedJSAtom, JSException > asyncIteratorSymbol(
-	const std::shared_ptr< IDHANJSRuntime >& runtime )
-{
-	auto global_e { JSObject::global( runtime->sharedContext() ) };
-	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
-
-	auto& global { *global_e };
-	auto symbol_e { global.getProperty( "Symbol" ).and_then( JSObject::fromValue ) };
-	if ( !symbol_e.has_value() ) return std::unexpected { std::move( symbol_e.error() ) };
-
-	auto& symbol { *symbol_e };
-	return symbol.getProperty( "asyncIterator" ).and_then( ScopedJSAtom::fromValue );
-}
-
 static JSValue iteratorSelf( JSContext* context, JSValueConst receiver, int, JSValueConst* )
 {
 	return JS_DupValue( context, receiver );
@@ -163,25 +148,10 @@ std::expected< void, JSException > ReadableStream::install( const std::shared_pt
 	auto stream_e { installClassBindings< ReadableStream >( runtime ) };
 	if ( !stream_e.has_value() ) return std::unexpected { std::move( stream_e.error() ) };
 
-	auto symbol_e { asyncIteratorSymbol( runtime ) };
-	if ( !symbol_e.has_value() ) return std::unexpected { std::move( symbol_e.error() ) };
+	auto symbol_e { wellKnownSymbol( runtime->sharedContext(), WellKnownSymbol::asyncIterator ) };
+	if ( !symbol_e ) return std::unexpected { std::move( symbol_e.error() ) };
 
-	const auto& symbol { *symbol_e };
-	auto iterator_e { installStreamIterator( runtime, symbol.get() ) };
-	if ( !iterator_e.has_value() ) return std::unexpected { std::move( iterator_e.error() ) };
-
-	auto prototype_e { runtime->getClassProto( BindingClassID< ReadableStream >::class_id ) };
-	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
-
-	auto& prototype { *prototype_e };
-	auto values_e {
-		JSFunc::create(
-			runtime->sharedContext(), "[Symbol.asyncIterator]", invokeMethod< ReadableStream, ^^ReadableStream::values >, 0 )
-	};
-	if ( !values_e.has_value() ) return std::unexpected { std::move( values_e.error() ) };
-
-	const auto& values { *values_e };
-	return prototype.defineProperty( symbol.get(), values, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE );
+	return installStreamIterator( runtime, symbol_e->get() );
 }
 
 } // namespace idhan::js::fetch

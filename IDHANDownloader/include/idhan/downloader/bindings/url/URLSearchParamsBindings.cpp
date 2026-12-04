@@ -18,6 +18,7 @@
 #include "../reflect/callback.hpp"
 #include "../reflect/install.hpp"
 #include "../reflect/iterator.hpp"
+#include "../reflect/symbols.hpp"
 #include "URL.hpp"
 #include "URLSearchParams.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
@@ -392,38 +393,13 @@ struct SearchParamsSymbolAtoms
 static std::expected< SearchParamsSymbolAtoms, JSException > readSearchParamsSymbolAtoms(
 	const std::shared_ptr< JSContext >& context )
 {
-	auto global_e { JSObject::global( context ) };
+	auto iterator_e { wellKnownSymbol( context, WellKnownSymbol::iterator ) };
+	if ( !iterator_e ) return std::unexpected { std::move( iterator_e.error() ) };
 
-	if ( !global_e.has_value() ) return std::unexpected { std::move( global_e.error() ) };
+	auto tag_e { wellKnownSymbol( context, WellKnownSymbol::toStringTag ) };
+	if ( !tag_e ) return std::unexpected { std::move( tag_e.error() ) };
 
-	auto& global { *global_e };
-	auto symbol_e { global.getProperty( "Symbol" ).and_then( JSObject::fromValue ) };
-
-	if ( !symbol_e.has_value() ) return std::unexpected { std::move( symbol_e.error() ) };
-
-	auto& symbol { *symbol_e };
-	auto iterator_symbol_e { symbol.getProperty( "iterator" ) };
-
-	if ( !iterator_symbol_e.has_value() ) return std::unexpected { std::move( iterator_symbol_e.error() ) };
-
-	auto& iterator_symbol { *iterator_symbol_e };
-	auto tag_symbol_e { symbol.getProperty( "toStringTag" ) };
-
-	if ( !tag_symbol_e.has_value() ) return std::unexpected { std::move( tag_symbol_e.error() ) };
-
-	auto& tag_symbol { *tag_symbol_e };
-
-	auto iterator_atom_e { ScopedJSAtom::fromValue( iterator_symbol ) };
-
-	if ( !iterator_atom_e.has_value() ) return std::unexpected { std::move( iterator_atom_e.error() ) };
-
-	auto& iterator_atom { *iterator_atom_e };
-	auto tag_atom_e { ScopedJSAtom::fromValue( tag_symbol ) };
-
-	if ( !tag_atom_e.has_value() ) return std::unexpected { std::move( tag_atom_e.error() ) };
-
-	auto& tag_atom { *tag_atom_e };
-	return SearchParamsSymbolAtoms { std::move( iterator_atom ), std::move( tag_atom ) };
+	return SearchParamsSymbolAtoms { std::move( *iterator_e ), std::move( *tag_e ) };
 }
 
 static std::expected< void, JSException > installSearchParamsBindingData(
@@ -445,27 +421,15 @@ static std::expected< void, JSException > installSearchParamsBindingData(
 	return runtime->setClassProto( binding_class, binding );
 }
 
-static std::expected< void, JSException > installSearchParamsPrototypeSymbols(
+static std::expected< void, JSException > tagSearchParamsPrototype(
 	const std::shared_ptr< IDHANJSRuntime >& runtime,
-	const SearchParamsSymbolAtoms& symbols )
+	JSAtom tag )
 {
 	auto prototype_e { runtime->getClassProto( BindingClassID< URLSearchParams >::class_id ) };
 
 	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
 
-	auto& prototype { *prototype_e };
-	auto entries_e { prototype.getProperty( "entries" ) };
-
-	if ( !entries_e.has_value() ) return std::unexpected { std::move( entries_e.error() ) };
-
-	auto& entries { *entries_e };
-	auto property_e {
-		prototype.defineProperty( symbols.iterator.get(), entries, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE )
-	};
-
-	if ( !property_e.has_value() ) return std::unexpected { std::move( property_e.error() ) };
-
-	return prototype.defineTag( symbols.to_string_tag.get(), "URLSearchParams" );
+	return prototype_e->defineTag( tag, "URLSearchParams" );
 }
 
 static std::expected< void, JSException > tagURLPrototype(
@@ -502,7 +466,7 @@ std::expected< void, JSException > installURLSearchParamsBindings( const std::sh
 
 	if ( !binding_data_e.has_value() ) return std::unexpected { std::move( binding_data_e.error() ) };
 
-	auto prototype_e { installSearchParamsPrototypeSymbols( runtime, symbols ) };
+	auto prototype_e { tagSearchParamsPrototype( runtime, symbols.to_string_tag.get() ) };
 
 	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
 

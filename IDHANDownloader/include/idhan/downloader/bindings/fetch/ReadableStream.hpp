@@ -48,7 +48,7 @@ class ReadableStream : public std::enable_shared_from_this< ReadableStream >
 		std::optional< JSValueHandle > options );
 	[[= Method( "cancel" )]] JSValueHandle cancel( const JSObject& receiver );
 	[[= Method( "pipeTo" )]] JSValueHandle pipeTo( const JSObject& receiver, std::shared_ptr< WritableStream > writer );
-	std::shared_ptr< ReadableStreamIterator > values();
+	[[= Method( WellKnownSymbol::asyncIterator )]] std::shared_ptr< ReadableStreamIterator > values();
 
 	std::shared_ptr< ByteStreamSource > consume();
 	void cancelSource();

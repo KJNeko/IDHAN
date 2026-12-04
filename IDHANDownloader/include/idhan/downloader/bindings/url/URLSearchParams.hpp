@@ -56,5 +56,7 @@ class URLSearchParams : public std::enable_shared_from_this< URLSearchParams >
 
 	[[= idhan::js::Method( "keys" )]] std::shared_ptr< idhan::js::SearchParamsIterator > keys() const;
 	[[= idhan::js::Method( "values" )]] std::shared_ptr< idhan::js::SearchParamsIterator > values() const;
-	[[= idhan::js::Method( "entries" )]] std::shared_ptr< idhan::js::SearchParamsIterator > entries() const;
+	[[= idhan::js::Method( "entries", idhan::js::WellKnownSymbol::iterator )]] std::shared_ptr<
+		idhan::js::SearchParamsIterator >
+		entries() const;
 };
