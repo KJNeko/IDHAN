@@ -39,7 +39,10 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 {
 	struct RuntimeDeleter
 	{
-		void operator()( JSRuntime* ptr ) const noexcept { JS_FreeRuntime( ptr ); }
+		void operator()( JSRuntime* ptr ) const noexcept
+		{
+			if ( ptr ) JS_FreeRuntime( ptr );
+		}
 	};
 
 	struct ContextDeleter
