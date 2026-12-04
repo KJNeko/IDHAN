@@ -207,23 +207,11 @@ async function requestApi<Output>(
 		}
 	);
 
-	if (response.status < 200 || response.status >= 300) {
-		throw new Error(`${description} returned HTTP ${response.status}`);
-	}
-
-
-	if (response.body.trim() === "") {
-		throw new Error(`${description} returned an empty body; check the API key and user ID.`);
-	}
-
-	let body: unknown;
-
-	try {
-		body = JSON.parse(response.body);
-	} catch {
-		throw new Error(`${description} returned invalid JSON`);
-	}
-
+	const body = validation.jsonBody(
+		response,
+		description,
+		`${description} returned an empty body; check the API key and user ID.`
+	);
 	const member = url.searchParams.get("s") === "tag" ? "tag" : "post";
 	const envelope = body === null || Array.isArray(body) ? null : validation.object(body, description);
 
@@ -395,17 +383,8 @@ async function importPosts(
 		const options =
 			{
 				postedAt: postTimestamp(post),
-				filename: file.pathname.slice(file.pathname.lastIndexOf("/") + 1),
-				urls: [
-					{
-						url: source.href,
-						type: "post"
-					},
-					{
-						url: file.href,
-						type: "file"
-					}
-				],
+				filename: validation.filename(file),
+				urls: validation.postFileUrls(source, file),
 				discoveredUrls,
 				tags: {
 					[site.hostname]: namespacedTags(post, types)

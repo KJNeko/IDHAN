@@ -84,6 +84,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 
 	static std::shared_ptr< CurlGlobal > curlGlobal();
 	folly::EventBase* loop();
+	template < typename Work >
+	void runOnLoop( Work&& work );
 	CURLMcode configure( ConnectionLimits limits );
 	static CURLcode configure( Transfer& transfer );
 	static int updateSocket( CURL*, curl_socket_t fd, int action, void* data, void* ) noexcept;

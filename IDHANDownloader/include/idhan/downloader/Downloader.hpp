@@ -37,6 +37,8 @@ struct RoutedURL
 	std::size_t next_discovery {};
 	std::shared_ptr< ParserScript > generator_script {};
 	std::optional< GeneratorInvocation > generator {};
+
+	[[nodiscard]] bool unclaimed() const noexcept { return !parser && !generator; }
 };
 
 class Downloader

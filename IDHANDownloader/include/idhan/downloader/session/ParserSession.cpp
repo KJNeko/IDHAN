@@ -13,13 +13,14 @@
 #include "ParserHost.hpp"
 #include "ParserSite.hpp"
 #include "SessionRequests.hpp"
+#include "SessionValues.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
-#include "idhan/downloader/bindings/fetch/StreamPromise.hpp"
 #include "idhan/downloader/bindings/fetch/fetch.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
+#include "idhan/downloader/bindings/promise/completePromise.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/bindings/reflect/readOption.hpp"
@@ -30,13 +31,9 @@ namespace idhan::downloader
 
 static constexpr std::int64_t longest_delay_milliseconds { 300000 };
 
-static void defineString( const js::JSObject& object, const char* name, const std::string_view text )
+static std::shared_ptr< network::NetworkContext > networkOf( const std::shared_ptr< JSContext >& context )
 {
-	const auto& context { object.context() };
-	const js::JSValueHandle value { context, JS_NewStringLen( context.get(), text.data(), text.size() ) };
-	if ( value.isException() ) throw std::runtime_error { js::JSException::take( context ).describe() };
-
-	js::requireJS( object.defineProperty( name, value ) );
+	return js::IDHANJSRuntime::fromContext( context.get() )->networkContext();
 }
 
 static JSValue convertFromNative( JSContext* ctx, TextResponse&& result )
@@ -48,14 +45,14 @@ static JSValue convertFromNative( JSContext* ctx, TextResponse&& result )
 	{
 		std::string key { name };
 		folly::toLowerAscii( key );
-		defineString( headers, key.c_str(), value );
+		js::requireJS( headers.defineProperty( key.c_str(), stringValue( context, value ) ) );
 	}
 
 	js::requireJS( object.defineProperty( "headers", headers ) );
 	js::requireJS(
 		object.defineProperty( "status", js::JSValueHandle { context, JS_NewInt64( ctx, result.response.status ) } ) );
-	defineString( object, "url", result.response.url );
-	defineString( object, "body", result.text );
+	js::requireJS( object.defineProperty( "url", stringValue( context, result.response.url ) ) );
+	js::requireJS( object.defineProperty( "body", stringValue( context, result.text ) ) );
 	return object.dupValue();
 }
 
@@ -88,11 +85,6 @@ static std::optional< std::string > stringProperty( const js::JSObject& object, 
 	return js::requireJS( js::readOption( object, name, optionalStringProperty, name ) );
 }
 
-static js::JSObject objectOf( js::JSValueHandle value )
-{
-	return js::requireJS( js::JSObject::fromValue( std::move( value ) ) );
-}
-
 static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile(
 	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
@@ -107,34 +99,27 @@ ParserSession::ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggre
   m_url( std::move( url ) )
 {}
 
-network::NetworkContext::Request ParserSession::requestFor( const js::JSObject& options ) const
+network::NetworkContext::Request ParserSession::requestFor(
+	const std::string_view url,
+	std::optional< std::string > referer,
+	const js::JSValueHandle& headers ) const
 {
-	const auto url_text { stringProperty( options, "url" ) };
-	if ( !url_text ) throw std::invalid_argument { "A request requires a url" };
+	network::NetworkContext::Request request { .url = std::string { parseHttpUrl( url, &m_url ).get_href() } };
+	if ( referer ) addHeader( request, "Referer", std::move( *referer ) );
 
-	const auto url { parseHttpUrl( *url_text, &m_url ) };
-	network::NetworkContext::Request request { .url = std::string { url.get_href() } };
-	const auto referer { stringProperty( options, "referer" ) };
-	if ( referer ) addHeader( request, "Referer", *referer );
-
-	auto headers_value { js::requireJS( options.getProperty( "headers" ) ) };
-	if ( !headers_value.isUndefined() )
-	{
-		const auto headers { objectOf( std::move( headers_value ) ) };
-		for ( const auto& atom : js::requireJS( headers.ownKeys() ) )
-		{
-			if ( !js::requireJS( headers.isOwnEnumerable( atom.get() ) ) ) continue;
-
-			const auto key { js::requireJS( atom.toValue() ) };
-			if ( !key.isString() ) continue;
-
-			const auto value { js::requireJS( headers.getProperty( atom.get() ) ) };
-			addHeader( request, js::requireJS( key.toString() ), js::requireJS( value.toString() ) );
-		}
-	}
-
+	js::requireJS( js::fetch::appendHeaders( request, headers ) );
 	m_site->authorize( request );
 	return request;
+}
+
+network::NetworkContext::Request ParserSession::requestFor( const js::JSObject& options ) const
+{
+	const auto url { stringProperty( options, "url" ) };
+	if ( !url ) throw std::invalid_argument { "A request requires a url" };
+
+	auto referer { stringProperty( options, "referer" ) };
+	const auto headers { js::requireJS( options.getProperty( "headers" ) ) };
+	return requestFor( *url, std::move( referer ), headers );
 }
 
 js::JSValueHandle ParserSession::request( js::JSValueHandle options ) const
@@ -142,11 +127,8 @@ js::JSValueHandle ParserSession::request( js::JSValueHandle options ) const
 	const auto object { objectOf( std::move( options ) ) };
 	const auto& context { object.context() };
 	const bool allow_errors { js::requireJS( object.getProperty( "allowHttpErrors" ) ).toBool() };
-	const auto runtime { js::IDHANJSRuntime::fromContext( context.get() ) };
-	auto task {
-		requestText( runtime->networkContext(), requestFor( object ), m_site->host()->userAgent(), allow_errors )
-	};
-	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), {} ) };
+	auto task { requestText( networkOf( context ), requestFor( object ), m_site->host()->userAgent(), allow_errors ) };
+	return js::startPromise( context, std::move( task ) );
 }
 
 js::JSValueHandle ParserSession::fetch( js::JSValueHandle input, std::optional< js::JSValueHandle > init ) const
@@ -154,11 +136,11 @@ js::JSValueHandle ParserSession::fetch( js::JSValueHandle input, std::optional< 
 	const auto& context { input.context() };
 	auto request_e { js::fetch::fetchRequest( input, init ) };
 	if ( !request_e.has_value() )
-		return js::fetch::completeStreamPromise( context, std::unexpected { std::move( request_e.error() ) } );
+		return js::completePromise( context, std::unexpected { std::move( request_e.error() ) } );
 
 	auto& request { *request_e };
 	request.url = parseHttpUrl( request.url, &m_url ).get_href();
-	if ( !request.hasHeader( "User-Agent" ) ) addHeader( request, "User-Agent", m_site->host()->userAgent() );
+	addDefaultHeader( request, "User-Agent", m_site->host()->userAgent() );
 	m_site->authorize( request );
 	return js::fetch::startFetch( context, std::move( request ) );
 }
@@ -215,7 +197,7 @@ js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 	const auto target { parseHttpUrl( *url, &m_url ) };
 	const auto& host { m_site->host() };
 	auto task { host->follow( std::string { target.get_href() }, std::move( tags ) ) };
-	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
+	return js::startPromise( context, std::move( task ), host );
 }
 
 js::JSValueHandle ParserSession::downloadFile(
@@ -224,22 +206,9 @@ js::JSValueHandle ParserSession::downloadFile(
 	std::optional< std::string > referer ) const
 {
 	const auto& context { receiver.context() };
-	const auto target { parseHttpUrl( url, &m_url ) };
-	network::NetworkContext::Request request { .url = std::string { target.get_href() } };
-	if ( referer ) addHeader( request, "Referer", std::move( *referer ) );
-
-	m_site->authorize( request );
-	const auto runtime { js::IDHANJSRuntime::fromContext( context.get() ) };
-	auto task { downloadToFile( runtime->networkContext(), std::move( request ), m_site->host()->userAgent() ) };
-	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), {} ) };
-}
-
-static folly::coro::Task< ImportOutcome > importFromSession( std::shared_ptr< ParserHost > host, ParserImport file )
-{
-	const auto outcome { co_await host->importFile( std::move( file ) ) };
-	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
-
-	co_return outcome;
+	auto request { requestFor( url, std::move( referer ) ) };
+	auto task { downloadToFile( networkOf( context ), std::move( request ), m_site->host()->userAgent() ) };
+	return js::startPromise( context, std::move( task ) );
 }
 
 static folly::coro::Task<> submitUrlImport(
@@ -277,29 +246,18 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	}
 	else
 	{
-		network::NetworkContext::Request request;
-		if ( file.isString() )
-		{
-			const auto target { parseHttpUrl( js::requireJS( file.toString() ), &m_url ) };
-			request.url = target.get_href();
-			m_site->authorize( request );
-		}
-		else
-		{
-			request = requestFor( objectOf( std::move( file ) ) );
-		}
-
-		const auto runtime { js::IDHANJSRuntime::fromContext( context.get() ) };
+		auto request { file.isString() ? requestFor( js::requireJS( file.toString() ), std::nullopt ) :
+		                                 requestFor( objectOf( std::move( file ) ) ) };
 		auto task { submitUrlImport(
-			runtime->networkContext(), host, { std::move( request ), std::move( name ), std::move( description ) } ) };
-		return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
+			networkOf( context ), host, { std::move( request ), std::move( name ), std::move( description ) } ) };
+		return js::startPromise( context, std::move( task ), host );
 	}
 	if ( !blob ) throw std::invalid_argument { "The file has no contents" };
 
 	auto task {
-		importFromSession( host, ParserImport { std::move( blob ), std::move( name ), std::move( description ) } )
+		importChecked( host, ParserImport { std::move( blob ), std::move( name ), std::move( description ) } )
 	};
-	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
+	return js::startPromise( context, std::move( task ), host );
 }
 
 js::JSValueHandle ParserSession::setCookie( const js::JSObject& receiver, std::string name, std::string value ) const

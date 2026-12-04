@@ -39,7 +39,8 @@ static constexpr std::array< std::string_view, 2 > pbkdf2_usages { { "deriveKey"
 static constexpr std::array< std::uint32_t, 7 > gcm_tag_lengths { { 32, 64, 96, 104, 112, 120, 128 } };
 static constexpr std::size_t aes_block_bytes { 16 };
 
-static JSValue convertFromNative( JSContext* ctx, std::expected< std::vector< std::byte >, OperationError >&& result )
+template < typename T >
+static JSValue convertFromNative( JSContext* ctx, std::expected< T, OperationError >&& result )
 {
 	if ( !result.has_value() )
 	{
@@ -47,19 +48,10 @@ static JSValue convertFromNative( JSContext* ctx, std::expected< std::vector< st
 		return domError( context, "OperationError", result.error().message ).raise( ctx );
 	}
 
-	const auto& bytes { *result };
-	return JS_NewArrayBufferCopy( ctx, reinterpret_cast< const std::uint8_t* >( bytes.data() ), bytes.size() );
-}
-
-static JSValue convertFromNative( JSContext* ctx, std::expected< bool, OperationError >&& result )
-{
-	if ( !result.has_value() )
-	{
-		const auto context { IDHANJSRuntime::fromContext( ctx )->sharedContext() };
-		return domError( context, "OperationError", result.error().message ).raise( ctx );
-	}
-
-	return JS_NewBool( ctx, *result );
+	if constexpr ( std::same_as< T, bool > )
+		return JS_NewBool( ctx, *result );
+	else
+		return newArrayBuffer( ctx, *result );
 }
 
 template < typename Operation >
@@ -71,7 +63,7 @@ static folly::coro::Task< std::invoke_result_t< Operation& > > perform( Operatio
 template < typename Operation >
 static JSValueHandle startOperation( const std::shared_ptr< JSContext >& context, Operation operation )
 {
-	return JSValueHandle { context, startPromise( context.get(), perform( std::move( operation ) ), {} ) };
+	return startPromise( context, perform( std::move( operation ) ) );
 }
 
 static std::expected< JSValueHandle, JSException > member( const JSValueHandle& dictionary, const char* name )
@@ -228,13 +220,10 @@ static std::expected< std::vector< std::string >, JSException > usagesOf(
 	if ( !array_e.has_value() ) return std::unexpected { std::move( array_e.error() ) };
 
 	auto& array { *array_e };
-	auto length_value_e { array.getProperty( "length" ) };
-	if ( !length_value_e.has_value() ) return std::unexpected { std::move( length_value_e.error() ) };
+	auto length_e { array.length() };
+	if ( !length_e.has_value() ) return std::unexpected { std::move( length_e.error() ) };
 
-	std::uint32_t length {};
-	if ( JS_ToUint32( context.get(), &length, length_value_e->get() ) < 0 )
-		return std::unexpected { JSException::take( context ) };
-
+	const auto length { *length_e };
 	std::vector< std::string > usages {};
 	for ( std::uint32_t index {}; index < length; ++index )
 	{
@@ -415,8 +404,7 @@ static std::expected< JSValueHandle, JSException > startExportKey(
 	if ( !key.m_extractable )
 		return std::unexpected { domError( context, "InvalidAccessError", "The key is not extractable" ) };
 
-	const auto* bytes { reinterpret_cast< const std::uint8_t* >( key.m_material.data() ) };
-	JSValueHandle buffer { context, JS_NewArrayBufferCopy( context.get(), bytes, key.m_material.size() ) };
+	JSValueHandle buffer { context, newArrayBuffer( context.get(), key.m_material ) };
 	if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
 
 	return buffer;
@@ -625,7 +613,7 @@ static std::expected< JSValueHandle, JSException > startDeriveBits(
 	auto key_e { usableKey( key_value, CryptoAlgorithm::pbkdf2, "deriveBits" ) };
 	if ( !key_e.has_value() ) return std::unexpected { std::move( key_e.error() ) };
 
-	const bool has_length { length_value && !length_value->isUndefined() && !length_value->isNull() };
+	const bool has_length { length_value && !length_value->isNullish() };
 	if ( !has_length ) return std::unexpected { domError( context, "OperationError", "PBKDF2 requires a length" ) };
 
 	auto length_e { toUnsigned( *length_value, "length" ) };

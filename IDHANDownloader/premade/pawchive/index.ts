@@ -145,16 +145,7 @@ async function importFile(
 		{
 			postedAt: v.postedAt(metadata.published, "published"),
 			filename: file.name,
-			urls: [
-				{
-					url: source.href,
-					type: "post"
-				},
-				{
-					url: url.href,
-					type: "file"
-				}
-			],
+			urls: v.postFileUrls(source, url),
 			discoveredUrls: [],
 			tags: {
 				pawchive: [

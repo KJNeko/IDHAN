@@ -5,15 +5,10 @@
 #include <utility>
 
 #include "SessionRequests.hpp"
-#include "idhan/downloader/bindings/fetch/StreamPromise.hpp"
+#include "idhan/downloader/bindings/promise/completePromise.hpp"
 
 namespace idhan::downloader
 {
-
-static js::JSValueHandle resolvedUndefined( const std::shared_ptr< JSContext >& context )
-{
-	return js::fetch::completeStreamPromise( context, js::JSValueHandle { context, JS_UNDEFINED } );
-}
 
 ParserSite::ParserSite( std::shared_ptr< ParserHost > host, std::string parser, ada::url_aggregator origin ) :
   m_host( std::move( host ) ),
@@ -24,13 +19,13 @@ ParserSite::ParserSite( std::shared_ptr< ParserHost > host, std::string parser, 
 js::JSValueHandle ParserSite::setCookie( const js::JSObject& receiver, std::string name, std::string value )
 {
 	storeCookie( std::move( name ), std::move( value ) );
-	return resolvedUndefined( receiver.context() );
+	return js::resolveUndefined( receiver.context() );
 }
 
 js::JSValueHandle ParserSite::setBasicAuth( const js::JSObject& receiver, std::string username, std::string password )
 {
 	m_authorization = "Basic " + folly::base64Encode( username + ":" + password );
-	return resolvedUndefined( receiver.context() );
+	return js::resolveUndefined( receiver.context() );
 }
 
 void ParserSite::storeCookie( std::string name, std::string value )

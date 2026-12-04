@@ -15,6 +15,8 @@ class ByteStreamSource
 	virtual ~ByteStreamSource() = default;
 	virtual folly::coro::Task< std::vector< std::byte > > read() = 0;
 
+	[[nodiscard]] virtual std::size_t remainingSize() const { return 0; }
+
 	virtual void cancel() {}
 };
 

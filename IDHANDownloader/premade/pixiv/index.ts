@@ -312,16 +312,7 @@ export default class Pixiv {
 					{url: file.href, referer: source.href},
 					{
 						filename: v.filename(file),
-						urls: [
-							{
-								url: source.href,
-								type: "post"
-							},
-							{
-								url: file.href,
-								type: "file"
-							}
-						],
+						urls: v.postFileUrls(source, file),
 						discoveredUrls: [],
 						tags: {
 							pixiv: tags

@@ -81,6 +81,18 @@ std::expected< JSObject, JSException > JSObject::global( const std::shared_ptr< 
 	return checked( context, JS_GetGlobalObject( context.get() ) ).and_then( JSObject::fromValue );
 }
 
+std::expected< ScopedJSAtom, JSException > JSObject::atomOf( const char* name ) const
+{
+	if ( name == nullptr )
+		return std::unexpected { JSException::typeError( context(), "Property name must not be null" ) };
+
+	ScopedJSAtom atom { context(), JS_NewAtom( context().get(), name ) };
+
+	if ( atom.get() == JS_ATOM_NULL ) return std::unexpected { JSException::take( context() ) };
+
+	return atom;
+}
+
 std::expected< JSValueHandle, JSException > JSObject::getProperty( JSAtom atom ) const
 {
 	return checked( context(), JS_GetProperty( context().get(), get(), atom ) );
@@ -88,10 +100,7 @@ std::expected< JSValueHandle, JSException > JSObject::getProperty( JSAtom atom )
 
 std::expected< JSValueHandle, JSException > JSObject::getProperty( const char* name ) const
 {
-	if ( name == nullptr )
-		return std::unexpected { JSException::typeError( context(), "Property name must not be null" ) };
-
-	return checked( context(), JS_GetPropertyStr( context().get(), get(), name ) );
+	return atomOf( name ).and_then( [ this ]( const ScopedJSAtom& atom ) { return getProperty( atom.get() ); } );
 }
 
 std::expected< std::vector< ScopedJSAtom >, JSException > JSObject::ownKeys() const
@@ -134,6 +143,33 @@ std::expected< bool, JSException > JSObject::isOwnEnumerable( JSAtom atom ) cons
 	return ( descriptor.flags & JS_PROP_ENUMERABLE ) != 0;
 }
 
+std::expected< void, JSException > JSObject::forEachOwnEnumerable(
+	const std::function< std::expected< void, JSException >( const JSValueHandle& key, JSAtom atom ) >& visit ) const
+{
+	auto keys_e { ownKeys() };
+
+	if ( !keys_e.has_value() ) return std::unexpected { std::move( keys_e.error() ) };
+
+	for ( const auto& atom : *keys_e )
+	{
+		auto enumerable_e { isOwnEnumerable( atom.get() ) };
+
+		if ( !enumerable_e.has_value() ) return std::unexpected { std::move( enumerable_e.error() ) };
+
+		if ( !*enumerable_e ) continue;
+
+		auto key_e { atom.toValue() };
+
+		if ( !key_e.has_value() ) return std::unexpected { std::move( key_e.error() ) };
+
+		auto visited_e { visit( *key_e, atom.get() ) };
+
+		if ( !visited_e.has_value() ) return std::unexpected { std::move( visited_e.error() ) };
+	}
+
+	return {};
+}
+
 std::expected< JSValueHandle, JSException > JSObject::getPrototype() const
 {
 	return checked( context(), JS_GetPrototype( context().get(), get() ) );
@@ -147,23 +183,23 @@ std::expected< JSMethod, JSException > JSObject::getMethod( JSAtom atom ) const
 
 std::expected< JSMethod, JSException > JSObject::getMethod( const char* name ) const
 {
-	return getProperty( name ).and_then( [ this ]( JSValueHandle function )
-	                                     { return JSMethod::bind( duplicate(), std::move( function ) ); } );
+	return atomOf( name ).and_then( [ this ]( const ScopedJSAtom& atom ) { return getMethod( atom.get() ); } );
 }
 
 std::expected< void, JSException > JSObject::setProperty( const char* name, const JSValueHandle& value ) const
 {
-	if ( name == nullptr )
-		return std::unexpected { JSException::typeError( context(), "Property name must not be null" ) };
-
 	auto runtime_e { requireSameRuntime( value ) };
 
 	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 
-	return checkedStatus(
-		context(),
-		JS_SetPropertyStr( context().get(), get(), name, value.dupValue() ),
-		"Failed to set JavaScript property" );
+	return atomOf( name ).and_then(
+		[ this, &value ]( const ScopedJSAtom& atom )
+		{
+			return checkedStatus(
+				context(),
+				JS_SetProperty( context().get(), get(), atom.get(), value.dupValue() ),
+				"Failed to set JavaScript property" );
+		} );
 }
 
 std::expected< void, JSException > JSObject::defineProperty( JSAtom atom, const JSValueHandle& value, int flags ) const
@@ -181,17 +217,8 @@ std::expected< void, JSException > JSObject::defineProperty( JSAtom atom, const 
 std::expected< void, JSException > JSObject::defineProperty( const char* name, const JSValueHandle& value, int flags )
 	const
 {
-	if ( name == nullptr )
-		return std::unexpected { JSException::typeError( context(), "Property name must not be null" ) };
-
-	auto runtime_e { requireSameRuntime( value ) };
-
-	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
-
-	return checkedStatus(
-		context(),
-		JS_DefinePropertyValueStr( context().get(), get(), name, value.dupValue(), flags ),
-		"Failed to define JavaScript property" );
+	return atomOf( name ).and_then( [ this, &value, flags ]( const ScopedJSAtom& atom )
+	                                { return defineProperty( atom.get(), value, flags ); } );
 }
 
 std::expected< void, JSException > JSObject::defineMethod( const char* name, JSCFunction* callback, int argument_count )
@@ -203,43 +230,45 @@ std::expected< void, JSException > JSObject::defineMethod( const char* name, JSC
 
 std::expected< void, JSException > JSObject::defineTag( JSAtom atom, const char* tag ) const
 {
-	return checked( context(), JS_NewString( context().get(), tag ) )
+	return fromString( context(), tag )
 	    .and_then( [ this, atom ]( JSValueHandle text )
 	               { return defineProperty( atom, text, JS_PROP_CONFIGURABLE ); } );
 }
 
 std::expected< void, JSException > JSObject::defineAccessor(
 	const char* name,
-	JSValueConst getter,
-	JSValueConst setter,
+	const JSFunc& accessor,
 	int accessor_flag ) const
 {
-	ScopedJSAtom atom { context().get(), JS_NewAtom( context().get(), name ) };
+	auto runtime_e { requireSameRuntime( accessor ) };
 
-	if ( atom.get() == JS_ATOM_NULL ) return std::unexpected { JSException::take( context() ) };
+	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
 
+	auto atom_e { atomOf( name ) };
+
+	if ( !atom_e.has_value() ) return std::unexpected { std::move( atom_e.error() ) };
+
+	const bool is_getter { accessor_flag == JS_PROP_HAS_GET };
+	const JSValueConst getter { is_getter ? accessor.get() : JS_UNDEFINED };
+	const JSValueConst setter { is_getter ? JS_UNDEFINED : accessor.get() };
 	const int flags {
 		accessor_flag | JS_PROP_HAS_ENUMERABLE | JS_PROP_ENUMERABLE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE
 	};
-	const int result { JS_DefineProperty( context().get(), get(), atom.get(), JS_UNDEFINED, getter, setter, flags ) };
+	const int result {
+		JS_DefineProperty( context().get(), get(), atom_e->get(), JS_UNDEFINED, getter, setter, flags )
+	};
 
 	return checkedStatus( context(), result, "Failed to define JavaScript accessor" );
 }
 
 std::expected< void, JSException > JSObject::defineGetter( const char* name, const JSFunc& getter ) const
 {
-	auto runtime_e { requireSameRuntime( getter ) };
-
-	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
-	return defineAccessor( name, getter.get(), JS_UNDEFINED, JS_PROP_HAS_GET );
+	return defineAccessor( name, getter, JS_PROP_HAS_GET );
 }
 
 std::expected< void, JSException > JSObject::defineSetter( const char* name, const JSFunc& setter ) const
 {
-	auto runtime_e { requireSameRuntime( setter ) };
-
-	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
-	return defineAccessor( name, JS_UNDEFINED, setter.get(), JS_PROP_HAS_SET );
+	return defineAccessor( name, setter, JS_PROP_HAS_SET );
 }
 
 void JSObject::setOpaque( void* opaque ) const

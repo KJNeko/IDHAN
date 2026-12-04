@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "idhan/downloader/bindings/reflect/install.hpp"
@@ -158,6 +159,30 @@ class URLPattern final
 {
 	NativeURLPattern m_pattern;
 
+	// An exec result views storage.
+	template < typename Run >
+	auto match(
+		const std::shared_ptr< JSContext >& context,
+		const std::optional< JSValueHandle >& input,
+		const std::optional< std::string >& base,
+		std::string& storage,
+		const char* invalid_arguments,
+		Run run )
+		-> std::expected<
+			typename std::invoke_result_t< Run, const ada::url_pattern_input&, const std::string_view* >::value_type,
+			JSException >
+	{
+		auto input_e { decodePatternInput( context, input ? input->get() : JS_UNDEFINED, storage ) };
+		if ( !input_e.has_value() ) return std::unexpected { std::move( input_e.error() ) };
+
+		const auto& native_input { *input_e };
+		const std::string_view base_url { base ? *base : std::string_view {} };
+		auto result_e { run( native_input, base ? &base_url : nullptr ) };
+		if ( !result_e.has_value() ) return std::unexpected { JSException::typeError( context, invalid_arguments ) };
+
+		return std::move( result_e.value() );
+	}
+
   public:
 
 	explicit URLPattern( NativeURLPattern pattern ) noexcept : m_pattern( std::move( pattern ) ) {}
@@ -185,19 +210,10 @@ class URLPattern final
 		std::optional< JSValueHandle > input,
 		std::optional< std::string > base )
 	{
-		const auto& context { receiver.context() };
 		std::string storage;
-		auto input_e { decodePatternInput( context, input ? input->get() : JS_UNDEFINED, storage ) };
-		if ( !input_e.has_value() ) return std::unexpected { std::move( input_e.error() ) };
-
-		const auto& native_input { *input_e };
-		const std::string_view base_url { base ? *base : std::string_view {} };
-		const auto matches_e { m_pattern.test( native_input, base ? &base_url : nullptr ) };
-		if ( !matches_e.has_value() )
-			return std::unexpected { JSException::typeError( context, "Invalid arguments for URLPattern.test" ) };
-
-		const auto& matches { matches_e.value() };
-		return matches;
+		const auto test = [ this ]( const ada::url_pattern_input& native_input, const std::string_view* base_url )
+		{ return m_pattern.test( native_input, base_url ); };
+		return match( receiver.context(), input, base, storage, "Invalid arguments for URLPattern.test", test );
 	}
 
 	[[= Method( "exec" )]] std::expected< JSValueHandle, JSException > exec(
@@ -207,19 +223,15 @@ class URLPattern final
 	{
 		const auto& context { receiver.context() };
 		std::string storage;
-		auto input_e { decodePatternInput( context, input ? input->get() : JS_UNDEFINED, storage ) };
-		if ( !input_e.has_value() ) return std::unexpected { std::move( input_e.error() ) };
+		const auto exec = [ this ]( const ada::url_pattern_input& native_input, const std::string_view* base_url )
+		{ return m_pattern.exec( native_input, base_url ); };
+		auto match_e { match( context, input, base, storage, "Invalid arguments for URLPattern.exec", exec ) };
+		if ( !match_e.has_value() ) return std::unexpected { std::move( match_e.error() ) };
 
-		const auto& native_input { *input_e };
-		const std::string_view base_url { base ? *base : std::string_view {} };
-		const auto match_e { m_pattern.exec( native_input, base ? &base_url : nullptr ) };
-		if ( !match_e.has_value() )
-			return std::unexpected { JSException::typeError( context, "Invalid arguments for URLPattern.exec" ) };
+		const auto& pattern_match { *match_e };
+		if ( !pattern_match ) return JSValueHandle { context, JS_NULL };
 
-		const auto& match { match_e.value() };
-		if ( !match ) return JSValueHandle { context, JS_NULL };
-
-		JSValueHandle result { context, encodePatternMatch( context.get(), *match ) };
+		JSValueHandle result { context, encodePatternMatch( context.get(), *pattern_match ) };
 		if ( result.isException() ) return std::unexpected { JSException::take( context ) };
 
 		return result;

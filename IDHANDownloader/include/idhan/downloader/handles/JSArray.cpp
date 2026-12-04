@@ -30,6 +30,18 @@ std::expected< JSArray, JSException > JSArray::create( const std::shared_ptr< JS
 	return checked( context, JS_NewArray( context.get() ) ).and_then( JSArray::fromValue );
 }
 
+std::expected< std::uint32_t, JSException > JSArray::length() const
+{
+	auto length_e { getProperty( "length" ) };
+	if ( !length_e.has_value() ) return std::unexpected { std::move( length_e.error() ) };
+
+	std::uint32_t length {};
+	if ( JS_ToUint32( context().get(), &length, length_e->get() ) < 0 )
+		return std::unexpected { JSException::take( context() ) };
+
+	return length;
+}
+
 std::expected< JSValueHandle, JSException > JSArray::getElement( std::uint32_t index ) const
 {
 	return checked( context(), JS_GetPropertyUint32( context().get(), get(), index ) );

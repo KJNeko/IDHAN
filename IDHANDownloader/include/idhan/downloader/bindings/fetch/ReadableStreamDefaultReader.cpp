@@ -1,9 +1,5 @@
 #include "ReadableStreamDefaultReader.hpp"
 
-#include "ByteStreamSource.hpp"
-#include "ReadableStream.hpp"
-#include "StreamPromise.hpp"
-
 #include <folly/CancellationToken.h>
 #include <folly/Try.h>
 #include <folly/coro/Task.h>
@@ -17,6 +13,9 @@
 #include <utility>
 #include <vector>
 
+#include "ByteStreamSource.hpp"
+#include "ReadableStream.hpp"
+#include "idhan/downloader/bindings/promise/completePromise.hpp"
 #include "idhan/downloader/bindings/reflect/callback.hpp"
 
 namespace idhan::js::fetch
@@ -32,8 +31,7 @@ static JSValueHandle readResult( IDHANJSRuntime& runtime, const std::span< const
 	JSValue value { JS_UNDEFINED };
 	if ( !bytes.empty() )
 	{
-		const auto* data { reinterpret_cast< const std::uint8_t* >( bytes.data() ) };
-		JSValueHandle buffer { context, JS_NewArrayBufferCopy( ctx, data, bytes.size() ) };
+		JSValueHandle buffer { context, newArrayBuffer( ctx, bytes ) };
 		if ( buffer.isException() ) return std::move( buffer );
 
 		std::array< JSValue, 3 > arguments { { buffer.get(), JS_UNDEFINED, JS_UNDEFINED } };
@@ -59,7 +57,7 @@ ReadableStreamDefaultReader::ReadableStreamDefaultReader(
 
 JSValueHandle ReadableStreamDefaultReader::read( const JSObject& receiver )
 {
-	if ( !m_stream && !m_iterator ) return rejectStreamPromise( receiver, "Reader lock was released" );
+	if ( !m_stream && !m_iterator ) return rejectPromise( receiver, "Reader lock was released" );
 
 	if ( m_stream ) m_stream->m_used = true;
 
@@ -68,7 +66,7 @@ JSValueHandle ReadableStreamDefaultReader::read( const JSObject& receiver )
 
 JSValueHandle ReadableStreamDefaultReader::cancel( const JSObject& receiver )
 {
-	if ( !m_stream ) return rejectStreamPromise( receiver, "Reader lock was released" );
+	if ( !m_stream ) return rejectPromise( receiver, "Reader lock was released" );
 
 	m_stream->cancelSource();
 	return enqueue( receiver, Operation::cancel );
@@ -99,9 +97,9 @@ JSValueHandle ReadableStreamDefaultReader::closeIterator( const JSObject& receiv
 	const auto& context { receiver.context() };
 	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
 	auto result { readResult( *runtime, {} ) };
-	if ( result.isException() ) return completeStreamPromise( context, std::unexpected { JSException::take( context ) } );
+	if ( result.isException() ) return completePromise( context, std::unexpected { JSException::take( context ) } );
 
-	return completeStreamPromise( context, std::move( result ) );
+	return completePromise( context, std::move( result ) );
 }
 
 JSValueHandle ReadableStreamDefaultReader::enqueue( const JSObject& receiver, const Operation operation )
@@ -109,7 +107,7 @@ JSValueHandle ReadableStreamDefaultReader::enqueue( const JSObject& receiver, co
 	const auto& context { receiver.context() };
 	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
 	if ( !runtime->executors() )
-		return rejectStreamPromise( receiver, "This JS runtime cannot run asynchronous native calls" );
+		return rejectPromise( receiver, "This JS runtime cannot run asynchronous native calls" );
 
 	auto promise_e { runtime->createPromise() };
 	if ( !promise_e.has_value() )
@@ -165,17 +163,22 @@ folly::coro::Task<> ReadableStreamDefaultReader::drain(
 		const auto error { stream ? stream->m_error : nullptr };
 		const bool cancelled { stream && !stream->m_source };
 		const auto bytes {
-			!cancelled && result.hasValue() ? std::span< const std::byte > { result.value() } : std::span< const std::byte > {}
+			!cancelled && result.hasValue() ?
+				std::span< const std::byte > { result.value() } :
+				std::span< const std::byte > {}
 		};
 		if ( operation == Operation::close_iterator || ( reader->m_iterator && bytes.empty() ) ) reader->unlock();
 
 		JSValueHandle value { runtime->sharedContext() };
-		if ( error ) value = runtime->wrap( throwNativeException( runtime->context(), error ) );
-		else if ( operation != Operation::cancel ) value = readResult( *runtime, bytes );
+		if ( error )
+			value = runtime->wrap( throwNativeException( runtime->context(), error ) );
+		else if ( operation != Operation::cancel )
+			value = readResult( *runtime, bytes );
 
 		auto completed_e {
-			value.isException() ? request.promise.reject( JSException::take( runtime->sharedContext() ) )
-			                    : request.promise.resolve( std::move( value ) )
+			value.isException() ?
+				request.promise.reject( JSException::take( runtime->sharedContext() ) ) :
+				request.promise.resolve( std::move( value ) )
 		};
 		if ( !completed_e.has_value() ) runtime->reportJobError( completed_e.error() );
 

@@ -15,6 +15,7 @@ static folly::coro::Task< Buffer > readResponse( std::shared_ptr< ByteStreamSour
 {
 	auto cancel { folly::makeGuard( [ &source ] { source->cancel(); } ) };
 	Buffer buffer {};
+	buffer.reserve( source->remainingSize() );
 	for ( auto chunk = co_await source->read(); !chunk.empty(); chunk = co_await source->read() )
 	{
 		if constexpr ( std::same_as< Buffer, std::string > )
@@ -35,6 +36,11 @@ folly::coro::Task< std::string > readResponseText( std::shared_ptr< ByteStreamSo
 folly::coro::Task< std::vector< std::byte > > readResponseBytes( std::shared_ptr< ByteStreamSource > source )
 {
 	return readResponse< std::vector< std::byte > >( std::move( source ) );
+}
+
+folly::coro::Task< ArrayBufferBytes > readArrayBuffer( std::shared_ptr< ByteStreamSource > source )
+{
+	co_return ArrayBufferBytes { co_await readResponseBytes( std::move( source ) ) };
 }
 
 } // namespace idhan::js::fetch

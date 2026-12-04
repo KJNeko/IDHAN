@@ -89,6 +89,11 @@ bool JSValueHandle::isNull() const
 	return JS_IsNull( m_value );
 }
 
+bool JSValueHandle::isNullish() const
+{
+	return isUndefined() || isNull();
+}
+
 bool JSValueHandle::isObject() const
 {
 	return JS_IsObject( m_value );
@@ -196,6 +201,15 @@ JSValueConst JSValueHandle::get() const noexcept
 JSValueHandle JSValueHandle::duplicateOf( JSContext* context, JSValueConst value )
 {
 	return { context, JS_DupValue( context, value ) };
+}
+
+std::expected< JSValueHandle, JSException > JSValueHandle::fromString(
+	const std::shared_ptr< JSContext >& context,
+	const std::string_view text )
+{
+	if ( !context ) return std::unexpected { JSException { "JavaScript string requires a context" } };
+
+	return checked( context, JS_NewStringLen( context.get(), text.data(), text.size() ) );
 }
 
 JSValueHandle JSValueHandle::duplicate() const

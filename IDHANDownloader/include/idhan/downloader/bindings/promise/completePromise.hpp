@@ -22,4 +22,15 @@ inline JSValueHandle completePromise(
 	return std::move( promise );
 }
 
+inline JSValueHandle resolveUndefined( const std::shared_ptr< JSContext >& context )
+{
+	return completePromise( context, JSValueHandle { context, JS_UNDEFINED } );
+}
+
+inline JSValueHandle rejectPromise( const JSObject& receiver, const char* message )
+{
+	const auto& context { receiver.context() };
+	return completePromise( context, std::unexpected { JSException::typeError( context, message ) } );
+}
+
 } // namespace idhan::js

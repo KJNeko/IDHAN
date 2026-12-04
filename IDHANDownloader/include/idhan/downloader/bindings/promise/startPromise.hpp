@@ -128,4 +128,13 @@ JSValue startPromise( JSContext* ctx, folly::coro::Task< T > task, std::shared_p
 	return promise.release();
 }
 
+template < typename T >
+JSValueHandle startPromise(
+	const std::shared_ptr< JSContext >& context,
+	folly::coro::Task< T > task,
+	std::shared_ptr< const void > keep_alive = {} )
+{
+	return JSValueHandle { context, startPromise( context.get(), std::move( task ), std::move( keep_alive ) ) };
+}
+
 } // namespace idhan::js

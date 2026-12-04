@@ -2,9 +2,9 @@
 
 #include <folly/CancellationToken.h>
 #include <folly/OperationCancelled.h>
+#include <folly/Range.h>
 #include <folly/coro/Baton.h>
 #include <folly/io/async/AsyncTimeout.h>
-#include <folly/Range.h>
 #include <folly/io/async/EventHandler.h>
 #include <spdlog/spdlog.h>
 
@@ -21,6 +21,7 @@
 #include <string_view>
 #include <utility>
 
+#include "HttpSyntax.hpp"
 #include "idhan/downloader/SensitiveQuery.hpp"
 #include "idhan/downloader/URLHostname.hpp"
 #include "idhan/millisecondsSince.hpp"
@@ -109,9 +110,7 @@ static bool sendsBody( const std::string_view method )
 bool NetworkContext::Request::hasHeader( const std::string_view name ) const
 {
 	return std::ranges::any_of(
-		headers,
-		[ name ]( const auto& header )
-		{ return std::ranges::equal( header.first, name, folly::AsciiCaseInsensitive {} ); } );
+		headers, [ name ]( const auto& header ) { return equalsIgnoreCase( header.first, name ); } );
 }
 
 static bool appendHeaderLine( std::unique_ptr< curl_slist, CurlHeaderListDeleter >& list, const std::string& line )
@@ -320,6 +319,25 @@ folly::EventBase* NetworkContext::loop()
 	return m_event_base.getEventBase();
 }
 
+template < typename Work >
+void NetworkContext::runOnLoop( Work&& work )
+{
+	std::exception_ptr failure;
+	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
+		[ &work, &failure ]
+		{
+			try
+			{
+				std::forward< Work >( work )();
+			}
+			catch ( ... )
+			{
+				failure = std::current_exception();
+			}
+		} );
+	if ( failure ) std::rethrow_exception( failure );
+}
+
 CURLMcode NetworkContext::configure( ConnectionLimits limits )
 {
 	auto result { curl_multi_setopt( m_multi, CURLMOPT_SOCKETFUNCTION, &updateSocket ) };
@@ -453,13 +471,7 @@ std::size_t NetworkContext::writeHeader( char* bytes, std::size_t size, std::siz
 			const auto separator { line.find( ':' ) };
 			if ( separator == std::string_view::npos ) return line.size();
 
-			auto value { line.substr( separator + 1 ) };
-			const auto first { value.find_first_not_of( " \t\r\n" ) };
-			if ( first == std::string_view::npos )
-				value = {};
-			else
-				value = value.substr( first, value.find_last_not_of( " \t\r\n" ) - first + 1 );
-
+			const auto value { trimHttpWhitespace( line.substr( separator + 1 ) ) };
 			transfer.response.headers.emplace_back( line.substr( 0, separator ), value );
 			return line.size();
 		}
@@ -861,7 +873,7 @@ void NetworkContext::refreshHostLanes()
 
 void NetworkContext::setHostLanes( HostLanes lanes )
 {
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
+	runOnLoop(
 		[ this, &lanes ]
 		{
 			m_host_lanes = std::move( lanes );
@@ -871,7 +883,7 @@ void NetworkContext::setHostLanes( HostLanes lanes )
 
 void NetworkContext::addHostLanes( HostLanes lanes )
 {
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
+	runOnLoop(
 		[ this, &lanes ]
 		{
 			m_host_lanes.merge( std::move( lanes ) );
@@ -881,7 +893,7 @@ void NetworkContext::addHostLanes( HostLanes lanes )
 
 void NetworkContext::setDraining( const bool draining )
 {
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
+	runOnLoop(
 		[ this, draining ]
 		{
 			m_draining = draining;
@@ -899,44 +911,33 @@ void NetworkContext::setDraining( const bool draining )
 Json::Value NetworkContext::snapshotHostLanes()
 {
 	Json::Value state { Json::arrayValue };
-	std::exception_ptr failure;
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
-		[ this, &state, &failure ]
+	runOnLoop(
+		[ this, &state ]
 		{
-			try
-			{
-				using namespace std::chrono;
-				const auto now { HostLane::Clock::now() };
-				const auto wall { duration_cast< milliseconds >( system_clock::now().time_since_epoch() ) };
-				const auto timestamp = [ now, wall ]( const HostLane::Clock::time_point time )
-				{ return Json::Int64 { ( wall + ceil< milliseconds >( time - now ) ).count() }; };
+			using namespace std::chrono;
+			const auto now { HostLane::Clock::now() };
+			const auto wall { duration_cast< milliseconds >( system_clock::now().time_since_epoch() ) };
+			const auto timestamp = [ now, wall ]( const HostLane::Clock::time_point time )
+			{ return Json::Int64 { ( wall + ceil< milliseconds >( time - now ) ).count() }; };
 
-				for ( const auto& [ key, lane ] : m_lanes )
+			for ( const auto& [ key, lane ] : m_lanes )
+			{
+				Json::Value entry { Json::objectValue };
+				entry[ "host" ] = lane->hostname;
+				entry[ "idleUntil" ] = timestamp( lane->idleAt() );
+				entry[ "lastUsed" ] = timestamp( lane->last_used );
+				entry[ "pausedUntil" ] = lane->paused_until > now ? timestamp( lane->paused_until ) : Json::Int64 {};
+				entry[ "backoff" ] = Json::Int64 { duration_cast< milliseconds >( lane->backoff ).count() };
+				entry[ "starts" ] = Json::Value { Json::arrayValue };
+				if ( lane->policy.rate )
 				{
-					Json::Value entry { Json::objectValue };
-					entry[ "host" ] = lane->hostname;
-					entry[ "idleUntil" ] = timestamp( lane->idleAt() );
-					entry[ "lastUsed" ] = timestamp( lane->last_used );
-					entry[ "pausedUntil" ] =
-						lane->paused_until > now ? timestamp( lane->paused_until ) : Json::Int64 {};
-					entry[ "backoff" ] = Json::Int64 { duration_cast< milliseconds >( lane->backoff ).count() };
-					entry[ "starts" ] = Json::Value { Json::arrayValue };
-					if ( lane->policy.rate )
-					{
-						for ( const auto start : lane->starts )
-							if ( start + lane->policy.rate->window > now )
-								entry[ "starts" ].append( timestamp( start ) );
-					}
-
-					state.append( std::move( entry ) );
+					for ( const auto start : lane->starts )
+						if ( start + lane->policy.rate->window > now ) entry[ "starts" ].append( timestamp( start ) );
 				}
-			}
-			catch ( ... )
-			{
-				failure = std::current_exception();
+
+				state.append( std::move( entry ) );
 			}
 		} );
-	if ( failure ) std::rethrow_exception( failure );
 
 	return state;
 }
@@ -945,76 +946,65 @@ void NetworkContext::restoreHostLanes( const Json::Value& state )
 {
 	if ( !state.isArray() ) throw std::invalid_argument { "Invalid saved downloader host state" };
 
-	std::exception_ptr failure;
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait(
-		[ this, &state, &failure ]
+	runOnLoop(
+		[ this, &state ]
 		{
-			try
+			using namespace std::chrono;
+			const auto now { HostLane::Clock::now() };
+			const auto wall { duration_cast< milliseconds >( system_clock::now().time_since_epoch() ).count() };
+			const auto horizon { duration_cast< milliseconds >( longest_retry_after ).count() };
+			const auto time = [ now, wall, horizon ]( const Json::Int64 timestamp )
 			{
-				using namespace std::chrono;
-				const auto now { HostLane::Clock::now() };
-				const auto wall { duration_cast< milliseconds >( system_clock::now().time_since_epoch() ).count() };
-				const auto horizon { duration_cast< milliseconds >( longest_retry_after ).count() };
-				const auto time = [ now, wall, horizon ]( const Json::Int64 timestamp )
+				return now
+			         + milliseconds { std::clamp< Json::Int64 >( timestamp, wall - horizon, wall + horizon ) - wall };
+			};
+
+			for ( const auto& entry : state )
+			{
+				if ( !entry.isObject() ) throw std::invalid_argument { "Invalid saved downloader host" };
+
+				const auto& hostname { entry[ "host" ] };
+				const auto& idle { entry[ "idleUntil" ] };
+				const auto& last_used { entry[ "lastUsed" ] };
+				const auto& pause { entry[ "pausedUntil" ] };
+				const auto& backoff { entry[ "backoff" ] };
+				const auto& starts { entry[ "starts" ] };
+				if ( !hostname.isString() || !idle.isInt64() || !last_used.isInt64() || !pause.isInt64()
+			         || !backoff.isInt64() || !starts.isArray() )
+					throw std::invalid_argument { "Invalid saved downloader host fields" };
+
+				if ( idle.asInt64() <= wall ) continue;
+
+				const auto host { hostname.asString() };
+				const auto assignment { m_host_lanes.resolve( host ) };
+				if ( m_lanes.contains( assignment.key ) ) continue;
+
+				auto lane { std::make_unique< HostLane >( *this, assignment.key, host, assignment.policy ) };
+				lane->last_used = std::min( now, time( last_used.asInt64() ) );
+				if ( pause.asInt64() > wall ) lane->paused_until = time( pause.asInt64() );
+
+				lane->backoff = milliseconds { std::clamp< Json::Int64 >(
+					backoff.asInt64(), 0, duration_cast< milliseconds >( longest_backoff ).count() ) };
+				if ( lane->policy.rate )
 				{
-					return now
-				         + milliseconds { std::clamp< Json::Int64 >( timestamp, wall - horizon, wall + horizon )
-					                      - wall };
-				};
-
-				for ( const auto& entry : state )
-				{
-					if ( !entry.isObject() ) throw std::invalid_argument { "Invalid saved downloader host" };
-
-					const auto& hostname { entry[ "host" ] };
-					const auto& idle { entry[ "idleUntil" ] };
-					const auto& last_used { entry[ "lastUsed" ] };
-					const auto& pause { entry[ "pausedUntil" ] };
-					const auto& backoff { entry[ "backoff" ] };
-					const auto& starts { entry[ "starts" ] };
-					if ( !hostname.isString() || !idle.isInt64() || !last_used.isInt64() || !pause.isInt64()
-				         || !backoff.isInt64() || !starts.isArray() )
-						throw std::invalid_argument { "Invalid saved downloader host fields" };
-
-					if ( idle.asInt64() <= wall ) continue;
-
-					const auto host { hostname.asString() };
-					const auto assignment { m_host_lanes.resolve( host ) };
-					if ( m_lanes.contains( assignment.key ) ) continue;
-
-					auto lane { std::make_unique< HostLane >( *this, assignment.key, host, assignment.policy ) };
-					lane->last_used = std::min( now, time( last_used.asInt64() ) );
-					if ( pause.asInt64() > wall ) lane->paused_until = time( pause.asInt64() );
-
-					lane->backoff = milliseconds { std::clamp< Json::Int64 >(
-						backoff.asInt64(), 0, duration_cast< milliseconds >( longest_backoff ).count() ) };
-					if ( lane->policy.rate )
+					for ( const auto& start : starts )
 					{
-						for ( const auto& start : starts )
-						{
-							if ( !start.isInt64() )
-								throw std::invalid_argument { "Invalid saved downloader request time" };
+						if ( !start.isInt64() ) throw std::invalid_argument { "Invalid saved downloader request time" };
 
-							const auto started { std::min( now, time( start.asInt64() ) ) };
-							if ( started + lane->policy.rate->window > now ) lane->starts.push_back( started );
-						}
+						const auto started { std::min( now, time( start.asInt64() ) ) };
+						if ( started + lane->policy.rate->window > now ) lane->starts.push_back( started );
 					}
-
-					const auto added { m_lanes.emplace( assignment.key, std::move( lane ) ).first };
-					advance( *added->second );
 				}
-			}
-			catch ( ... )
-			{
-				failure = std::current_exception();
+
+				const auto added { m_lanes.emplace( assignment.key, std::move( lane ) ).first };
+				advance( *added->second );
 			}
 		} );
-	if ( failure ) std::rethrow_exception( failure );
 }
 
 void NetworkContext::shutdown()
 {
-	loop()->runImmediatelyOrRunInEventBaseThreadAndWait( [ this ] { close( CURLE_ABORTED_BY_CALLBACK ); } );
+	runOnLoop( [ this ] { close( CURLE_ABORTED_BY_CALLBACK ); } );
 }
 
 folly::coro::Task< std::expected< NetworkContext::Response, std::string > > NetworkContext::get( std::string url )

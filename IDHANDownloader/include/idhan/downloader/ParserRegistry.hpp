@@ -53,6 +53,8 @@ class ParserRegistry
 	explicit ParserRegistry( std::filesystem::path search_dir );
 
 	[[nodiscard]] const RegisteredParser* findParser( std::string_view id ) const;
+	[[nodiscard]] std::vector< URLClass >::iterator findUrlClass( std::string_view id );
+	[[nodiscard]] const RegisteredParser& requireParser( std::string_view id ) const;
 
 	[[nodiscard]] std::vector< GeneratorInfo > generators() const;
 	[[nodiscard]] std::vector< std::string > sitesFor( std::string_view parser, std::string_view generator ) const;

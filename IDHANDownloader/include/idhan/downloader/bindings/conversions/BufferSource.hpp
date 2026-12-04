@@ -5,6 +5,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "idhan/downloader/handles/JSException.hpp"
@@ -29,5 +30,16 @@ class BufferSourceIntrinsics
 };
 
 std::expected< std::optional< std::vector< std::byte > >, JSException > bufferSourceBytes( const JSValueHandle& value );
+
+std::expected< std::span< std::byte >, JSException > typedArrayBytes( const JSValueHandle& array );
+
+[[nodiscard]] JSValue newArrayBuffer( JSContext* ctx, std::span< const std::byte > bytes );
+
+struct ArrayBufferBytes
+{
+	std::vector< std::byte > bytes {};
+};
+
+JSValue convertFromNative( JSContext* ctx, ArrayBufferBytes&& buffer );
 
 } // namespace idhan::js

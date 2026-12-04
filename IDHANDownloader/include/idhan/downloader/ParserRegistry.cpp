@@ -103,6 +103,14 @@ const RegisteredParser* ParserRegistry::findParser( const std::string_view id ) 
 	return &*parser;
 }
 
+const RegisteredParser& ParserRegistry::requireParser( const std::string_view id ) const
+{
+	const auto* parser { findParser( id ) };
+	if ( !parser ) throw std::invalid_argument { "Unknown parser: " + std::string { id } };
+
+	return *parser;
+}
+
 std::vector< GeneratorInfo > ParserRegistry::generators() const
 {
 	std::vector< GeneratorInfo > result;
@@ -160,9 +168,14 @@ void ParserRegistry::addParser( RegisteredParser parser )
 	m_parsers.push_back( std::move( parser ) );
 }
 
+std::vector< URLClass >::iterator ParserRegistry::findUrlClass( const std::string_view id )
+{
+	return std::ranges::find( m_url_classes, id, &URLClass::m_id );
+}
+
 void ParserRegistry::addUrlClass( URLClass url_class )
 {
-	const auto existing { std::ranges::find( m_url_classes, url_class.m_id, &URLClass::m_id ) };
+	const auto existing { findUrlClass( url_class.m_id ) };
 	if ( existing == m_url_classes.end() )
 	{
 		m_url_classes.push_back( std::move( url_class ) );
@@ -197,7 +210,7 @@ std::optional< idhan::network::HostLanes > ParserRegistry::learnHost(
 	const auto parser { findParser( parser_id ) };
 	if ( !parser || !parser->supports_discovery ) return std::nullopt;
 
-	const auto url_class { std::ranges::find( m_url_classes, class_id, &URLClass::m_id ) };
+	const auto url_class { findUrlClass( class_id ) };
 	if ( url_class == m_url_classes.end() || url_class->m_parser != parser_id ) return std::nullopt;
 
 	const std::string hostname { idhan::downloader::normalizeHostname( origin.get_hostname() ) };
@@ -270,7 +283,7 @@ std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts(
 
 std::optional< URLMatch > ParserRegistry::matchClass( const ada::url_aggregator& url, const std::string_view class_id )
 {
-	const auto url_class { std::ranges::find( m_url_classes, class_id, &URLClass::m_id ) };
+	const auto url_class { findUrlClass( class_id ) };
 	if ( url_class == m_url_classes.end() ) return std::nullopt;
 
 	return url_class->matchPatterns( idhan::downloader::normalizeQuery( url, url_class->m_sort_query ) );

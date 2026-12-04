@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
 #include "idhan/downloader/bindings/reflect/Method.hpp"
@@ -27,6 +28,10 @@ class ParserSession
 	std::shared_ptr< ParserSite > m_site;
 	ada::url_aggregator m_url;
 
+	[[nodiscard]] network::NetworkContext::Request requestFor(
+		std::string_view url,
+		std::optional< std::string > referer,
+		const js::JSValueHandle& headers = {} ) const;
 	[[nodiscard]] network::NetworkContext::Request requestFor( const js::JSObject& options ) const;
 
   public:
@@ -48,7 +53,8 @@ class ParserSession
 		std::string url,
 		std::optional< std::string > referer ) const;
 
-	[[= js::Method( "import" )]] js::JSValueHandle importFile( js::JSValueHandle file, js::JSValueHandle metadata ) const;
+	[[= js::Method( "import" )]] js::JSValueHandle importFile( js::JSValueHandle file, js::JSValueHandle metadata )
+		const;
 
 	[[= js::Method( "setCookie" )]] js::JSValueHandle setCookie(
 		const js::JSObject& receiver,

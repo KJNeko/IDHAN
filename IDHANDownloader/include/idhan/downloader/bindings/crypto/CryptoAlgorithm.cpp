@@ -1,10 +1,10 @@
 #include "CryptoAlgorithm.hpp"
 
-#include <folly/Range.h>
-
 #include <algorithm>
 #include <array>
 #include <utility>
+
+#include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 
 namespace idhan::js::crypto
 {
@@ -38,9 +38,7 @@ std::string_view algorithmName( const CryptoAlgorithm algorithm )
 std::optional< CryptoAlgorithm > findAlgorithm( const std::string_view name )
 {
 	const auto found { std::ranges::find_if(
-		algorithm_names,
-		[ name ]( const auto& entry )
-		{ return std::ranges::equal( entry.second, name, folly::AsciiCaseInsensitive {} ); } ) };
+		algorithm_names, [ name ]( const auto& entry ) { return network::equalsIgnoreCase( entry.second, name ); } ) };
 	if ( found == algorithm_names.end() ) return std::nullopt;
 
 	return found->first;

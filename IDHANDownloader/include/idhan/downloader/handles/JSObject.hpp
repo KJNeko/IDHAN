@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+#include <utility>
 #include <vector>
 
 #include "JSValueHandle.hpp"
@@ -13,11 +15,9 @@ class JSMethod;
 
 class JSObject : public JSValueHandle
 {
-	std::expected< void, JSException > defineAccessor(
-		const char* name,
-		JSValueConst getter,
-		JSValueConst setter,
-		int accessor_flag ) const;
+	[[nodiscard]] std::expected< ScopedJSAtom, JSException > atomOf( const char* name ) const;
+	std::expected< void, JSException > defineAccessor( const char* name, const JSFunc& accessor, int accessor_flag )
+		const;
 
   protected:
 
@@ -39,6 +39,9 @@ class JSObject : public JSValueHandle
 	[[nodiscard]] std::expected< JSValueHandle, JSException > getProperty( const char* name ) const;
 	[[nodiscard]] std::expected< std::vector< ScopedJSAtom >, JSException > ownKeys() const;
 	[[nodiscard]] std::expected< bool, JSException > isOwnEnumerable( JSAtom atom ) const;
+	std::expected< void, JSException > forEachOwnEnumerable(
+		const std::function< std::expected< void, JSException >( const JSValueHandle& key, JSAtom atom ) >& visit )
+		const;
 	[[nodiscard]] std::expected< JSValueHandle, JSException > getPrototype() const;
 	[[nodiscard]] std::expected< JSMethod, JSException > getMethod( JSAtom atom ) const;
 	[[nodiscard]] std::expected< JSMethod, JSException > getMethod( const char* name ) const;

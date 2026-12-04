@@ -1,6 +1,5 @@
 #include "Blob.hpp"
 
-#include <fcntl.h>
 #include <folly/OperationCancelled.h>
 #include <folly/String.h>
 #include <folly/coro/CurrentExecutor.h>
@@ -9,13 +8,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fcntl.h>
 #include <format>
-#include <system_error>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 #include "TemporaryFile.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
+#include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/ByteStreamSource.hpp"
 #include "idhan/io/IOUring.hpp"
 
@@ -72,6 +73,8 @@ class DiskStreamSource final : public fetch::ByteStreamSource
 	  m_end( offset + length )
 	{}
 
+	[[nodiscard]] std::size_t remainingSize() const override { return m_end - m_next; }
+
 	folly::coro::Task< std::vector< std::byte > > read() override
 	{
 		const auto& token { co_await folly::coro::co_current_cancellation_token };
@@ -103,6 +106,8 @@ class ChunkStreamSource final : public fetch::ByteStreamSource
 	  m_cursor( m_chunks.get() )
 	{}
 
+	[[nodiscard]] std::size_t remainingSize() const override { return m_cursor.totalLength(); }
+
 	folly::coro::Task< std::vector< std::byte > > read() override
 	{
 		if ( m_cursor.isAtEnd() ) co_return std::vector< std::byte > {};
@@ -115,17 +120,6 @@ class ChunkStreamSource final : public fetch::ByteStreamSource
 		co_return bytes;
 	}
 };
-
-struct BlobBuffer
-{
-	std::vector< std::byte > bytes {};
-};
-
-static JSValue convertFromNative( JSContext* context, BlobBuffer&& buffer )
-{
-	const auto* bytes { reinterpret_cast< const std::uint8_t* >( buffer.bytes.data() ) };
-	return JS_NewArrayBufferCopy( context, bytes, buffer.bytes.size() );
-}
 
 static std::string normalizeType( std::string type )
 {
@@ -251,33 +245,9 @@ std::shared_ptr< fetch::ReadableStream > Blob::stream() const
 	return std::make_shared< fetch::ReadableStream >( source() );
 }
 
-static folly::coro::Task< BlobBuffer > readBuffer(
-	std::shared_ptr< fetch::ByteStreamSource > source,
-	const std::size_t length )
+static folly::coro::Task< std::string > readText( std::shared_ptr< fetch::ByteStreamSource > source )
 {
-	BlobBuffer buffer;
-	buffer.bytes.reserve( length );
-	while ( buffer.bytes.size() < length )
-	{
-		auto chunk { co_await source->read() };
-		buffer.bytes.insert( buffer.bytes.end(), chunk.begin(), chunk.end() );
-	}
-
-	co_return buffer;
-}
-
-static folly::coro::Task< std::string > readText(
-	std::shared_ptr< fetch::ByteStreamSource > source,
-	const std::size_t length )
-{
-	std::string text;
-	text.reserve( length );
-	while ( text.size() < length )
-	{
-		auto chunk { co_await source->read() };
-		text.append( reinterpret_cast< const char* >( chunk.data() ), chunk.size() );
-	}
-
+	auto text { co_await fetch::readResponseText( std::move( source ) ) };
 	if ( text.starts_with( "\xef\xbb\xbf" ) ) text.erase( 0, 3 );
 
 	co_return text;
@@ -286,13 +256,13 @@ static folly::coro::Task< std::string > readText(
 JSValueHandle Blob::arrayBuffer( const JSObject& receiver ) const
 {
 	const auto& context { receiver.context() };
-	return JSValueHandle { context, startPromise( context.get(), readBuffer( source(), m_length ), {} ) };
+	return startPromise( context, fetch::readArrayBuffer( source() ) );
 }
 
 JSValueHandle Blob::text( const JSObject& receiver ) const
 {
 	const auto& context { receiver.context() };
-	return JSValueHandle { context, startPromise( context.get(), readText( source(), m_length ), {} ) };
+	return startPromise( context, readText( source() ) );
 }
 
 } // namespace idhan::js

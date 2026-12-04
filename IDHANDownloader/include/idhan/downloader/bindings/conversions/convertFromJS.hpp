@@ -5,8 +5,8 @@
 #include <cstdint>
 #include <exception>
 #include <expected>
-#include <meta>
 #include <memory>
+#include <meta>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -99,13 +99,10 @@ std::expected< T, JSException > convertFromJS( JSContext* ctx, JSValueConst valu
 		if ( !array_e.has_value() ) return std::unexpected { std::move( array_e.error() ) };
 
 		auto& array { *array_e };
-		auto length_e { array.getProperty( "length" ) };
+		auto length_e { array.length() };
 		if ( !length_e.has_value() ) return std::unexpected { std::move( length_e.error() ) };
 
-		std::uint32_t length {};
-		if ( JS_ToUint32( ctx, &length, length_e->get() ) < 0 )
-			return std::unexpected { JSException::take( IDHANJSRuntime::fromContext( ctx )->sharedContext() ) };
-
+		const auto length { *length_e };
 		CleanT converted;
 		converted.reserve( length );
 

@@ -4,6 +4,7 @@
 #include <folly/coro/Task.h>
 
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -17,12 +18,13 @@
 #include <vector>
 
 #include "BufferedResponse.hpp"
+#include "HttpSyntax.hpp"
 #include "NetworkContext.hpp"
 #include "ReadableStream.hpp"
-#include "StreamPromise.hpp"
 #include "idhan/downloader/bindings/conversions/BufferSource.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/bindings/misc/Headers.hpp"
+#include "idhan/downloader/bindings/promise/completePromise.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
@@ -34,30 +36,14 @@
 namespace idhan::js::fetch
 {
 
-struct ResponseBuffer
-{
-	std::vector< std::byte > bytes;
-};
-
 struct ResponseJson
 {
 	std::string text;
 };
 
-static JSValue convertFromNative( JSContext* ctx, ResponseBuffer&& body )
-{
-	const auto* bytes { reinterpret_cast< const std::uint8_t* >( body.bytes.data() ) };
-	return JS_NewArrayBufferCopy( ctx, bytes, body.bytes.size() );
-}
-
 static JSValue convertFromNative( JSContext* ctx, ResponseJson&& body )
 {
 	return JS_ParseJSON( ctx, body.text.data(), body.text.size(), "<response body>" );
-}
-
-static folly::coro::Task< ResponseBuffer > readBuffer( std::shared_ptr< ByteStreamSource > source )
-{
-	co_return ResponseBuffer { co_await readResponseBytes( std::move( source ) ) };
 }
 
 static folly::coro::Task< ResponseJson > readJson( std::shared_ptr< ByteStreamSource > source )
@@ -86,17 +72,14 @@ struct Response
 
   private:
 
-	template < typename T >
-	JSValueHandle consume(
-		const JSObject& receiver,
-		folly::coro::Task< T > ( *read )( std::shared_ptr< ByteStreamSource > ) )
+	JSValueHandle consume( const JSObject& receiver, std::invocable< std::shared_ptr< ByteStreamSource > > auto read )
 	{
 		auto source { m_body->consume() };
-		if ( !source ) return rejectStreamPromise( receiver, "Response body is already used or locked" );
+		if ( !source ) return rejectPromise( receiver, "Response body is already used or locked" );
 
 		const auto& context { receiver.context() };
 		auto task { read( std::move( source ) ) };
-		return JSValueHandle { context, startPromise( context.get(), std::move( task ), {} ) };
+		return startPromise( context, std::move( task ) );
 	}
 
   public:
@@ -108,32 +91,26 @@ struct Response
 
 	[[= Method( "arrayBuffer" )]] JSValueHandle arrayBuffer( const JSObject& receiver )
 	{
-		return consume( receiver, readBuffer );
+		return consume( receiver, readArrayBuffer );
 	}
 
 	[[= Method( "json" )]] JSValueHandle json( const JSObject& receiver ) { return consume( receiver, readJson ); }
 
 	[[= Method( "blob" )]] JSValueHandle blob( const JSObject& receiver )
 	{
-		auto source { m_body->consume() };
-		if ( !source ) return rejectStreamPromise( receiver, "Response body is already used or locked" );
-
 		auto type { m_headers->get( "content-type" ).value_or( "" ) };
 		folly::toLowerAscii( type );
-		const auto& context { receiver.context() };
-		auto task {
-			readBlob( std::static_pointer_cast< network::ResponseBody >( std::move( source ) ), std::move( type ) )
+		const auto read = [ &type ]( std::shared_ptr< ByteStreamSource > source )
+		{
+			return readBlob(
+				std::static_pointer_cast< network::ResponseBody >( std::move( source ) ), std::move( type ) );
 		};
-		return JSValueHandle { context, startPromise( context.get(), std::move( task ), {} ) };
+		return consume( receiver, read );
 	}
 };
 
 using NetworkRequest = network::NetworkContext::Request;
 
-static constexpr std::string_view header_token_characters {
-	"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^`_|~"
-};
-static constexpr std::string_view http_whitespace { " \t\r\n" };
 static constexpr std::string_view text_content_type { "text/plain;charset=UTF-8" };
 static constexpr std::string_view form_content_type { "application/x-www-form-urlencoded;charset=UTF-8" };
 
@@ -143,16 +120,6 @@ struct BodyContent
 	std::optional< std::string_view > content_type {};
 };
 
-static bool isToken( const std::string_view text )
-{
-	return !text.empty() && text.find_first_not_of( header_token_characters ) == std::string_view::npos;
-}
-
-static bool equalsIgnoreCase( const std::string_view left, const std::string_view right )
-{
-	return std::ranges::equal( left, right, folly::AsciiCaseInsensitive {} );
-}
-
 static std::expected< std::string, JSException > requestMethod( const JSValueHandle& value )
 {
 	if ( value.isUndefined() ) return std::string { "GET" };
@@ -161,18 +128,18 @@ static std::expected< std::string, JSException > requestMethod( const JSValueHan
 	if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
 
 	auto& method { *method_e };
-	if ( !isToken( method ) )
+	if ( !network::isHeaderToken( method ) )
 		return std::unexpected { JSException::typeError( value.context(), "Invalid HTTP method" ) };
 
 	for ( const std::string_view forbidden : { "CONNECT", "TRACE", "TRACK" } )
 	{
-		if ( equalsIgnoreCase( method, forbidden ) )
+		if ( network::equalsIgnoreCase( method, forbidden ) )
 			return std::unexpected { JSException::typeError( value.context(), "Forbidden HTTP method" ) };
 	}
 
 	for ( const std::string_view normalized : { "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT" } )
 	{
-		if ( equalsIgnoreCase( method, normalized ) ) return std::string { normalized };
+		if ( network::equalsIgnoreCase( method, normalized ) ) return std::string { normalized };
 	}
 
 	return std::move( method );
@@ -184,12 +151,10 @@ static std::expected< void, JSException > appendHeader(
 	std::string name,
 	std::string_view value )
 {
-	if ( !isToken( name ) ) return std::unexpected { JSException::typeError( context, "Invalid HTTP header name" ) };
+	if ( !network::isHeaderToken( name ) )
+		return std::unexpected { JSException::typeError( context, "Invalid HTTP header name" ) };
 
-	const auto first { value.find_first_not_of( http_whitespace ) };
-	value = first == std::string_view::npos ?
-	            std::string_view {} :
-	            value.substr( first, value.find_last_not_of( http_whitespace ) - first + 1 );
+	value = network::trimHttpWhitespace( value );
 	if ( value.find_first_of( std::string_view { "\0\r\n", 3 } ) != std::string_view::npos )
 		return std::unexpected { JSException::typeError( context, "Invalid HTTP header value" ) };
 
@@ -211,21 +176,9 @@ static std::expected< void, JSException > appendHeaderValues(
 	return appendHeader( request, name.context(), std::move( *name_e ), *value_e );
 }
 
-static std::expected< std::uint32_t, JSException > arrayLength( const JSObject& array )
-{
-	auto length_e { array.getProperty( "length" ) };
-	if ( !length_e.has_value() ) return std::unexpected { std::move( length_e.error() ) };
-
-	std::uint32_t length {};
-	if ( JS_ToUint32( array.context().get(), &length, length_e->get() ) < 0 )
-		return std::unexpected { JSException::take( array.context() ) };
-
-	return length;
-}
-
 static std::expected< void, JSException > appendHeaderPairs( NetworkRequest& request, const JSArray& pairs )
 {
-	auto count_e { arrayLength( pairs ) };
+	auto count_e { pairs.length() };
 	if ( !count_e.has_value() ) return std::unexpected { std::move( count_e.error() ) };
 
 	for ( std::uint32_t index {}; index < *count_e; ++index )
@@ -234,7 +187,7 @@ static std::expected< void, JSException > appendHeaderPairs( NetworkRequest& req
 		if ( !pair_e.has_value() ) return std::unexpected { std::move( pair_e.error() ) };
 
 		auto& pair { *pair_e };
-		auto size_e { arrayLength( pair ) };
+		auto size_e { pair.length() };
 		if ( !size_e.has_value() ) return std::unexpected { std::move( size_e.error() ) };
 
 		if ( *size_e != 2 )
@@ -257,36 +210,19 @@ static std::expected< void, JSException > appendHeaderPairs( NetworkRequest& req
 
 static std::expected< void, JSException > appendHeaderRecord( NetworkRequest& request, const JSObject& record )
 {
-	auto keys_e { record.ownKeys() };
-	if ( !keys_e.has_value() ) return std::unexpected { std::move( keys_e.error() ) };
+	return record.forEachOwnEnumerable(
+		[ &request, &record ]( const JSValueHandle& key, const JSAtom atom ) -> std::expected< void, JSException >
+		{
+			if ( !key.isString() ) return {};
 
-	for ( const auto& atom : *keys_e )
-	{
-		auto enumerable_e { record.isOwnEnumerable( atom.get() ) };
-		if ( !enumerable_e.has_value() ) return std::unexpected { std::move( enumerable_e.error() ) };
-
-		if ( !*enumerable_e ) continue;
-
-		auto key_e { atom.toValue() };
-		if ( !key_e.has_value() ) return std::unexpected { std::move( key_e.error() ) };
-
-		if ( !key_e->isString() ) continue;
-
-		auto value_e { record.getProperty( atom.get() ) };
-		if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
-
-		auto appended_e { appendHeaderValues( request, *key_e, *value_e ) };
-		if ( !appended_e.has_value() ) return std::unexpected { std::move( appended_e.error() ) };
-	}
-
-	return {};
+			return record.getProperty( atom ).and_then( [ &request, &key ]( const JSValueHandle& value )
+			                                            { return appendHeaderValues( request, key, value ); } );
+		} );
 }
 
-static std::expected< void, JSException > appendHeaders( NetworkRequest& request, const JSValueHandle& headers )
+std::expected< void, JSException > appendHeaders( NetworkRequest& request, const JSValueHandle& headers )
 {
-	if ( headers.isUndefined() ) return {};
-
-	if ( headers.isNull() ) return {};
+	if ( headers.isNullish() ) return {};
 
 	const auto* native { bindingHandle< Headers >( headers.get() ) };
 	if ( native )
@@ -347,9 +283,7 @@ static std::expected< BodyContent, JSException > bodyContent( const JSValueHandl
 
 static std::expected< void, JSException > setBody( NetworkRequest& request, const JSValueHandle& body )
 {
-	if ( body.isUndefined() ) return {};
-
-	if ( body.isNull() ) return {};
+	if ( body.isNullish() ) return {};
 
 	if ( request.method == "GET" )
 		return std::unexpected { JSException::typeError( body.context(), "GET requests cannot have a body" ) };
@@ -364,9 +298,7 @@ static std::expected< void, JSException > setBody( NetworkRequest& request, cons
 	request.body = std::move( content.bytes );
 	if ( !content.content_type ) return {};
 
-	const bool typed { std::ranges::any_of(
-		request.headers, []( const auto& header ) { return equalsIgnoreCase( header.first, "Content-Type" ); } ) };
-	if ( typed ) return {};
+	if ( request.hasHeader( "Content-Type" ) ) return {};
 
 	request.headers.emplace_back( "Content-Type", std::string { *content.content_type } );
 	return {};
@@ -424,15 +356,14 @@ JSValueHandle startFetch( const std::shared_ptr< JSContext >& context, network::
 {
 	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
 	auto task { sendRequest( runtime->networkContext(), std::move( request ) ) };
-	return JSValueHandle { context, startPromise( context.get(), std::move( task ), {} ) };
+	return startPromise( context, std::move( task ) );
 }
 
 [[= globalMethod( "fetch" )]] static JSValueHandle fetchPage( JSValueHandle input, std::optional< JSValueHandle > init )
 {
 	const auto& context { input.context() };
 	auto request_e { fetchRequest( input, init ) };
-	if ( !request_e.has_value() )
-		return completeStreamPromise( context, std::unexpected { std::move( request_e.error() ) } );
+	if ( !request_e.has_value() ) return completePromise( context, std::unexpected { std::move( request_e.error() ) } );
 
 	return startFetch( context, std::move( *request_e ) );
 }

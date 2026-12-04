@@ -231,31 +231,23 @@ std::expected< ada::url_search_params, JSException > readSearchParamsSequence(
 
 std::expected< ada::url_search_params, JSException > readSearchParamsRecord( const JSObject& record )
 {
-	auto keys_e { record.ownKeys() };
-
-	if ( !keys_e.has_value() ) return std::unexpected { std::move( keys_e.error() ) };
-
-	const auto& keys { *keys_e };
 	ada::url_search_params result;
+	auto visited_e { record.forEachOwnEnumerable(
+		[ &result, &record ]( const JSValueHandle& key, const JSAtom atom ) -> std::expected< void, JSException >
+		{
+			auto name_e { key.toString() };
 
-	for ( const auto& key : keys )
-	{
-		auto enumerable_e { record.isOwnEnumerable( key.get() ) };
+			if ( !name_e.has_value() ) return std::unexpected { std::move( name_e.error() ) };
 
-		if ( !enumerable_e.has_value() ) return std::unexpected { std::move( enumerable_e.error() ) };
+			auto text_e { record.getProperty( atom ).and_then( &JSValueHandle::toString ) };
 
-		if ( !*enumerable_e ) continue;
+			if ( !text_e.has_value() ) return std::unexpected { std::move( text_e.error() ) };
 
-		auto name_e { key.toValue().and_then( &JSValueHandle::toString ) };
+			result.set( *name_e, *text_e );
+			return {};
+		} ) };
 
-		if ( !name_e.has_value() ) return std::unexpected { std::move( name_e.error() ) };
-
-		auto text_e { record.getProperty( key.get() ).and_then( &JSValueHandle::toString ) };
-
-		if ( !text_e.has_value() ) return std::unexpected { std::move( text_e.error() ) };
-
-		result.set( *name_e, *text_e );
-	}
+	if ( !visited_e.has_value() ) return std::unexpected { std::move( visited_e.error() ) };
 
 	return result;
 }
@@ -285,7 +277,7 @@ JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc
 
 			if ( method.isException() ) return JS_EXCEPTION;
 
-			const bool is_record { method.isUndefined() || method.isNull() };
+			const bool is_record { method.isNullish() };
 
 			if ( is_record )
 			{
@@ -330,17 +322,6 @@ JSValue constructSearchParams( JSContext* ctx, JSValueConst new_target, int argc
 	return wrapNativeObject< URLSearchParams >( ctx, std::move( params ), prototype.get() );
 }
 
-static std::expected< JSValueHandle, JSException > searchParamsString(
-	const std::shared_ptr< JSContext >& context,
-	std::string_view text )
-{
-	JSValueHandle value { context, JS_NewStringLen( context.get(), text.data(), text.size() ) };
-
-	if ( value.isException() ) return std::unexpected { JSException::take( context ) };
-
-	return value;
-}
-
 std::expected< std::optional< JSValueHandle >, JSException > SearchParamsCursor::next(
 	const std::shared_ptr< JSContext >& context )
 {
@@ -350,7 +331,7 @@ std::expected< std::optional< JSValueHandle >, JSException > SearchParamsCursor:
 
 	if ( kind != IteratorKind::Entries )
 	{
-		auto item_e { searchParamsString( context, kind == IteratorKind::Keys ? pair.first : pair.second ) };
+		auto item_e { JSValueHandle::fromString( context, kind == IteratorKind::Keys ? pair.first : pair.second ) };
 
 		if ( !item_e.has_value() ) return std::unexpected { std::move( item_e.error() ) };
 
@@ -358,11 +339,11 @@ std::expected< std::optional< JSValueHandle >, JSException > SearchParamsCursor:
 		return std::optional< JSValueHandle > { std::move( item ) };
 	}
 
-	auto name_e { searchParamsString( context, pair.first ) };
+	auto name_e { JSValueHandle::fromString( context, pair.first ) };
 
 	if ( !name_e.has_value() ) return std::unexpected { std::move( name_e.error() ) };
 
-	auto text_e { searchParamsString( context, pair.second ) };
+	auto text_e { JSValueHandle::fromString( context, pair.second ) };
 
 	if ( !text_e.has_value() ) return std::unexpected { std::move( text_e.error() ) };
 
@@ -492,11 +473,11 @@ std::expected< void, idhan::js::JSException > URLSearchParams::forEach(
 	for ( std::size_t index {}; index < size(); ++index )
 	{
 		const auto pair { list()[ index ] };
-		auto name_e { idhan::js::searchParamsString( context, pair.first ) };
+		auto name_e { idhan::js::JSValueHandle::fromString( context, pair.first ) };
 
 		if ( !name_e.has_value() ) return std::unexpected { std::move( name_e.error() ) };
 
-		auto text_e { idhan::js::searchParamsString( context, pair.second ) };
+		auto text_e { idhan::js::JSValueHandle::fromString( context, pair.second ) };
 
 		if ( !text_e.has_value() ) return std::unexpected { std::move( text_e.error() ) };
 

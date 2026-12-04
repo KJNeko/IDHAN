@@ -22,7 +22,7 @@ namespace fetch
 {
 class ByteStreamSource;
 class ReadableStream;
-}
+} // namespace fetch
 
 class WritableStream final : public std::enable_shared_from_this< WritableStream >
 {
@@ -39,6 +39,7 @@ class WritableStream final : public std::enable_shared_from_this< WritableStream
 	bool m_piped {};
 	folly::coro::Mutex m_mutex {};
 
+	[[nodiscard]] std::unique_lock< folly::coro::Mutex > lockIdle();
 	void requireWritable() const;
 	void requireOpen() const;
 	[[nodiscard]] Transfer beginTransfer();

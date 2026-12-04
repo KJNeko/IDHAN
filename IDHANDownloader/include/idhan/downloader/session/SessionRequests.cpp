@@ -1,8 +1,6 @@
 #include "SessionRequests.hpp"
 
 #include <folly/OperationCancelled.h>
-#include <folly/Range.h>
-#include <folly/ScopeGuard.h>
 #include <folly/coro/CurrentExecutor.h>
 
 #include <ada.h>
@@ -13,6 +11,7 @@
 
 #include "ParserHost.hpp"
 #include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
+#include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/io/IOUring.hpp"
 
@@ -21,9 +20,6 @@ namespace idhan::downloader
 
 using Network = network::NetworkContext;
 
-static constexpr std::string_view header_token_characters {
-	"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^`_|~"
-};
 static constexpr std::array< long, 5 > redirect_statuses { { 301, 302, 303, 307, 308 } };
 static constexpr unsigned max_redirects { 10 };
 
@@ -39,16 +35,9 @@ ada::url_aggregator parseHttpUrl( const std::string_view url, const ada::url_agg
 	return std::move( parsed );
 }
 
-static void checkStatus( const long status )
-{
-	const bool successful { status >= 200 && status < 300 };
-	if ( !successful ) throw std::runtime_error { "HTTP " + std::to_string( status ) };
-}
-
 void addHeader( Network::Request& request, std::string name, std::string value )
 {
-	const bool valid_name { !name.empty() && name.find_first_not_of( header_token_characters ) == std::string::npos };
-	if ( !valid_name ) throw std::invalid_argument { "Invalid HTTP header name" };
+	if ( !network::isHeaderToken( name ) ) throw std::invalid_argument { "Invalid HTTP header name" };
 
 	const bool invalid_value { std::ranges::any_of(
 		value,
@@ -58,12 +47,19 @@ void addHeader( Network::Request& request, std::string name, std::string value )
 	request.headers.emplace_back( std::move( name ), std::move( value ) );
 }
 
+void addDefaultHeader( Network::Request& request, std::string name, std::string value )
+{
+	if ( request.hasHeader( name ) ) return;
+
+	addHeader( request, std::move( name ), std::move( value ) );
+}
+
 static folly::coro::Task< Network::Response > sendFollowingRedirects(
 	std::shared_ptr< Network > network,
 	Network::Request request,
 	std::string user_agent )
 {
-	if ( !request.hasHeader( "User-Agent" ) ) addHeader( request, "User-Agent", user_agent );
+	addDefaultHeader( request, "User-Agent", user_agent );
 
 	for ( unsigned redirects {};; ++redirects )
 	{
@@ -75,11 +71,7 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 
 		const auto location { std::ranges::find_if(
 			response.headers,
-			[]( const auto& header )
-			{
-				return std::ranges::equal(
-					header.first, std::string_view { "Location" }, folly::AsciiCaseInsensitive {} );
-			} ) };
+			[]( const auto& header ) { return network::equalsIgnoreCase( header.first, "Location" ); } ) };
 		if ( location == response.headers.end() ) co_return std::move( response );
 
 		response.body->cancel();
@@ -97,8 +89,8 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 	}
 }
 
-folly::coro::Task< TextResponse > requestText(
-	std::shared_ptr< network::NetworkContext > network,
+static folly::coro::Task< Network::Response > receive(
+	std::shared_ptr< Network > network,
 	Network::Request request,
 	std::string user_agent,
 	const bool allow_errors )
@@ -106,27 +98,25 @@ folly::coro::Task< TextResponse > requestText(
 	auto response {
 		co_await sendFollowingRedirects( std::move( network ), std::move( request ), std::move( user_agent ) )
 	};
-	auto cancel { folly::makeGuard( [ &response ] { response.body->cancel(); } ) };
-	if ( !allow_errors ) checkStatus( response.status );
 
-	cancel.dismiss();
-	auto text { co_await js::fetch::readResponseText( response.body ) };
-	co_return TextResponse { std::move( response ), std::move( text ) };
+	const bool successful { response.status >= 200 && response.status < 300 };
+	if ( successful || allow_errors ) co_return response;
+
+	response.body->cancel();
+	throw std::runtime_error { "HTTP " + std::to_string( response.status ) };
 }
 
-folly::coro::Task< std::shared_ptr< network::ResponseBody > > openResponseBody(
+folly::coro::Task< TextResponse > requestText(
 	std::shared_ptr< network::NetworkContext > network,
 	Network::Request request,
-	std::string user_agent )
+	std::string user_agent,
+	const bool allow_errors )
 {
 	auto response {
-		co_await sendFollowingRedirects( std::move( network ), std::move( request ), std::move( user_agent ) )
+		co_await receive( std::move( network ), std::move( request ), std::move( user_agent ), allow_errors )
 	};
-	auto cancel { folly::makeGuard( [ &response ] { response.body->cancel(); } ) };
-	checkStatus( response.status );
-
-	cancel.dismiss();
-	co_return std::move( response.body );
+	auto text { co_await js::fetch::readResponseText( response.body ) };
+	co_return TextResponse { std::move( response ), std::move( text ) };
 }
 
 folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
@@ -134,8 +124,18 @@ folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	Network::Request request,
 	std::string user_agent )
 {
-	auto body { co_await openResponseBody( std::move( network ), std::move( request ), std::move( user_agent ) ) };
-	co_return co_await body->takeBlob( std::string {} );
+	const auto response {
+		co_await receive( std::move( network ), std::move( request ), std::move( user_agent ), false )
+	};
+	co_return co_await response.body->takeBlob( std::string {} );
+}
+
+folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file )
+{
+	auto outcome { co_await host->importFile( std::move( file ) ) };
+	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
+
+	co_return outcome;
 }
 
 folly::coro::Task<> importUrl(
@@ -152,10 +152,10 @@ folly::coro::Task<> importUrl(
 	auto blob { co_await folly::coro::co_withCancellation(
 		std::move( cancellation ),
 		downloadBlob( std::move( network ), std::move( job.request ), host->userAgent() ) ) };
-	const auto outcome { co_await host->importFile(
+	co_await importChecked(
+		std::move( host ),
 		ParserImport {
-			std::move( blob ), std::move( job.filename ), std::move( job.metadata ), std::move( source_url ) } ) };
-	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
+			std::move( blob ), std::move( job.filename ), std::move( job.metadata ), std::move( source_url ) } );
 }
 
 static std::string importFilename( const ada::url_aggregator& url )

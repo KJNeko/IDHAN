@@ -9,6 +9,13 @@ class JSFunc : public JSObject
 {
 	explicit JSFunc( JSValueHandle value );
 
+	[[nodiscard]] static std::expected< JSFunc, JSException > createNative(
+		const std::shared_ptr< JSContext >& context,
+		const char* name,
+		JSCFunction* callback,
+		int argument_count,
+		JSCFunctionEnum kind );
+
   public:
 
 	[[nodiscard]] static std::expected< JSFunc, JSException > fromValue( JSValueHandle value );

@@ -3,6 +3,7 @@
 #include <expected>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "quickjs.h"
 
@@ -48,6 +49,9 @@ class JSValueHandle
 	[[nodiscard]] const std::shared_ptr< JSContext >& context() const noexcept;
 	[[nodiscard]] JSValueConst get() const noexcept;
 	[[nodiscard]] static JSValueHandle duplicateOf( JSContext* context, JSValueConst value );
+	[[nodiscard]] static std::expected< JSValueHandle, JSException > fromString(
+		const std::shared_ptr< JSContext >& context,
+		std::string_view text );
 	[[nodiscard]] JSValueHandle duplicate() const;
 	[[nodiscard]] JSValue dupValue() const;
 	[[nodiscard]] JSValue release() noexcept;
@@ -56,6 +60,7 @@ class JSValueHandle
 	[[nodiscard]] bool isException() const;
 	[[nodiscard]] bool isUndefined() const;
 	[[nodiscard]] bool isNull() const;
+	[[nodiscard]] bool isNullish() const;
 	[[nodiscard]] bool isObject() const;
 	[[nodiscard]] bool isString() const;
 	[[nodiscard]] std::expected< bool, JSException > isArray() const;

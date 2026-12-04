@@ -168,8 +168,7 @@ export function option<Definition extends OptionDefinition>(definition: Definiti
 	};
 }
 
-function collectOptions(prototype: object): OptionMetadata[] {
-	const options: OptionMetadata[] = [];
+function* prototypeProperties(prototype: object): Generator<[string, PropertyDescriptor]> {
 	const seenNames = new Set<string>();
 	let current: object | null = prototype;
 
@@ -181,20 +180,26 @@ function collectOptions(prototype: object): OptionMetadata[] {
 
 			seenNames.add(name);
 
-			const getter = Object.getOwnPropertyDescriptor(current, name)?.get;
+			const descriptor = Object.getOwnPropertyDescriptor(current, name);
 
-			if (getter === undefined) {
-				continue;
-			}
-
-			const definition = optionRegistrations.get(getter);
-
-			if (definition !== undefined) {
-				options.push(definition);
+			if (descriptor !== undefined) {
+				yield [name, descriptor];
 			}
 		}
 
 		current = Object.getPrototypeOf(current) as object | null;
+	}
+}
+
+function collectOptions(prototype: object): OptionMetadata[] {
+	const options: OptionMetadata[] = [];
+
+	for (const [, descriptor] of prototypeProperties(prototype)) {
+		const definition = descriptor.get === undefined ? undefined : optionRegistrations.get(descriptor.get);
+
+		if (definition !== undefined) {
+			options.push(definition);
+		}
 	}
 
 	return options;
@@ -291,31 +296,19 @@ export function discovery(urlClass: string) {
 
 function collectDiscoveries(prototype: object): DiscoveryMetadata[] {
 	const discoveries: DiscoveryMetadata[] = [];
-	const seenNames = new Set<string>();
-	let current: object | null = prototype;
 
-	while (current !== null && current !== Object.prototype) {
-		for (const name of Object.getOwnPropertyNames(current)) {
-			if (name === 'constructor' || seenNames.has(name)) {
-				continue;
-			}
+	for (const [name, descriptor] of prototypeProperties(prototype)) {
+		const method: unknown = descriptor.value;
 
-			seenNames.add(name);
-
-			const method: unknown = Object.getOwnPropertyDescriptor(current, name)?.value;
-
-			if (typeof method !== 'function') {
-				continue;
-			}
-
-			const urlClass = discoveryRegistrations.get(method);
-
-			if (urlClass !== undefined) {
-				discoveries.push({urlClass, method: name});
-			}
+		if (typeof method !== 'function') {
+			continue;
 		}
 
-		current = Object.getPrototypeOf(current) as object | null;
+		const urlClass = discoveryRegistrations.get(method);
+
+		if (urlClass !== undefined) {
+			discoveries.push({urlClass, method: name});
+		}
 	}
 
 	return discoveries;
@@ -323,41 +316,27 @@ function collectDiscoveries(prototype: object): DiscoveryMetadata[] {
 
 function collectHandlers(prototype: object): GeneratorMetadata[] {
 	const handlers: GeneratorMetadata[] = [];
-	const seenNames = new Set<string>();
 	const seenIds = new Set<string>();
-	let current: object | null = prototype;
 
-	while (current !== null && current !== Object.prototype) {
-		for (const name of Object.getOwnPropertyNames(current)) {
-			if (name === 'constructor' || seenNames.has(name)) {
-				continue;
-			}
+	for (const [name, descriptor] of prototypeProperties(prototype)) {
+		const method: unknown = descriptor.value;
 
-			seenNames.add(name);
-
-			// Inspect descriptors without invoking getters. An override must be redecorated;
-			// inherited methods retain their decorations when there is no override.
-			const method: unknown = Object.getOwnPropertyDescriptor(current, name)?.value;
-
-			if (typeof method !== 'function') {
-				continue;
-			}
-
-			const registration = registrations.get(method);
-
-			if (registration === undefined) {
-				continue;
-			}
-
-			if (seenIds.has(registration.id)) {
-				throw new Error(`Duplicate generator ID: ${registration.id}`);
-			}
-
-			seenIds.add(registration.id);
-			handlers.push({...registration, method: name});
+		if (typeof method !== 'function') {
+			continue;
 		}
 
-		current = Object.getPrototypeOf(current) as object | null;
+		const registration = registrations.get(method);
+
+		if (registration === undefined) {
+			continue;
+		}
+
+		if (seenIds.has(registration.id)) {
+			throw new Error(`Duplicate generator ID: ${registration.id}`);
+		}
+
+		seenIds.add(registration.id);
+		handlers.push({...registration, method: name});
 	}
 
 	return handlers;

@@ -1,4 +1,4 @@
-import type {RequestOptions, Session, TextResponse} from "./session.js";
+import type {FileImport, RequestOptions, Session, TextResponse} from "./session.js";
 
 export type Decoder<T> = (value: unknown, label: string) => T;
 
@@ -127,30 +127,47 @@ export function filename(url: URL): string {
 	return url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
 }
 
-/** Keep status and parsing failures visible before decoding the untrusted API payload. */
-export function parseJson<T>(
+export function postFileUrls(post: URL, file: URL): FileImport["urls"] {
+	return [
+		{
+			url: post.href,
+			type: "post"
+		},
+		{
+			url: file.href,
+			type: "file"
+		}
+	];
+}
+
+/** Keep status and parsing failures visible before reading the untrusted API payload. */
+export function jsonBody(
 	response: TextResponse,
-	decode: Decoder<T>,
-	description: string
-): T {
+	description: string,
+	emptyBody = `${description} returned an empty body`
+): unknown {
 	if (response.status < 200 || response.status >= 300) {
 		throw new Error(`${description} returned HTTP ${response.status}`);
 	}
 
 
 	if (response.body.trim() === "") {
-		throw new Error(`${description} returned an empty body`);
+		throw new Error(emptyBody);
 	}
 
-	let body: unknown;
-
 	try {
-		body = JSON.parse(response.body);
+		return JSON.parse(response.body);
 	} catch {
 		throw new Error(`${description} returned invalid JSON`);
 	}
+}
 
-	return decode(body, description);
+export function parseJson<T>(
+	response: TextResponse,
+	decode: Decoder<T>,
+	description: string
+): T {
+	return decode(jsonBody(response, description), description);
 }
 
 export async function requestJson<T>(

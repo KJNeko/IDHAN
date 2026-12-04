@@ -15,6 +15,8 @@ namespace idhan::downloader
 {
 
 class ParserHost;
+struct ImportOutcome;
+struct ParserImport;
 
 struct UrlImport
 {
@@ -33,21 +35,20 @@ struct TextResponse
 
 void addHeader( network::NetworkContext::Request& request, std::string name, std::string value );
 
+void addDefaultHeader( network::NetworkContext::Request& request, std::string name, std::string value );
+
 [[nodiscard]] folly::coro::Task< TextResponse > requestText(
 	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
 	std::string user_agent,
 	bool allow_errors );
 
-[[nodiscard]] folly::coro::Task< std::shared_ptr< network::ResponseBody > > openResponseBody(
-	std::shared_ptr< network::NetworkContext > network,
-	network::NetworkContext::Request request,
-	std::string user_agent );
-
 [[nodiscard]] folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
 	std::string user_agent );
+
+[[nodiscard]] folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file );
 
 [[nodiscard]] folly::coro::Task<> importUrl(
 	std::shared_ptr< network::NetworkContext > network,

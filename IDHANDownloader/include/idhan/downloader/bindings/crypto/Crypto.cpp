@@ -32,26 +32,16 @@ std::expected< JSValueHandle, JSException > Crypto::getRandomValues( JSValueHand
 			domError( context, "TypeMismatchError", "getRandomValues requires an integer typed array" )
 		};
 
-	std::size_t offset {};
-	std::size_t length {};
-	const JSValueHandle buffer { context, JS_GetTypedArrayBuffer( ctx, array.get(), &offset, &length, nullptr ) };
-	if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
+	auto bytes_e { typedArrayBytes( array ) };
+	if ( !bytes_e.has_value() ) return std::unexpected { std::move( bytes_e.error() ) };
 
-	if ( length > max_random_bytes )
+	const auto bytes { *bytes_e };
+	if ( bytes.size() > max_random_bytes )
 		return std::unexpected {
 			domError( context, "QuotaExceededError", "getRandomValues accepts at most 65536 bytes" )
 		};
 
-	std::size_t size {};
-	auto* data { JS_GetArrayBuffer( ctx, &size, buffer.get() ) };
-	if ( !data ) return std::unexpected { JSException::take( context ) };
-
-	if ( offset > size ) return std::unexpected { JSException::typeError( context, "Typed array exceeds its buffer" ) };
-
-	if ( length > size - offset )
-		return std::unexpected { JSException::typeError( context, "Typed array exceeds its buffer" ) };
-
-	if ( !fillRandom( std::as_writable_bytes( std::span { data + offset, length } ) ) )
+	if ( !fillRandom( bytes ) )
 		return std::unexpected { domError( context, "OperationError", "The random number generator failed" ) };
 
 	return std::move( array );

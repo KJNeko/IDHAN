@@ -17,6 +17,7 @@
 #include "ParserSession.hpp"
 #include "ParserSite.hpp"
 #include "SessionRequests.hpp"
+#include "SessionValues.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/handles/JSMethod.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
@@ -28,19 +29,6 @@ namespace idhan::downloader
 static constexpr std::int64_t max_safe_integer { 9007199254740991LL };
 static constexpr int read_only_flags { JS_PROP_ENUMERABLE };
 static constexpr std::array< const char*, 4 > site_properties { { "domain", "options", "secrets", "kv" } };
-
-static js::JSObject objectOf( js::JSValueHandle value )
-{
-	return js::requireJS( js::JSObject::fromValue( std::move( value ) ) );
-}
-
-static js::JSValueHandle stringValue( const std::shared_ptr< JSContext >& context, const std::string_view text )
-{
-	js::JSValueHandle value { context, JS_NewStringLen( context.get(), text.data(), text.size() ) };
-	if ( value.isException() ) throw std::runtime_error { js::JSException::take( context ).describe() };
-
-	return value;
-}
 
 template < typename T >
 static js::JSValueHandle wrapNative( const std::shared_ptr< JSContext >& context, std::shared_ptr< T > native )
@@ -176,6 +164,14 @@ ParserDispatcher::ParserDispatcher( std::shared_ptr< ParserInstance > parser, st
   m_host( std::move( host ) )
 {}
 
+static std::optional< js::JSMethod > findMethod( const js::JSObject& parser, const char* name )
+{
+	auto property { js::requireJS( parser.getProperty( name ) ) };
+	if ( !property.isFunction() ) return std::nullopt;
+
+	return js::requireJS( js::JSMethod::bind( parser.duplicate(), std::move( property ) ) );
+}
+
 void ParserDispatcher::construct(
 	ParserDispatchSite& site,
 	const ada::url_aggregator& domain,
@@ -205,12 +201,10 @@ void ParserDispatcher::construct(
 
 folly::coro::Task<> ParserDispatcher::configure( ParserDispatchSite& site )
 {
-	const auto parser { objectOf( site.parser.duplicate() ) };
-	const auto configure { js::requireJS( parser.getProperty( "configure" ) ) };
-	if ( !configure.isFunction() ) co_return;
+	const auto method { findMethod( objectOf( site.parser.duplicate() ), "configure" ) };
+	if ( !method ) co_return;
 
-	const auto method { js::requireJS( parser.getMethod( "configure" ) ) };
-	co_await settle( m_parser->runtime(), js::requireJS( method.call() ) );
+	co_await settle( m_parser->runtime(), js::requireJS( method->call() ) );
 }
 
 folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare(
@@ -262,30 +256,32 @@ js::JSValueHandle ParserDispatcher::sessionFor( const ParserDispatchSite& site, 
 }
 
 folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
-	const ParserDispatchSite& site,
-	std::string method,
-	js::JSValueHandle input,
-	js::JSValueHandle session )
+	const ada::url_aggregator& domain,
+	Json::Value options,
+	const std::string& method,
+	const std::optional< ada::url_aggregator >& url,
+	const std::function< void( const js::JSObject& input ) >& extend_input )
 {
-	const auto parser { objectOf( site.parser.duplicate() ) };
-	const auto property { js::requireJS( parser.getProperty( method.c_str() ) ) };
-	if ( !property.isFunction() ) throw std::runtime_error { "Parser method is missing: " + method };
+	const auto entry { co_await prepare( domain, std::move( options ) ) };
+	const auto& site { entry->second };
+	m_parser->runtime()->enter();
 
-	const auto handler { js::requireJS( parser.getMethod( method.c_str() ) ) };
+	const auto context { m_parser->runtime()->sharedContext() };
+	const auto input { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
+	if ( url ) js::requireJS( input.defineProperty( "url", stringValue( context, url->get_href() ) ) );
+
+	if ( extend_input ) extend_input( input );
+
+	const auto session { sessionFor( site, url ? *url : domain ) };
+	const auto handler { findMethod( objectOf( site.parser.duplicate() ), method.c_str() ) };
+	if ( !handler ) throw std::runtime_error { "Parser method is missing: " + method };
+
 	JSValueConst arguments[] { input.get(), session.get() };
 	const auto started { std::chrono::steady_clock::now() };
 	spdlog::debug( "Calling {}.{}", m_manifest.m_id, method );
-	auto result { co_await settle( m_parser->runtime(), js::requireJS( handler.call( 2, arguments ) ) ) };
+	auto result { co_await settle( m_parser->runtime(), js::requireJS( handler->call( 2, arguments ) ) ) };
 	spdlog::debug( "{}.{} settled in {} ms", m_manifest.m_id, method, millisecondsSince( started ) );
 	co_return result;
-}
-
-const ParserHandler* ParserDispatcher::handlerFor( const std::string_view generator ) const
-{
-	const auto handler { std::ranges::find( m_manifest.m_handlers, generator, &ParserHandler::m_id ) };
-	if ( handler == m_manifest.m_handlers.end() ) return nullptr;
-
-	return &*handler;
 }
 
 folly::coro::Task< bool > ParserDispatcher::run(
@@ -295,7 +291,7 @@ folly::coro::Task< bool > ParserDispatcher::run(
 {
 	m_parser->runtime()->enter();
 	const ParserHandler* handler {};
-	if ( match.generator ) handler = handlerFor( *match.generator );
+	if ( match.generator ) handler = m_manifest.findHandler( *match.generator );
 
 	if ( !handler )
 	{
@@ -319,16 +315,13 @@ folly::coro::Task<> ParserDispatcher::invoke(
 	const std::optional< ada::url_aggregator >& url,
 	Json::Value options )
 {
-	const auto entry { co_await prepare( domain, std::move( options ) ) };
-	m_parser->runtime()->enter();
-	const auto context { m_parser->runtime()->sharedContext() };
-	const auto input { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
-	if ( url ) js::requireJS( input.defineProperty( "url", stringValue( context, url->get_href() ) ) );
-
-	js::requireJS( input.defineProperty( "domain", stringValue( context, domain.get_origin() ) ) );
-	js::requireJS( input.defineProperty( "params", parameterValues( context, parameters, handler.m_parameters ) ) );
-	auto session { sessionFor( entry->second, url ? *url : domain ) };
-	co_await call( entry->second, handler.m_method, input.duplicate(), std::move( session ) );
+	const auto add_parameters = [ & ]( const js::JSObject& input )
+	{
+		const auto& context { input.context() };
+		js::requireJS( input.defineProperty( "domain", stringValue( context, domain.get_origin() ) ) );
+		js::requireJS( input.defineProperty( "params", parameterValues( context, parameters, handler.m_parameters ) ) );
+	};
+	co_await call( domain, std::move( options ), handler.m_method, url, add_parameters );
 }
 
 void ParserDispatcher::validateParameters( const ParserHandler& handler, const URLCaptures& params )
@@ -342,12 +335,8 @@ folly::coro::Task< bool > ParserDispatcher::run(
 	const ada::url_aggregator& domain,
 	Json::Value options )
 {
-	const auto* handler { handlerFor( invocation.generator ) };
-	if ( !handler ) throw std::invalid_argument { "Unknown generator: " + invocation.generator };
-	if ( handler->m_url_only )
-		throw std::invalid_argument { "Generator requires URL submission: " + invocation.generator };
-
-	co_await invoke( *handler, invocation.params, domain, std::nullopt, std::move( options ) );
+	const auto& handler { m_manifest.generatorHandler( invocation.generator ) };
+	co_await invoke( handler, invocation.params, domain, std::nullopt, std::move( options ) );
 	co_return true;
 }
 
@@ -359,13 +348,7 @@ folly::coro::Task< std::optional< DiscoveredSite > > ParserDispatcher::discover(
 	const auto origin { parseHttpUrl( url.get_origin() ) };
 	for ( const auto& discovery : m_manifest.m_discoveries )
 	{
-		const auto entry { co_await prepare( origin, options ) };
-		m_parser->runtime()->enter();
-		const auto context { m_parser->runtime()->sharedContext() };
-		const auto input { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
-		js::requireJS( input.defineProperty( "url", stringValue( context, url.get_href() ) ) );
-		auto session { sessionFor( entry->second, url ) };
-		auto result { co_await call( entry->second, discovery.m_method, input.duplicate(), std::move( session ) ) };
+		auto result { co_await call( origin, options, discovery.m_method, url ) };
 		if ( result.isNull() ) continue;
 
 		const auto found { objectOf( std::move( result ) ) };

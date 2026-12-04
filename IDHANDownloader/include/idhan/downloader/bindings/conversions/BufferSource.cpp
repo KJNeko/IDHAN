@@ -95,14 +95,14 @@ static std::expected< std::uint64_t, JSException > viewIndex( const JSValueHandl
 	return index;
 }
 
-static std::expected< std::vector< std::byte >, JSException > bufferBytes(
+static std::expected< std::span< std::byte >, JSException > bufferSpan(
 	const JSValueHandle& buffer,
 	const std::uint64_t offset,
 	const std::optional< std::uint64_t > length )
 {
 	const auto& context { buffer.context() };
 	std::size_t size {};
-	const auto* data { JS_GetArrayBuffer( context.get(), &size, buffer.get() ) };
+	auto* data { JS_GetArrayBuffer( context.get(), &size, buffer.get() ) };
 	if ( !data ) return std::unexpected { JSException::take( context ) };
 
 	if ( offset > size )
@@ -112,8 +112,43 @@ static std::expected< std::vector< std::byte >, JSException > bufferBytes(
 	if ( count > size - offset )
 		return std::unexpected { JSException::typeError( context, "Buffer view exceeds its backing buffer" ) };
 
-	const auto bytes { std::as_bytes( std::span { data + offset, static_cast< std::size_t >( count ) } ) };
-	return std::vector< std::byte > { bytes.begin(), bytes.end() };
+	return std::as_writable_bytes( std::span { data + offset, static_cast< std::size_t >( count ) } );
+}
+
+static std::vector< std::byte > copyBytes( const std::span< const std::byte > bytes )
+{
+	return { bytes.begin(), bytes.end() };
+}
+
+static std::expected< std::vector< std::byte >, JSException > bufferBytes(
+	const JSValueHandle& buffer,
+	const std::uint64_t offset,
+	const std::optional< std::uint64_t > length )
+{
+	return bufferSpan( buffer, offset, length ).transform( copyBytes );
+}
+
+std::expected< std::span< std::byte >, JSException > typedArrayBytes( const JSValueHandle& array )
+{
+	const auto& context { array.context() };
+	std::size_t offset {};
+	std::size_t length {};
+	const JSValueHandle buffer {
+		context, JS_GetTypedArrayBuffer( context.get(), array.get(), &offset, &length, nullptr )
+	};
+	if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
+
+	return bufferSpan( buffer, offset, length );
+}
+
+JSValue newArrayBuffer( JSContext* ctx, const std::span< const std::byte > bytes )
+{
+	return JS_NewArrayBufferCopy( ctx, reinterpret_cast< const std::uint8_t* >( bytes.data() ), bytes.size() );
+}
+
+JSValue convertFromNative( JSContext* ctx, ArrayBufferBytes&& buffer )
+{
+	return newArrayBuffer( ctx, buffer.bytes );
 }
 
 std::expected< std::optional< std::vector< std::byte > >, JSException > BufferSourceIntrinsics::bytes(
@@ -124,15 +159,7 @@ std::expected< std::optional< std::vector< std::byte > >, JSException > BufferSo
 	const auto class_id { JS_GetClassID( value.get() ) };
 	if ( class_id == m_array_buffer ) return bufferBytes( value, 0, std::nullopt );
 
-	if ( std::ranges::contains( m_typed_arrays, class_id ) )
-	{
-		std::size_t offset {};
-		std::size_t length {};
-		const JSValueHandle buffer { context, JS_GetTypedArrayBuffer( ctx, value.get(), &offset, &length, nullptr ) };
-		if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
-
-		return bufferBytes( buffer, offset, length );
-	}
+	if ( std::ranges::contains( m_typed_arrays, class_id ) ) return typedArrayBytes( value ).transform( copyBytes );
 
 	if ( class_id != m_data_view ) return std::nullopt;
 

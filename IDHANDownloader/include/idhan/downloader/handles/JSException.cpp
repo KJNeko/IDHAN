@@ -33,15 +33,12 @@ JSException JSException::typeError( const std::shared_ptr< JSContext >& context,
 
 JSValueHandle JSException::intoValue( const std::shared_ptr< JSContext >& context ) &&
 {
-	if ( m_value.context() )
-	{
-		if ( JS_GetRuntime( context.get() ) == JS_GetRuntime( m_value.context().get() ) ) return std::move( m_value );
+	const bool same_runtime {
+		m_value.context() && JS_GetRuntime( context.get() ) == JS_GetRuntime( m_value.context().get() )
+	};
+	if ( same_runtime ) return std::move( m_value );
 
-		JS_ThrowInternalError( context.get(), "JavaScript exception belongs to another runtime" );
-		return { context, JS_GetException( context.get() ) };
-	}
-
-	JS_ThrowInternalError( context.get(), "%s", m_message.c_str() );
+	static_cast< void >( std::move( *this ).raise( context.get() ) );
 	return { context, JS_GetException( context.get() ) };
 }
 

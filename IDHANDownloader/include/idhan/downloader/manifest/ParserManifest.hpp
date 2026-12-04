@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <simdjson.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ParserCookie.hpp"
@@ -13,6 +14,9 @@
 struct ParserManifest
 {
 	explicit ParserManifest( simdjson::dom::element json );
+
+	[[nodiscard]] const ParserHandler* findHandler( std::string_view id ) const;
+	[[nodiscard]] const ParserHandler& generatorHandler( std::string_view id ) const;
 
 	std::uint32_t m_format_version {};
 	std::string m_sdk_version;

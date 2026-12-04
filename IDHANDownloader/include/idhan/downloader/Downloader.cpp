@@ -68,6 +68,12 @@ struct DownloaderState
 		return true;
 	}
 
+	folly::coro::Task<> importDirect( std::shared_ptr< ParserHost > host, ada::url_aggregator url )
+	{
+		co_await folly::coro::co_withExecutor(
+			executors.work, importDirectUrl( executors.network, std::move( host ), std::move( url ) ) );
+	}
+
 	folly::coro::Task< bool > attempt(
 		const ParserScript& script,
 		const std::shared_ptr< ParserHost >& host,
@@ -203,8 +209,7 @@ folly::coro::Task< bool > DownloaderState::runNext(
 				co_return false;
 			}
 
-			co_await folly::coro::co_withExecutor(
-				executors.work, importDirectUrl( executors.network, host, normalized ) );
+			co_await importDirect( host, normalized );
 			co_return true;
 		}
 
@@ -219,8 +224,7 @@ folly::coro::Task< bool > DownloaderState::runNext(
 
 	if ( unmatched == UnmatchedURL::return_unhandled ) co_return false;
 
-	co_await folly::coro::co_withExecutor(
-		executors.work, importDirectUrl( executors.network, host, std::move( routed.url ) ) );
+	co_await importDirect( host, std::move( routed.url ) );
 	co_return true;
 }
 
@@ -230,15 +234,12 @@ folly::coro::Task< bool > DownloaderState::run(
 	const UnmatchedURL unmatched )
 {
 	auto routed { route( url ) };
-	if ( routed.parser ) co_return co_await runNext( routed, host, unmatched );
-
-	while ( routed.next_discovery < discoveries.size() )
+	while ( true )
 	{
+		const bool can_try_next_parser { routed.unclaimed() && nextParser( routed ) != nullptr };
 		const bool handled { co_await runNext( routed, host, unmatched ) };
-		if ( handled ) co_return true;
+		if ( handled || !can_try_next_parser ) co_return handled;
 	}
-
-	co_return co_await runNext( routed, host, unmatched );
 }
 
 Downloader::Downloader( std::filesystem::path parser_dir, js::JSExecutors executors ) :
@@ -266,10 +267,10 @@ RoutedURL Downloader::route( GeneratorInvocation invocation ) const
 {
 	auto origin { parseHttpUrl( invocation.origin ) };
 	const std::lock_guard lock { m_state->registry_mutex };
-	const auto* parser { m_state->registry.findParser( invocation.parser ) };
-	if ( !parser ) throw std::invalid_argument { "Unknown parser: " + invocation.parser };
-
-	return { .url = std::move( origin ), .generator_script = parser->script, .generator = std::move( invocation ) };
+	auto script { m_state->registry.requireParser( invocation.parser ).script };
+	return {
+		.url = std::move( origin ), .generator_script = std::move( script ), .generator = std::move( invocation )
+	};
 }
 
 std::vector< GeneratorInfo > Downloader::generators() const
@@ -281,15 +282,8 @@ std::vector< GeneratorInfo > Downloader::generators() const
 GeneratorInvocation Downloader::resolveGenerator( GeneratorRequest request ) const
 {
 	std::unique_lock lock { m_state->registry_mutex };
-	const auto* parser { m_state->registry.findParser( request.parser ) };
-	if ( !parser ) throw std::invalid_argument { "Unknown parser: " + request.parser };
-
-	const auto& handlers { parser->manifest.m_handlers };
-	const auto handler { std::ranges::find( handlers, request.generator, &ParserHandler::m_id ) };
-	if ( handler == handlers.end() ) throw std::invalid_argument { "Unknown generator: " + request.generator };
-	if ( handler->m_url_only )
-		throw std::invalid_argument { "Generator requires URL submission: " + request.generator };
-
+	const auto& parser { m_state->registry.requireParser( request.parser ) };
+	const auto& handler { parser.manifest.generatorHandler( request.generator ) };
 	const auto sites { m_state->registry.sitesFor( request.parser, request.generator ) };
 	lock.unlock();
 	if ( sites.empty() ) throw std::invalid_argument { "No sites are available for generator: " + request.generator };
@@ -306,10 +300,10 @@ GeneratorInvocation Downloader::resolveGenerator( GeneratorRequest request ) con
 	for ( auto& [ key, value ] : request.params )
 	{
 		const auto definition { std::ranges::find_if(
-			handler->m_parameters,
+			handler.m_parameters,
 			[ &key ]( const Parameter& parameter )
 			{ return std::visit( [ &key ]( const auto& entry ) { return entry.m_key == key; }, parameter ); } ) };
-		if ( definition == handler->m_parameters.end() )
+		if ( definition == handler.m_parameters.end() )
 			throw std::invalid_argument { "Unknown generator parameter: " + key };
 
 		if ( std::holds_alternative< StringParameter >( *definition ) )
@@ -330,7 +324,7 @@ GeneratorInvocation Downloader::resolveGenerator( GeneratorRequest request ) con
 		}
 	}
 
-	ParserDispatcher::validateParameters( *handler, params );
+	ParserDispatcher::validateParameters( handler, params );
 	return { std::move( request.parser ), std::move( request.generator ), std::move( *origin ), std::move( params ) };
 }
 

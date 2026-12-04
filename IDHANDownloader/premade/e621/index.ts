@@ -278,16 +278,7 @@ export default class E621 {
 			{url: file.href, referer: source.href},
 			{
 				filename: v.filename(file),
-				urls: [
-					{
-						url: source.href,
-						type: "post"
-					},
-					{
-						url: file.href,
-						type: "file"
-					}
-				],
+				urls: v.postFileUrls(source, file),
 				discoveredUrls: [...new Set(found.sources.filter(url => URL.canParse(url)))],
 				tags: {
 					e621: tags(found)

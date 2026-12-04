@@ -425,6 +425,13 @@ INSTANTIATE_TEST_SUITE_P(
             throwsTypeError(() => new URLSearchParams([["a"]]));
             throwsTypeError(() => new URLSearchParams([["a", "b", "c"]]));
         )JS" },
+		URLFeatureCase { "RecordConvertsEachValueBeforeReadingTheNext", R"JS(
+            const record = {
+                a: { toString() { record.b = "updated"; return "1"; } },
+                b: "original",
+            };
+            equal(new URLSearchParams(record).toString(), "a=1&b=updated");
+        )JS" },
 		URLFeatureCase { "AppendGetGetAllAndSize", R"JS(
             const params = new URLSearchParams();
             equal(params.append("a", "1"), undefined);

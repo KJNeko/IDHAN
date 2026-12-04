@@ -19,16 +19,26 @@ std::expected< JSFunc, JSException > JSFunc::fromValue( JSValueHandle value )
 	return JSFunc { std::move( value ) };
 }
 
+std::expected< JSFunc, JSException > JSFunc::createNative(
+	const std::shared_ptr< JSContext >& context,
+	const char* name,
+	JSCFunction* callback,
+	int argument_count,
+	JSCFunctionEnum kind )
+{
+	if ( !context ) return std::unexpected { JSException { "JavaScript function requires a context" } };
+
+	return checked( context, JS_NewCFunction2( context.get(), callback, name, argument_count, kind, 0 ) )
+	    .and_then( JSFunc::fromValue );
+}
+
 std::expected< JSFunc, JSException > JSFunc::create(
 	const std::shared_ptr< JSContext >& context,
 	const char* name,
 	JSCFunction* callback,
 	int argument_count )
 {
-	if ( !context ) return std::unexpected { JSException { "JavaScript function requires a context" } };
-
-	return checked( context, JS_NewCFunction( context.get(), callback, name, argument_count ) )
-	    .and_then( JSFunc::fromValue );
+	return createNative( context, name, callback, argument_count, JS_CFUNC_generic );
 }
 
 std::expected< JSFunc, JSException > JSFunc::createConstructor(
@@ -37,11 +47,7 @@ std::expected< JSFunc, JSException > JSFunc::createConstructor(
 	JSCFunction* callback,
 	int argument_count )
 {
-	if ( !context ) return std::unexpected { JSException { "JavaScript function requires a context" } };
-
-	return checked(
-			   context, JS_NewCFunction2( context.get(), callback, name, argument_count, JS_CFUNC_constructor, 0 ) )
-	    .and_then( JSFunc::fromValue );
+	return createNative( context, name, callback, argument_count, JS_CFUNC_constructor );
 }
 
 std::expected< JSValueHandle, JSException > JSFunc::call( int argc, JSValueConst* argv ) const

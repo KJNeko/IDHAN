@@ -6,6 +6,7 @@
 
 #include <ada.h>
 #include <exception>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -55,17 +56,17 @@ class ParserDispatcher
 	folly::coro::Task< Sites::iterator > prepare( ada::url_aggregator domain, Json::Value options );
 	[[nodiscard]] js::JSValueHandle sessionFor( const ParserDispatchSite& site, const ada::url_aggregator& url ) const;
 	folly::coro::Task< js::JSValueHandle > call(
-		const ParserDispatchSite& site,
-		std::string method,
-		js::JSValueHandle input,
-		js::JSValueHandle session );
+		const ada::url_aggregator& domain,
+		Json::Value options,
+		const std::string& method,
+		const std::optional< ada::url_aggregator >& url,
+		const std::function< void( const js::JSObject& input ) >& extend_input = {} );
 	folly::coro::Task<> invoke(
 		const ParserHandler& handler,
 		const URLCaptures& parameters,
 		const ada::url_aggregator& domain,
 		const std::optional< ada::url_aggregator >& url,
 		Json::Value options );
-	[[nodiscard]] const ParserHandler* handlerFor( std::string_view generator ) const;
 
   public:
 

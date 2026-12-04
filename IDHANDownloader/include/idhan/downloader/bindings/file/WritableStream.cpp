@@ -1,6 +1,5 @@
 #include "WritableStream.hpp"
 
-#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -9,8 +8,9 @@
 #include <utility>
 
 #include "Blob.hpp"
+#include "idhan/downloader/bindings/conversions/BufferSource.hpp"
 #include "idhan/downloader/bindings/fetch/ByteStreamSource.hpp"
-#include "idhan/downloader/bindings/fetch/StreamPromise.hpp"
+#include "idhan/downloader/bindings/promise/completePromise.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/io/IOUring.hpp"
 
@@ -33,6 +33,14 @@ struct WritableStream::PipeSource
 WritableStream::WritableStream( folly::File file ) : m_file( std::move( file ) )
 {}
 
+std::unique_lock< folly::coro::Mutex > WritableStream::lockIdle()
+{
+	std::unique_lock lock { m_mutex, std::try_to_lock };
+	if ( !lock ) throw std::invalid_argument { "Await the pending file transfer first" };
+
+	return lock;
+}
+
 void WritableStream::requireOpen() const
 {
 	if ( !m_file ) throw std::invalid_argument { "File writer is closed" };
@@ -48,9 +56,7 @@ void WritableStream::requireWritable() const
 
 WritableStream::Transfer WritableStream::beginTransfer()
 {
-	std::unique_lock lock { m_mutex, std::try_to_lock };
-	if ( !lock ) throw std::invalid_argument { "Await the pending file transfer first" };
-
+	auto lock { lockIdle() };
 	requireWritable();
 	return { shared_from_this(), std::move( lock ) };
 }
@@ -78,26 +84,12 @@ JSValueHandle WritableStream::write( const JSValueHandle& bytes )
 {
 	auto transfer { beginTransfer() };
 	const auto& context { bytes.context() };
-	auto* ctx { context.get() };
-	std::size_t offset {};
-	std::size_t length {};
-	const JSValueHandle buffer { context, JS_GetTypedArrayBuffer( ctx, bytes.get(), &offset, &length, nullptr ) };
-	if ( buffer.isException() ) return JSValueHandle { context, JS_EXCEPTION };
+	auto view_e { typedArrayBytes( bytes ) };
+	if ( !view_e.has_value() ) return JSValueHandle { context, std::move( view_e.error() ).raise( context.get() ) };
 
-	std::size_t buffer_size {};
-	const auto* data { JS_GetArrayBuffer( ctx, &buffer_size, buffer.get() ) };
-	if ( !data ) return JSValueHandle { context, JS_EXCEPTION };
+	std::vector< std::byte > copy { view_e->begin(), view_e->end() };
 
-	if ( offset > buffer_size )
-		return JSValueHandle { context, JS_ThrowTypeError( ctx, "Typed array exceeds its backing buffer" ) };
-
-	if ( length > buffer_size - offset )
-		return JSValueHandle { context, JS_ThrowTypeError( ctx, "Typed array exceeds its backing buffer" ) };
-
-	std::vector< std::byte > copy( length );
-	if ( length != 0 ) std::memcpy( copy.data(), data + offset, length );
-
-	return JSValueHandle { context, startPromise( ctx, writeChunk( std::move( transfer ), std::move( copy ) ), {} ) };
+	return startPromise( context, writeChunk( std::move( transfer ), std::move( copy ) ) );
 }
 
 folly::coro::Task<> WritableStream::pipe( Transfer transfer, std::unique_ptr< PipeSource > source )
@@ -125,25 +117,20 @@ JSValueHandle WritableStream::pipeFrom( const JSObject& receiver, fetch::Readabl
 	auto input { std::make_unique< PipeSource >() };
 	const auto& context { receiver.context() };
 	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
-	if ( !runtime->isAsync() )
-		return fetch::rejectStreamPromise( receiver, "This JS runtime cannot run asynchronous native calls" );
+	if ( !runtime->isAsync() ) return rejectPromise( receiver, "This JS runtime cannot run asynchronous native calls" );
 
 	auto stream_owner { stream.shared_from_this() };
 	input->source = stream.consume();
-	if ( !input->source ) return fetch::rejectStreamPromise( receiver, "Stream is already used or locked" );
+	if ( !input->source ) return rejectPromise( receiver, "Stream is already used or locked" );
 
 	input->stream = std::move( stream_owner );
 	stream.m_piping.store( true );
-	return JSValueHandle {
-		context, startPromise( context.get(), pipe( std::move( transfer ), std::move( input ) ), {} )
-	};
+	return startPromise( context, pipe( std::move( transfer ), std::move( input ) ) );
 }
 
 std::shared_ptr< Blob > WritableStream::finish()
 {
-	std::unique_lock lock { m_mutex, std::try_to_lock };
-	if ( !lock ) throw std::invalid_argument { "Await the pending file transfer first" };
-
+	const auto lock { lockIdle() };
 	requireOpen();
 	FileIOUring file { m_file.release(), m_size };
 	return std::make_shared< Blob >( std::move( file ), std::string {} );
@@ -160,11 +147,9 @@ static folly::coro::Task<> closeTemporaryFile( folly::File file )
 
 JSValueHandle WritableStream::abort( const JSObject& receiver )
 {
-	std::unique_lock lock { m_mutex, std::try_to_lock };
-	if ( !lock ) throw std::invalid_argument { "Await the pending file transfer first" };
-
+	const auto lock { lockIdle() };
 	const auto& context { receiver.context() };
-	return JSValueHandle { context, startPromise( context.get(), closeTemporaryFile( std::move( m_file ) ), {} ) };
+	return startPromise( context, closeTemporaryFile( std::move( m_file ) ) );
 }
 
 } // namespace idhan::js

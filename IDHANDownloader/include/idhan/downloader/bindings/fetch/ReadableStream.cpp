@@ -5,8 +5,8 @@
 
 #include "ByteStreamSource.hpp"
 #include "ReadableStreamDefaultReader.hpp"
-#include "StreamPromise.hpp"
 #include "idhan/downloader/bindings/file/WritableStream.hpp"
+#include "idhan/downloader/bindings/promise/completePromise.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
 #include "idhan/downloader/bindings/reflect/symbols.hpp"
 
@@ -70,17 +70,17 @@ std::expected< std::shared_ptr< ReadableStreamDefaultReader >, JSException > Rea
 
 JSValueHandle ReadableStream::cancel( const JSObject& receiver )
 {
-	if ( locked() ) return rejectStreamPromise( receiver, "Stream is already locked" );
+	if ( locked() ) return rejectPromise( receiver, "Stream is already locked" );
 
 	cancelSource();
 	const auto& context { receiver.context() };
 	if ( m_error )
 	{
 		throwNativeException( context.get(), m_error );
-		return completeStreamPromise( context, std::unexpected { JSException::take( context ) } );
+		return completePromise( context, std::unexpected { JSException::take( context ) } );
 	}
 
-	return completeStreamPromise( context, JSValueHandle { context, JS_UNDEFINED } );
+	return resolveUndefined( context );
 }
 
 std::shared_ptr< ReadableStreamIterator > ReadableStream::values()
@@ -90,7 +90,7 @@ std::shared_ptr< ReadableStreamIterator > ReadableStream::values()
 
 JSValueHandle ReadableStream::pipeTo( const JSObject& receiver, std::shared_ptr< WritableStream > writer )
 {
-	if ( !writer ) return rejectStreamPromise( receiver, "Expected a WritableStream" );
+	if ( !writer ) return rejectPromise( receiver, "Expected a WritableStream" );
 
 	return writer->pipeFrom( receiver, *this );
 }

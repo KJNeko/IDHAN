@@ -111,7 +111,7 @@ folly::coro::Task<> Session::runQueue( const ParserScript* parser, ParserQueue& 
 				m_downloader.runNext( *entry.routed, entry.host, m_unmatched )
 		};
 		auto result { co_await folly::coro::co_awaitTry( std::move( task ) ) };
-		const bool can_try_next_parser { parser && !entry.routed->parser && !entry.routed->generator };
+		const bool can_try_next_parser { parser && entry.routed->unclaimed() };
 		if ( can_try_next_parser && result.hasValue() && !result.value() )
 		{
 			m_incoming.push_back( std::move( entry ) );

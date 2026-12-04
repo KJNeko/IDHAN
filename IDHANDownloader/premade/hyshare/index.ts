@@ -175,16 +175,7 @@ export default class HyShare {
 			{url: file.href, referer: source.href},
 			{
 				filename: `${found.hash}${found.ext}`,
-				urls: [
-					{
-						url: source.href,
-						type: "post"
-					},
-					{
-						url: file.href,
-						type: "file"
-					}
-				],
+				urls: v.postFileUrls(source, file),
 				discoveredUrls: [...new Set(found.knownUrls.filter(url => URL.canParse(url)))],
 				tags: {
 					[source.hostname]: [...new Set(Object.values(found.tags).flat())]

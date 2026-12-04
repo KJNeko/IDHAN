@@ -21,6 +21,10 @@ std::expected< network::NetworkContext::Request, JSException > fetchRequest(
 	const JSValueHandle& input,
 	const std::optional< JSValueHandle >& init );
 
+std::expected< void, JSException > appendHeaders(
+	network::NetworkContext::Request& request,
+	const JSValueHandle& headers );
+
 JSValueHandle startFetch( const std::shared_ptr< JSContext >& context, network::NetworkContext::Request request );
 
 } // namespace idhan::js::fetch

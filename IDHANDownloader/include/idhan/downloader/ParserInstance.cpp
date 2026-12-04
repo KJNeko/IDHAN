@@ -87,6 +87,22 @@ std::expected< JSValueHandle, JSException > JSModule::findExport( const char* na
 
 } // namespace idhan::js
 
+static simdjson::dom::element parseExport(
+	const idhan::js::JSValueHandle& value,
+	simdjson::dom::parser& parser,
+	const char* description )
+{
+	const auto json { idhan::js::requireJS( value.stringifyJson() ) };
+	if ( !json.isString() ) throw std::runtime_error( std::string { "Failed to serialize " } + description );
+
+	const auto text { idhan::js::requireJS( json.toString() ) };
+	simdjson::dom::element root {};
+	const auto error { parser.parse( text ).get( root ) };
+	if ( error ) throw std::runtime_error( simdjson::error_message( error ) );
+
+	return root;
+}
+
 std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance::loadBytecode(
 	const ParserScript& script ) const
 {
@@ -127,7 +143,7 @@ ParserManifest ParserInstance::manifest()
 	const auto parser_class { idhan::js::requireJS( idhan::js::JSFunc::fromValue( std::move( parser_class_value ) ) ) };
 	const auto metadata { idhan::js::requireJS( parser_class.getProperty( "metadata" ) ) };
 
-	if ( metadata.isUndefined() || metadata.isNull() )
+	if ( metadata.isNullish() )
 	{
 		throw std::runtime_error( "Parser manifest is missing: expected default.metadata" );
 	}
@@ -137,23 +153,8 @@ ParserManifest ParserInstance::manifest()
 		throw std::runtime_error( "Parser manifest must be an object" );
 	}
 
-	idhan::js::JSValueHandle json { idhan::js::requireJS( metadata.stringifyJson() ) };
-
-	if ( json.isException() || !json.isString() )
-	{
-		throw std::runtime_error( "Failed to serialize parser manifest" );
-	}
-
-	const auto text { idhan::js::requireJS( json.toString() ) };
 	simdjson::dom::parser parser {};
-	simdjson::dom::element root {};
-	const auto error { parser.parse( text ).get( root ) };
-	if ( error )
-	{
-		throw std::runtime_error( simdjson::error_message( error ) );
-	}
-
-	return ParserManifest { root };
+	return ParserManifest { parseExport( metadata, parser, "parser manifest" ) };
 }
 
 std::vector< URLClass > ParserInstance::urlClasses() const
@@ -164,21 +165,8 @@ std::vector< URLClass > ParserInstance::urlClasses() const
 		throw std::runtime_error( "urlClasses export must be an array" );
 	}
 
-	const auto json { idhan::js::requireJS( classes.stringifyJson() ) };
-	if ( json.isException() || !json.isString() )
-	{
-		throw std::runtime_error( "Failed to serialize URL classes" );
-	}
-
-	const auto text { idhan::js::requireJS( json.toString() ) };
 	simdjson::dom::parser parser {};
-	simdjson::dom::element root {};
-	const auto error { parser.parse( text ).get( root ) };
-	if ( error )
-	{
-		throw std::runtime_error( simdjson::error_message( error ) );
-	}
-
+	const auto root { parseExport( classes, parser, "URL classes" ) };
 	simdjson::dom::array values {};
 	if ( root.get_array().get( values ) )
 	{
@@ -197,22 +185,19 @@ std::vector< URLClass > ParserInstance::urlClasses() const
 bool ParserInstance::hasManifest() const
 {
 	auto parser_class_value { idhan::js::requireJS( m_module.findExport( "default" ) ) };
-	if ( parser_class_value.isUndefined() || parser_class_value.isNull() )
-	{
-		return false;
-	}
+	if ( parser_class_value.isNullish() ) return false;
 
 	const auto parser_class {
 		idhan::js::requireJS( idhan::js::JSObject::fromValue( std::move( parser_class_value ) ) )
 	};
 	const auto metadata { idhan::js::requireJS( parser_class.getProperty( "metadata" ) ) };
-	return !metadata.isUndefined() && !metadata.isNull();
+	return !metadata.isNullish();
 }
 
 bool ParserInstance::hasUrlClass() const
 {
 	const auto urlClasses { idhan::js::requireJS( m_module.findExport( "urlClasses" ) ) };
-	return !urlClasses.isUndefined() && !urlClasses.isNull();
+	return !urlClasses.isNullish();
 }
 
 std::expected< idhan::js::JSFunc, idhan::js::JSException > ParserInstance::parserClass() const
