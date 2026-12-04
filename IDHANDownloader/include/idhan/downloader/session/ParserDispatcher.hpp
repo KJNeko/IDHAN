@@ -10,8 +10,9 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <vector>
+#include <string_view>
 
+#include "idhan/downloader/GeneratorInvocation.hpp"
 #include "idhan/downloader/ParserInstance.hpp"
 #include "idhan/downloader/manifest/ParserManifest.hpp"
 
@@ -20,14 +21,6 @@ namespace idhan::downloader
 
 class ParserHost;
 class ParserSite;
-
-struct ParserInvocation
-{
-	ada::url_aggregator url;
-	ada::url_aggregator domain;
-	std::optional< std::string > url_class {};
-	Json::Value options { Json::objectValue };
-};
 
 struct DiscoveredSite
 {
@@ -50,7 +43,6 @@ class ParserDispatcher
 
 	std::shared_ptr< ParserInstance > m_parser;
 	ParserManifest m_manifest;
-	std::vector< URLClass > m_url_classes;
 	std::shared_ptr< ParserHost > m_host;
 	Sites m_sites {};
 
@@ -67,22 +59,29 @@ class ParserDispatcher
 		std::string method,
 		js::JSValueHandle input,
 		js::JSValueHandle session );
-	[[nodiscard]] std::optional< URLMatch > matchUrl( const ParserInvocation& invocation );
-	[[nodiscard]] const ParserHandler* handlerFor( const URLMatch& match ) const;
+	folly::coro::Task<> invoke(
+		const ParserHandler& handler,
+		const URLCaptures& parameters,
+		const ada::url_aggregator& domain,
+		const std::optional< ada::url_aggregator >& url,
+		Json::Value options );
+	[[nodiscard]] const ParserHandler* handlerFor( std::string_view generator ) const;
 
   public:
 
-	ParserDispatcher(
-		std::shared_ptr< ParserInstance > parser,
-		std::vector< URLClass > url_classes,
-		std::shared_ptr< ParserHost > host );
+	ParserDispatcher( std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host );
 
 	ParserDispatcher( const ParserDispatcher& ) = delete;
 	ParserDispatcher& operator=( const ParserDispatcher& ) = delete;
 
 	[[nodiscard]] const ParserManifest& manifest() const noexcept { return m_manifest; }
 
-	folly::coro::Task< bool > run( ParserInvocation invocation );
+	static void validateParameters( const ParserHandler& handler, const URLCaptures& params );
+	folly::coro::Task< bool > run( const URLMatch& match, const ada::url_aggregator& domain, Json::Value options );
+	folly::coro::Task< bool > run(
+		const GeneratorInvocation& invocation,
+		const ada::url_aggregator& domain,
+		Json::Value options );
 	folly::coro::Task< std::optional< DiscoveredSite > > discover( ada::url_aggregator url, Json::Value options );
 };
 

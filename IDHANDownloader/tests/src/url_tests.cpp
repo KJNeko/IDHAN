@@ -4,6 +4,7 @@
 
 #include <ostream>
 #include <string>
+#include <vector>
 
 namespace idhan::downloader::tests
 {
@@ -31,6 +32,32 @@ ParserRegistry& sharedRegistry()
 {
 	static ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
 	return registry;
+}
+
+TEST( DownloaderGeneratorSites, ListsOnlySitesInClassesThatRouteToTheGenerator )
+{
+	const ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
+	EXPECT_EQ( registry.sitesFor( "gelbooru", "search" ), ( std::vector< std::string > { "https://gelbooru.com" } ) );
+	EXPECT_TRUE( registry.sitesFor( "gelbooru", "unknown" ).empty() );
+}
+
+TEST( DownloaderGeneratorSites, ListsBothLearnedHyShareOrigins )
+{
+	ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
+	EXPECT_TRUE( registry.sitesFor( "hyshare", "post" ).empty() );
+	const auto first_e { ada::parse< ada::url_aggregator >( "https://hyshare.example.com" ) };
+	ASSERT_TRUE( first_e.has_value() );
+	const auto& first { first_e.value() };
+	const auto second_e { ada::parse< ada::url_aggregator >( "http://hyshare.other.com:8080" ) };
+	ASSERT_TRUE( second_e.has_value() );
+	const auto& second { second_e.value() };
+
+	EXPECT_TRUE( registry.learnHost( "hyshare", first, "hyshare" ).has_value() );
+	EXPECT_TRUE( registry.learnHost( "hyshare", second, "hyshare" ).has_value() );
+	const std::vector< std::string > sites { "http://hyshare.other.com:8080", "https://hyshare.example.com" };
+	EXPECT_EQ( registry.sitesFor( "hyshare", "post" ), sites );
+	EXPECT_EQ( registry.sitesFor( "hyshare", "gallery" ), sites );
+	EXPECT_EQ( registry.sitesFor( "pixiv", "post" ), ( std::vector< std::string > { "https://www.pixiv.net" } ) );
 }
 
 TEST( DownloaderURLIdentity, KeepsPostQueryForStorageAndFiltersTheComparison )

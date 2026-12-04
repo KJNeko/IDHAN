@@ -274,9 +274,8 @@ export default class E621 {
 			}
 		}
 
-		const staged = await session.downloadFile(file.href, source.href);
 		await session.import(
-			staged,
+			{url: file.href, referer: source.href},
 			{
 				filename: v.filename(file),
 				urls: [

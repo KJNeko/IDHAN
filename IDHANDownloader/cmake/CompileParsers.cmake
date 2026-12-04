@@ -12,7 +12,7 @@ function(idhan_compile_parsers TARGET_NAME SOURCE_DIR CONFIG OUTPUT_DIR)
 		if (RELATIVE MATCHES "\\.d\\.(ts|mts)$")
 			continue()
 		endif ()
-		# Match modules beneath a packages directory, such as packages/sdk/runtime.ts.
+		# Match modules beneath a packages directory, such as packages/sdk/validation.ts.
 		if (RELATIVE MATCHES "(^|/)packages/")
 			continue()
 		endif ()

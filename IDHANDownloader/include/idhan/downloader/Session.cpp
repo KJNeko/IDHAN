@@ -28,14 +28,32 @@ folly::coro::Task<> Session::enqueue(
 	Completion complete,
 	const Source source )
 {
-	co_await folly::coro::co_withExecutor(
-		m_downloader.jsExecutor(),
-		enqueueOnExecutor( { std::move( url ), std::move( host ), std::move( complete ), source } ) );
+	return enqueue( { std::move( url ), std::move( host ), std::move( complete ), source } );
+}
+
+folly::coro::Task<> Session::enqueue(
+	GeneratorInvocation generator,
+	std::shared_ptr< ParserHost > host,
+	Completion complete,
+	const Source source )
+{
+	return enqueue(
+		{ .url = {},
+		  .host = std::move( host ),
+		  .complete = std::move( complete ),
+		  .source = source,
+		  .generator = std::move( generator ) } );
+}
+
+folly::coro::Task<> Session::enqueue( SessionEntry entry )
+{
+	co_await folly::coro::co_withExecutor( m_downloader.jsExecutor(), enqueueOnExecutor( std::move( entry ) ) );
 }
 
 void Session::stopStartingRoots() noexcept
 {
 	m_start_roots = false;
+	m_import_cancellation.requestCancellation();
 }
 
 bool Session::canStart( const SessionEntry& entry ) const noexcept
@@ -45,13 +63,18 @@ bool Session::canStart( const SessionEntry& entry ) const noexcept
 
 folly::coro::Task<> Session::enqueueOnExecutor( SessionEntry entry )
 {
+	pushOnExecutor( std::move( entry ) );
+	co_return;
+}
+
+void Session::pushOnExecutor( SessionEntry entry )
+{
 	if ( !entry.host ) throw std::invalid_argument { "A queued URL requires a parser host" };
 
 	if ( !entry.complete ) throw std::invalid_argument { "A queued URL requires a completion callback" };
 
 	m_incoming.push_back( std::move( entry ) );
 	m_ready.post();
-	co_return;
 }
 
 folly::coro::Task<> Session::runQueue( const ParserScript* parser, ParserQueue& queue, std::size_t& running )
@@ -69,11 +92,26 @@ folly::coro::Task<> Session::runQueue( const ParserScript* parser, ParserQueue& 
 		queue.entries.pop_front();
 		if ( !canStart( entry ) ) continue;
 
+		if ( !entry.started && entry.start )
+		{
+			auto started { co_await folly::coro::co_awaitTry( entry.start() ) };
+			if ( started.hasException() )
+			{
+				co_await entry.complete( std::move( started ) );
+				continue;
+			}
+
+			if ( !started.value() ) continue;
+		}
+
 		entry.started = true;
-		auto result {
-			co_await folly::coro::co_awaitTry( m_downloader.runNext( *entry.routed, entry.host, m_unmatched ) )
+		auto task {
+			entry.url_import ?
+				m_downloader.runImport( entry.host, std::move( *entry.url_import ), m_import_cancellation.getToken() ) :
+				m_downloader.runNext( *entry.routed, entry.host, m_unmatched )
 		};
-		const bool can_try_next_parser { parser && !entry.routed->parser };
+		auto result { co_await folly::coro::co_awaitTry( std::move( task ) ) };
+		const bool can_try_next_parser { parser && !entry.routed->parser && !entry.routed->generator };
 		if ( can_try_next_parser && result.hasValue() && !result.value() )
 		{
 			m_incoming.push_back( std::move( entry ) );
@@ -97,6 +135,7 @@ folly::coro::Task<> Session::drainOnExecutor()
 	m_draining = true;
 	const auto reset { folly::makeGuard( [ this ] { m_draining = false; } ) };
 	std::map< const ParserScript*, ParserQueue > queues;
+	ParserQueue import_queue;
 	std::size_t running {};
 	folly::coro::AsyncScope workers { true };
 	std::exception_ptr routing_error;
@@ -110,9 +149,15 @@ folly::coro::Task<> Session::drainOnExecutor()
 				m_incoming.pop_front();
 				if ( !canStart( entry ) ) continue;
 
-				if ( !entry.routed )
+				if ( !entry.url_import && !entry.routed )
 				{
-					auto routed { folly::makeTryWith( [ & ] { return m_downloader.route( entry.url ); } ) };
+					auto routed { folly::makeTryWith(
+						[ & ]
+						{
+							if ( entry.generator ) return m_downloader.route( std::move( *entry.generator ) );
+
+							return m_downloader.route( entry.url );
+						} ) };
 					if ( routed.hasException() )
 					{
 						co_await entry.complete( folly::Try< bool > { std::move( routed.exception() ) } );
@@ -122,8 +167,8 @@ folly::coro::Task<> Session::drainOnExecutor()
 					entry.routed = std::move( routed.value() );
 				}
 
-				const auto* parser { m_downloader.nextParser( *entry.routed ) };
-				auto& queue { queues[ parser ] };
+				const auto* parser { entry.url_import ? nullptr : m_downloader.nextParser( *entry.routed ) };
+				auto& queue { entry.url_import ? import_queue : queues[ parser ] };
 				queue.entries.push_back( std::move( entry ) );
 				if ( queue.running ) continue;
 
@@ -148,4 +193,4 @@ folly::coro::Task<> Session::drainOnExecutor()
 	if ( routing_error ) std::rethrow_exception( routing_error );
 }
 
-}
+} // namespace idhan::downloader

@@ -171,9 +171,8 @@ export default class HyShare {
 
 		const source = new URL(`/view/${found.hash}`, response.url);
 		const file = new URL(`/file/${found.hash}`, response.url);
-		const staged = await session.downloadFile(file.href, source.href);
 		await session.import(
-			staged,
+			{url: file.href, referer: source.href},
 			{
 				filename: `${found.hash}${found.ext}`,
 				urls: [

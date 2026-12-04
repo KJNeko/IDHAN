@@ -2,11 +2,14 @@
 
 #include <json/json.h>
 
+#include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "IDHANTypes.hpp"
+#include "idhan/downloader/GeneratorInvocation.hpp"
 #include "idhan/runtime/Task.hpp"
 
 namespace idhan::db
@@ -14,20 +17,66 @@ namespace idhan::db
 
 class DBContext;
 
-struct PendingDownloadUrl
+struct DownloadSessionWork
+{
+	std::vector< std::string > urls;
+	std::vector< downloader::GeneratorInvocation > generators;
+};
+
+struct PendingDownloadWork
 {
 	DownloadSessionID session;
 	SessionUrlID id;
 	std::string url;
 	std::optional< SessionUrlID > parent;
 	Json::Value tags;
+	std::optional< downloader::GeneratorInvocation > generator {};
+	Json::Value url_import {};
 };
 
-struct NewDownloadSession
+enum class RetryDownloadUrlError
+{
+	missing_url,
+	not_failed
+};
+
+struct DownloadSessionStatus
 {
 	DownloadSessionID id;
 	std::string name;
-	std::vector< PendingDownloadUrl > urls;
+	bool is_subscription;
+	std::int64_t pending;
+	std::int64_t running;
+	std::int64_t completed;
+	std::int64_t failed;
+	std::int64_t canceled;
+};
+
+struct DownloadSessionRecord
+{
+	RecordID record_id;
+	std::optional< std::int64_t > imported_time;
+	std::optional< bool > existing;
+};
+
+struct DownloadSessionWorkStatus
+{
+	SessionUrlID id;
+	std::optional< SessionUrlID > parent_id;
+	std::string status;
+	std::int64_t created_at;
+	std::optional< std::int64_t > finished_at;
+	std::optional< std::string > error_message;
+	std::optional< std::string > url;
+	std::optional< std::string > tags_json;
+	std::optional< std::string > generator_json;
+	std::vector< DownloadSessionRecord > record_ids {};
+};
+
+struct DownloadSessionDetails
+{
+	DownloadSessionStatus session;
+	std::optional< std::vector< DownloadSessionWorkStatus > > work;
 };
 
 struct LearnedDownloadHost
@@ -40,21 +89,43 @@ struct LearnedDownloadHost
 [[nodiscard]] runtime::Task< std::vector< LearnedDownloadHost > > learnedDownloadHosts( DBContext& db );
 [[nodiscard]] runtime::Task<> saveLearnedDownloadHost( DBContext& db, LearnedDownloadHost host );
 
-[[nodiscard]] runtime::Task< NewDownloadSession > createDownloadSession(
+[[nodiscard]] runtime::Task< DownloadSessionID > createDownloadSession(
 	DBContext& db,
-	std::optional< std::string > name,
-	std::vector< std::string > urls );
-[[nodiscard]] runtime::Task< std::vector< PendingDownloadUrl > > pendingDownloadUrls( DBContext& db );
-[[nodiscard]] runtime::Task< PendingDownloadUrl > addFollowedDownloadUrl(
+	std::optional< std::string > name );
+[[nodiscard]] runtime::Task< std::optional< std::vector< PendingDownloadWork > > > addDownloadSessionWork(
+	DBContext& db,
+	DownloadSessionID id,
+	DownloadSessionWork work );
+[[nodiscard]] runtime::Task< std::vector< DownloadSessionStatus > > downloadSessionStatus(
+	DBContext& db,
+	bool show_subs );
+[[nodiscard]] runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
+	DBContext& db,
+	DownloadSessionID id,
+	bool show_urls );
+[[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBContext& db );
+[[nodiscard]] runtime::Task< bool > startDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
+[[nodiscard]] runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	DBContext& db,
 	DownloadSessionID session,
 	SessionUrlID parent,
 	std::string url,
-	Json::Value tags );
-[[nodiscard]] runtime::Task<> finishDownloadUrl(
+	Json::Value tags,
+	Json::Value url_import );
+[[nodiscard]] runtime::Task< std::expected< PendingDownloadWork, RetryDownloadUrlError > > retryDownloadUrl(
+	DBContext& db,
+	DownloadSessionID session,
+	SessionUrlID id );
+[[nodiscard]] runtime::Task<> addDownloadSessionRecord(
+	DBContext& db,
+	SessionUrlID item,
+	RecordID record,
+	bool existing );
+[[nodiscard]] runtime::Task<> finishDownloadWork(
 	DBContext& db,
 	DownloadSessionID session,
 	SessionUrlID id,
 	std::optional< std::string > error );
+[[nodiscard]] runtime::Task<> requeueDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
 
-}
+} // namespace idhan::db

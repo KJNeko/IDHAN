@@ -140,9 +140,8 @@ async function importFile(
 ): Promise<void> {
 	const url = new URL(`/data${file.path}`, mediaOrigin(source, configuredOrigin));
 	url.searchParams.set("f", file.name);
-	const staged = await session.downloadFile(url.href, source.href);
 	await session.import(
-		staged,
+		{url: url.href, referer: source.href},
 		{
 			postedAt: v.postedAt(metadata.published, "published"),
 			filename: file.name,

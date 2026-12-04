@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+
 #include "idhan/http/reflection/JsonParameterRules.hpp"
 #include "idhan/http/reflection/RequestBounds.hpp"
 
@@ -83,6 +84,26 @@ std::expected< T, ParseError > decodeJson( const simdjson::dom::element element,
 
 			result.push_back( std::move( value_e.value() ) );
 		}
+		return result;
+	}
+	else if constexpr ( MapTraits< T >::value )
+	{
+		simdjson::dom::object object;
+		if ( element.get_object().get( object ) != simdjson::SUCCESS ) return invalid();
+
+		T result;
+		for ( const auto field : object )
+		{
+			auto value_e {
+				decodeJson< typename MapTraits< T >::Value >( field.value, path + "/" + std::string { field.key } )
+			};
+			if ( !value_e.has_value() ) return std::unexpected( std::move( value_e.error() ) );
+
+			auto& value { value_e.value() };
+			const bool inserted { result.emplace( field.key, std::move( value ) ).second };
+			if ( !inserted ) return invalid();
+		}
+
 		return result;
 	}
 	else if constexpr ( VariantTraits< T >::value )

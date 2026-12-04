@@ -35,6 +35,7 @@ export interface GeneratorMetadata {
 	readonly id: string;
 	readonly method: string;
 	readonly parameters: ParameterDefinitions;
+	readonly urlOnly?: boolean;
 }
 
 export interface DiscoveryInput {

@@ -7,6 +7,7 @@
 #include "idhan/downloader/handles/JSValueHandle.hpp"
 #include "ParserScript.hpp"
 #include "manifest/ParserManifest.hpp"
+#include "manifest/URLClass.hpp"
 
 namespace idhan::js
 {

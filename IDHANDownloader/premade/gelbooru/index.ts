@@ -3,7 +3,7 @@ import * as validation from "../packages/sdk/validation.js";
 import {applyOptions, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {URLClassDefinition} from "../packages/sdk/url-class.js";
+import type {URLClassDefinition, URLClassPolicy} from "../packages/sdk/url-class.js";
 
 const POST_PAGE_SIZE = 100;
 const TAG_BATCH_SIZE = 100;
@@ -85,14 +85,6 @@ export const urlClasses = [
 				host: "gelbooru.com",
 				requestRate: {requests: 5, seconds: 1, concurrency: 1},
 			},
-			{
-				host: "img4.gelbooru.com",
-				requestRate: {requests: 2, seconds: 1, concurrency: 2},
-				retry: [{code: 404, count: 3, wait: 10}]
-			},
-			{host: "img3.gelbooru.com", pointsTo: "img4.gelbooru.com"},
-			{host: "img2.gelbooru.com", pointsTo: "img4.gelbooru.com"},
-			{host: "img1.gelbooru.com", pointsTo: "img4.gelbooru.com"}
 		],
 		sortQueryParameters: true,
 		requestRate: {requests: 2, seconds: 1},
@@ -142,8 +134,23 @@ export const urlClasses = [
 				removeQuery: ["tags"],
 			},
 		],
+	},
+	{
+		id: "gelbooru-images",
+		version: 1,
+		hosts: [
+			{
+				host: "img4.gelbooru.com",
+				requestRate: {requests: 2, seconds: 1, concurrency: 2},
+				retry: [{code: 404, count: 3, wait: 10}]
+			},
+			{host: "img3.gelbooru.com", pointsTo: "img4.gelbooru.com"},
+			{host: "img2.gelbooru.com", pointsTo: "img4.gelbooru.com"},
+			{host: "img1.gelbooru.com", pointsTo: "img4.gelbooru.com"}
+		],
+		requestRate: {requests: 2, seconds: 1},
 	}
-] as const satisfies readonly URLClassDefinition[];
+] as const satisfies readonly (URLClassDefinition | URLClassPolicy)[];
 
 function credentials(context: Session): Credentials {
 	validation.requiredSecrets(context.secrets, ["apiKey", "userID"]);
@@ -411,14 +418,13 @@ async function importPosts(
 			} as const;
 
 		try {
-			const staged = await context.downloadFile(file.href, source.href);
-			await context.import(staged, options);
+			await context.import({url: file.href, referer: source.href}, options);
 		} catch (error) {
 			failures.push(error);
 		}
 	}
 	if (failures.length > 0)
-		throw new AggregateError(failures, `Gelbooru file imports failed: ${String(failures[0])}`);
+		throw new AggregateError(failures, `Could not queue Gelbooru file imports: ${String(failures[0])}`);
 }
 
 @parser(

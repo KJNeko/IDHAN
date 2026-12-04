@@ -308,9 +308,8 @@ export default class Pixiv {
 		for (let page = 0; page < pageCount; ++page) {
 			const file = pageUrl(found.original, page);
 			try {
-				const staged = await session.downloadFile(file.href, source.href);
 				await session.import(
-					staged,
+					{url: file.href, referer: source.href},
 					{
 						filename: v.filename(file),
 						urls: [

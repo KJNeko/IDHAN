@@ -9,7 +9,6 @@
 #include "ParserDiscovery.hpp"
 #include "ParserHandler.hpp"
 #include "ParserOption.hpp"
-#include "URLClass.hpp"
 
 struct ParserManifest
 {

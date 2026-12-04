@@ -216,7 +216,7 @@ http::HTTPTask< http::JsonResult< ParseMimeResponse > > parseMime(
 
 	ParsedMimeResponse response {
 		true,
-		std::string { mime_ids::mime_names.at( mime_id ) },
+		std::string { mime_ids::mimeName( mime_id ).value() },
 		mime_id,
 		std::to_underlying( mime_ids::simpleType( mime_id ) ),
 		{}

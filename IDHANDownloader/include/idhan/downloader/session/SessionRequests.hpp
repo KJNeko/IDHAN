@@ -1,5 +1,6 @@
 #pragma once
 
+#include <folly/CancellationToken.h>
 #include <folly/coro/Task.h>
 #include <json/json.h>
 
@@ -14,6 +15,13 @@ namespace idhan::downloader
 {
 
 class ParserHost;
+
+struct UrlImport
+{
+	network::NetworkContext::Request request;
+	std::string filename;
+	Json::Value metadata;
+};
 
 struct TextResponse
 {
@@ -35,6 +43,17 @@ void addHeader( network::NetworkContext::Request& request, std::string name, std
 	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
 	std::string user_agent );
+
+[[nodiscard]] folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
+	std::shared_ptr< network::NetworkContext > network,
+	network::NetworkContext::Request request,
+	std::string user_agent );
+
+[[nodiscard]] folly::coro::Task<> importUrl(
+	std::shared_ptr< network::NetworkContext > network,
+	std::shared_ptr< ParserHost > host,
+	UrlImport job,
+	folly::CancellationToken cancellation );
 
 [[nodiscard]] folly::coro::Task<> importDirectUrl(
 	std::shared_ptr< network::NetworkContext > network,

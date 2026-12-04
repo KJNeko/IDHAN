@@ -1,6 +1,7 @@
 #include "ParserSession.hpp"
 
 #include <folly/String.h>
+#include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/Sleep.h>
 
 #include <algorithm>
@@ -90,8 +91,7 @@ static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile
 	network::NetworkContext::Request request,
 	std::string user_agent )
 {
-	auto body { co_await openResponseBody( std::move( network ), std::move( request ), std::move( user_agent ) ) };
-	auto blob { co_await body->takeBlob( std::string {} ) };
+	auto blob { co_await downloadBlob( std::move( network ), std::move( request ), std::move( user_agent ) ) };
 	co_return std::make_shared< js::ImportableFile >( std::move( blob ) );
 }
 
@@ -227,13 +227,23 @@ js::JSValueHandle ParserSession::downloadFile(
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), {} ) };
 }
 
-static folly::coro::Task< ImportOutcome > importFromSession(
-	std::shared_ptr< ParserHost > host, ParserImport file )
+static folly::coro::Task< ImportOutcome > importFromSession( std::shared_ptr< ParserHost > host, ParserImport file )
 {
 	const auto outcome { co_await host->importFile( std::move( file ) ) };
 	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
 	co_return outcome;
+}
+
+static folly::coro::Task<> submitUrlImport(
+	std::shared_ptr< network::NetworkContext > network,
+	std::shared_ptr< ParserHost > host,
+	UrlImport job )
+{
+	if ( co_await host->queueUrlImport( job ) ) co_return;
+
+	const auto& cancellation { co_await folly::coro::co_current_cancellation_token };
+	co_await importUrl( std::move( network ), std::move( host ), std::move( job ), cancellation );
 }
 
 js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValueHandle metadata ) const
@@ -245,27 +255,42 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	requireDomainTags( std::as_const( description )[ "tags" ] );
 	const auto& filename { description[ "filename" ] };
 	std::string name { filename.isString() ? filename.asString() : "" };
+	const auto& host { m_site->host() };
 	std::shared_ptr< js::Blob > blob;
-	const auto* blob_handle { js::bindingHandle< js::Blob >( file.get() ) };
-	if ( blob_handle )
+	if ( const auto* blob_handle = js::bindingHandle< js::Blob >( file.get() ) )
 	{
 		blob = blob_handle->m_instance;
 	}
-	else
+	else if ( const auto* file_handle = js::bindingHandle< js::ImportableFile >( file.get() ) )
 	{
-		const auto* file_handle { js::bindingHandle< js::ImportableFile >( file.context().get(), file.get() ) };
-		if ( !file_handle ) return { context, JS_EXCEPTION };
-
 		const auto& source { file_handle->m_instance };
 		if ( !filename.isString() ) name = source->name();
 
 		blob = source->finish();
 	}
+	else
+	{
+		network::NetworkContext::Request request;
+		if ( file.isString() )
+		{
+			const auto target { parseHttpUrl( js::requireJS( file.toString() ), &m_url ) };
+			request.url = target.get_href();
+			m_site->authorize( request );
+		}
+		else
+		{
+			request = requestFor( objectOf( std::move( file ) ) );
+		}
+
+		const auto runtime { js::IDHANJSRuntime::fromContext( context.get() ) };
+		auto task { submitUrlImport(
+			runtime->networkContext(), host, { std::move( request ), std::move( name ), std::move( description ) } ) };
+		return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
+	}
 	if ( !blob ) throw std::invalid_argument { "The file has no contents" };
 
-	const auto& host { m_site->host() };
-	auto task { importFromSession(
-		host, ParserImport { std::move( blob ), std::move( name ), std::move( description ) } )
+	auto task {
+		importFromSession( host, ParserImport { std::move( blob ), std::move( name ), std::move( description ) } )
 	};
 	return js::JSValueHandle { context, js::startPromise( context.get(), std::move( task ), host ) };
 }

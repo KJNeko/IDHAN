@@ -50,7 +50,6 @@ bool Stream::push( const std::span< const std::byte > bytes )
 		m_head->pending.append( folly::IOBuf::copyBuffer( bytes.data(), bytes.size() ) );
 	}
 
-	spdlog::debug( "Created stream chunk ({} bytes)", bytes.size() );
 	m_head->ready.post();
 	return true;
 }

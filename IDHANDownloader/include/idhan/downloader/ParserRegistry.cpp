@@ -65,25 +65,24 @@ ParserRegistry::ParserRegistry( std::filesystem::path search_dir )
 			const bool has_neither { !has_manifest && !has_url_classes };
 			if ( has_neither ) throw std::runtime_error( "Module has neither parser metadata nor URL classes" );
 
-			std::optional< ParserManifest > manifest {};
-			if ( has_manifest ) manifest = explore_instance->manifest();
-
 			std::vector< URLClass > url_classes {};
 			if ( has_url_classes ) url_classes = explore_instance->urlClasses();
 
-			if ( manifest )
+			if ( has_manifest )
 			{
+				auto manifest { explore_instance->manifest() };
 				spdlog::trace(
 					"Decoded parser manifest for {}: id={}, version={}",
 					path.filename().string(),
-					manifest->m_id,
-					manifest->m_version );
-				idhan::downloader::addSensitiveQueryParameters( manifest->m_sensitive_query );
+					manifest.m_id,
+					manifest.m_version );
+				idhan::downloader::addSensitiveQueryParameters( manifest.m_sensitive_query );
 				addParser(
 					RegisteredParser {
-						.id = manifest->m_id,
+						.id = manifest.m_id,
 						.script = std::move( script ),
-					         .supports_discovery = !manifest->m_discoveries.empty() } );
+						.supports_discovery = !manifest.m_discoveries.empty(),
+						.manifest = std::move( manifest ) } );
 			}
 
 			spdlog::info( "Registered module {} with {} URL classes", path.filename().string(), url_classes.size() );
@@ -96,12 +95,58 @@ ParserRegistry::ParserRegistry( std::filesystem::path search_dir )
 	}
 }
 
-std::optional< RegisteredParser > ParserRegistry::findParser( const std::string_view id ) const
+const RegisteredParser* ParserRegistry::findParser( const std::string_view id ) const
 {
 	const auto parser { std::ranges::find( m_parsers, id, &RegisteredParser::id ) };
-	if ( parser == m_parsers.end() ) return std::nullopt;
+	if ( parser == m_parsers.end() ) return nullptr;
 
-	return *parser;
+	return &*parser;
+}
+
+std::vector< GeneratorInfo > ParserRegistry::generators() const
+{
+	std::vector< GeneratorInfo > result;
+	for ( const auto& parser : m_parsers )
+	{
+		for ( const auto& handler : parser.manifest.m_handlers )
+		{
+			if ( handler.m_url_only ) continue;
+
+			result.push_back( { parser.id, handler.m_id, handler.m_parameters, sitesFor( parser.id, handler.m_id ) } );
+		}
+	}
+
+	return result;
+}
+
+std::vector< std::string > ParserRegistry::sitesFor( const std::string_view parser, const std::string_view generator )
+	const
+{
+	std::set< std::string > sites;
+	for ( const auto& url_class : m_url_classes )
+	{
+		if ( url_class.m_parser != parser ) continue;
+
+		const bool supports_generator { std::ranges::any_of(
+			url_class.m_url_patterns,
+			[ generator ]( const URLPattern& pattern ) { return pattern.m_generator == generator; } ) };
+		if ( !supports_generator ) continue;
+
+		for ( const auto& host : url_class.m_hosts )
+		{
+			if ( host.name.contains( '*' ) ) continue;
+
+			const auto parsed_e { ada::parse< ada::url_aggregator >( "https://" + host.name ) };
+			if ( parsed_e.has_value() ) sites.emplace( parsed_e.value().get_origin() );
+		}
+
+		for ( const auto& [ origin, class_ids ] : m_learned_hosts )
+		{
+			if ( class_ids.contains( url_class.m_id ) ) sites.insert( origin );
+		}
+	}
+
+	return { sites.begin(), sites.end() };
 }
 
 void ParserRegistry::addParser( RegisteredParser parser )
@@ -156,7 +201,7 @@ std::optional< idhan::network::HostLanes > ParserRegistry::learnHost(
 	if ( url_class == m_url_classes.end() || url_class->m_parser != parser_id ) return std::nullopt;
 
 	const std::string hostname { idhan::downloader::normalizeHostname( origin.get_hostname() ) };
-	m_learned_hosts.emplace( origin.get_origin(), url_class->m_id );
+	m_learned_hosts[ origin.get_origin() ].insert( url_class->m_id );
 	idhan::network::HostLanes lanes;
 	addHostLane( lanes, hostname, url_class->m_request_rate );
 	return lanes;
@@ -183,7 +228,7 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregat
 		auto match { url_class.tryMatch( candidate ) };
 		if ( !match ) continue;
 
-		std::optional< RegisteredParser > parser {};
+		const RegisteredParser* parser {};
 		if ( url_class.m_parser ) parser = findParser( *url_class.m_parser );
 
 		std::shared_ptr< ParserScript > script {};
@@ -192,10 +237,12 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregat
 		return ParserInfo { .script = std::move( script ), .match = std::move( *match ) };
 	}
 
-	const auto origin { url.get_origin() };
+	const auto learned { m_learned_hosts.find( url.get_origin() ) };
+	if ( learned == m_learned_hosts.end() ) return std::nullopt;
+
 	for ( auto& url_class : m_url_classes )
 	{
-		if ( !m_learned_hosts.contains( { origin, url_class.m_id } ) ) continue;
+		if ( !learned->second.contains( url_class.m_id ) ) continue;
 
 		const auto& candidate { url_class.m_sort_query ? normalized : url };
 		auto match { url_class.matchPatterns( candidate ) };
@@ -221,20 +268,12 @@ std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts(
 	return scripts;
 }
 
-std::vector< URLClass > ParserRegistry::urlClassesFor( const ParserScript& script ) const
+std::optional< URLMatch > ParserRegistry::matchClass( const ada::url_aggregator& url, const std::string_view class_id )
 {
-	const auto parser {
-		std::ranges::find( m_parsers, &script, []( const RegisteredParser& entry ) { return entry.script.get(); } )
-	};
-	if ( parser == m_parsers.end() ) return {};
+	const auto url_class { std::ranges::find( m_url_classes, class_id, &URLClass::m_id ) };
+	if ( url_class == m_url_classes.end() ) return std::nullopt;
 
-	std::vector< URLClass > url_classes {};
-	for ( const auto& url_class : m_url_classes )
-	{
-		if ( url_class.m_parser == parser->id ) url_classes.push_back( url_class );
-	}
-
-	return url_classes;
+	return url_class->matchPatterns( idhan::downloader::normalizeQuery( url, url_class->m_sort_query ) );
 }
 
 idhan::network::HostLanes ParserRegistry::hostLanes() const

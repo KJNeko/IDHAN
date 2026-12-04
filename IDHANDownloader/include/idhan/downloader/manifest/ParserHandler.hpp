@@ -13,4 +13,5 @@ struct ParserHandler
 	std::string m_id;
 	std::string m_method;
 	std::vector< Parameter > m_parameters {};
+	bool m_url_only {};
 };

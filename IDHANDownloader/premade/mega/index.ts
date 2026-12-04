@@ -7,10 +7,10 @@ import {applyOptions, generator, option, parser} from '../packages/sdk/decorator
 import type {GeneratorInput, ParserMetadata} from '../packages/sdk/parser.js';
 import {createFile} from '../packages/sdk/file-import.js';
 import type {DomainContext, ImportWritable, Session} from '../packages/sdk/session.js';
-import type {BoundURLClass, ParameterDefinitions} from '../packages/sdk/url-class.js';
+import type {BoundURLClass, ParameterDefinitions, ParameterValues} from '../packages/sdk/url-class.js';
 
 const parameters = {
-	shared: {url: {name: 'MEGA share URL', type: 'string', optional: true}}
+	shared: {}
 } as const satisfies Record<string, ParameterDefinitions>;
 
 export const urlClasses = [
@@ -261,9 +261,9 @@ export default class Mega {
 		applyOptions(this, site.options);
 	}
 
-	@generator('shared', parameters.shared)
-	async shared(input: GeneratorInput<{ url?: string }>, session: Session): Promise<void> {
-		const url = input.params.url || input.url;
+	@generator('shared', parameters.shared, {urlOnly: true})
+	async shared(input: GeneratorInput<ParameterValues<typeof parameters.shared>>, session: Session): Promise<void> {
+		const url = input.url;
 		if (!url) throw new Error('A MEGA share URL including its decryption key is required');
 		const file = File.fromURL(url, {api: new SessionAPI(session)});
 		// Folder links selecting a child return that child rather than mutating the root object.

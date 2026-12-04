@@ -12,10 +12,8 @@ import type {DomainContext, Session} from './session.js';
 import type {ParameterDefinitions, ParameterValues} from './url-class.js';
 import {SDK_VERSION} from './version.js';
 
-interface MethodRegistration {
-	readonly id: string;
-	readonly parameters: ParameterDefinitions;
-}
+type MethodRegistration = Omit<GeneratorMetadata, 'method'>;
+type GeneratorOptions = Pick<GeneratorMetadata, 'urlOnly'>;
 
 type GeneratorMethod<This, Parameters extends ParameterDefinitions> =
 	(this: This, input: GeneratorInput<ParameterValues<Parameters>>, session: Session) => Promise<void>;
@@ -235,12 +233,12 @@ export function applyOptions(instance: object, overrides: Readonly<Record<string
 }
 
 /** IDs identify parser operations, so independently installed URL classes can reference them. */
-export function generator<Params extends object>(id: string, parameters: ParameterConstructor<Params>):
+export function generator<Params extends object>(id: string, parameters: ParameterConstructor<Params>, options?: GeneratorOptions):
 	<This>(method: (this: This, input: GeneratorInput<Params>, session: Session) => Promise<void>,
 		   context: ClassMethodDecoratorContext<This, (this: This, input: GeneratorInput<Params>, session: Session) => Promise<void>>) => void;
-export function generator<const Parameters extends ParameterDefinitions>(id: string, parameters: Parameters):
+export function generator<const Parameters extends ParameterDefinitions>(id: string, parameters: Parameters, options?: GeneratorOptions):
 	<This>(method: GeneratorMethod<This, Parameters>, context: ClassMethodDecoratorContext<This, GeneratorMethod<This, Parameters>>) => void;
-export function generator(id: string, source: ParameterDefinitions | ParameterConstructor) {
+export function generator(id: string, source: ParameterDefinitions | ParameterConstructor, options: GeneratorOptions = {}) {
 	const parameters = typeof source === "function" ? describeParameters(source) : source;
 	return function decorateGenerator<This, Args extends unknown[]>(
 		method: (this: This, ...args: Args) => Promise<void>,
@@ -262,7 +260,7 @@ export function generator(id: string, source: ParameterDefinitions | ParameterCo
 			throw new Error(`Method '${context.name}' cannot be both a generator and a discovery hook`);
 		}
 
-		registrations.set(method, {id, parameters});
+		registrations.set(method, {...options, id, parameters});
 	};
 }
 
@@ -356,7 +354,7 @@ function collectHandlers(prototype: object): GeneratorMetadata[] {
 			}
 
 			seenIds.add(registration.id);
-			handlers.push({id: registration.id, method: name, parameters: registration.parameters});
+			handlers.push({...registration, method: name});
 		}
 
 		current = Object.getPrototypeOf(current) as object | null;

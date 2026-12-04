@@ -1,8 +1,8 @@
 #pragma once
 
 #include <meta>
+#include <optional>
 #include <string_view>
-#include <unordered_map>
 
 #include "IDHANTypes.hpp"
 
@@ -57,25 +57,6 @@ inline constexpr MimeID FIRST_UNRESERVED { 10000 };
 	return static_cast< SimpleMimeType >( mime_id / 1000 );
 }
 
-inline auto mimeMetadataMap()
-{
-	std::unordered_map< MimeID, std::string_view > values;
-	template for ( constexpr auto enumerator : std::define_static_array( std::meta::enumerators_of( ^^KnownMimeID ) ) )
-	{
-		if constexpr ( [:enumerator:] != INVALID )
-		{
-			constexpr auto annotations {
-				std::define_static_array( std::meta::annotations_of_with_type( enumerator, ^^MimeMetadata ) )
-			};
-			static_assert( annotations.size() == 1, "Each MIME ID needs a name and extension" );
-			constexpr auto metadata { std::meta::extract< MimeMetadata >( annotations[ 0 ] ) };
-			values.emplace( [:enumerator:], metadata.name );
-		}
-	}
-
-	return values;
-}
-
-inline const auto mime_names { mimeMetadataMap() };
+[[nodiscard]] std::optional< std::string_view > mimeName( MimeID id );
 
 } // namespace idhan::mime_ids

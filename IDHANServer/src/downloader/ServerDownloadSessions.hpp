@@ -3,6 +3,7 @@
 #include <folly/coro/AsyncScope.h>
 #include <json/json.h>
 
+#include <expected>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -21,10 +22,18 @@ namespace idhan::downloader
 
 struct ServerParserValues;
 
-struct CreatedDownloadSession
+enum class AddDownloadWorkError
 {
-	DownloadSessionID id;
-	std::string name;
+	missing_session,
+	unavailable
+};
+
+enum class RetryDownloadUrlResult
+{
+	accepted,
+	missing_url,
+	not_failed,
+	unavailable
 };
 
 class ServerDownloadSessions
@@ -38,20 +47,24 @@ class ServerDownloadSessions
 	bool m_stopping {};
 
 	runtime::Task<> restore();
-	runtime::Task<> start( std::span< db::PendingDownloadUrl > urls );
+	void schedule( std::span< db::PendingDownloadWork > work );
 	runtime::Task<> run( DownloadSessionID id, std::shared_ptr< Session > session );
-	runtime::Task<> enqueue( const std::shared_ptr< Session >& session, db::PendingDownloadUrl url );
+	[[nodiscard]] SessionEntry makeEntry( const std::shared_ptr< Session >& session, db::PendingDownloadWork work );
+	runtime::Task< std::expected< void, AddDownloadWorkError > > addWorkOnExecutor(
+		DownloadSessionID id,
+		std::vector< std::string > urls,
+		std::vector< GeneratorRequest > generators );
+	runtime::Task< RetryDownloadUrlResult > retryUrlOnExecutor( DownloadSessionID session, SessionUrlID id );
 	runtime::Task<> follow(
 		std::weak_ptr< Session > session,
 		DownloadSessionID id,
 		SessionUrlID parent,
 		std::string url,
-		Json::Value tags );
-	runtime::Task<> finish( DownloadSessionID session, SessionUrlID url, folly::Try< bool > result );
+		Json::Value tags,
+		Json::Value url_import );
+	runtime::Task<> finish( DownloadSessionID session, SessionUrlID url, bool is_import, folly::Try< bool > result );
 	runtime::Task<> stopAdmission();
-	runtime::Task< std::optional< CreatedDownloadSession > > createOnExecutor(
-		std::optional< std::string > name,
-		std::vector< std::string > urls );
+	runtime::Task< std::optional< DownloadSessionID > > createOnExecutor( std::optional< std::string > name );
 
   public:
 
@@ -60,9 +73,15 @@ class ServerDownloadSessions
 
 	void restoreSync();
 	void stopAdmissionSync();
-	[[nodiscard]] runtime::Task< std::optional< CreatedDownloadSession > > create(
-		std::optional< std::string > name,
-		std::vector< std::string > urls );
+	[[nodiscard]] runtime::Task< std::optional< DownloadSessionID > > create( std::optional< std::string > name );
+	[[nodiscard]] runtime::Task< std::expected< void, AddDownloadWorkError > > addWork(
+		DownloadSessionID id,
+		std::vector< std::string > urls,
+		std::vector< GeneratorRequest > generators );
+	[[nodiscard]] runtime::Task< RetryDownloadUrlResult > retryUrl( DownloadSessionID session, SessionUrlID id );
+	[[nodiscard]] runtime::Task< std::vector< DownloadSessionID > > activeSessions() const;
+	[[nodiscard]] runtime::Task< bool > isActive( DownloadSessionID id ) const;
+	[[nodiscard]] runtime::Task< std::vector< GeneratorInfo > > generators() const;
 };
 
 } // namespace idhan::downloader

@@ -93,4 +93,7 @@ export interface Session extends DomainContext {
 	downloadFile(url: string, referer?: string): Promise<ImportableFile>;
 
 	import(file: Blob | ImportableFile, metadata: FileImport): Promise<ImportOutcome>;
+
+	/** Resolves when the server accepts a URL for download and import. */
+	import(file: string | FileRequest, metadata: FileImport): Promise<void>;
 }

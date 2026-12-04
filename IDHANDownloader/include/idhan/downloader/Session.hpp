@@ -1,5 +1,6 @@
 #pragma once
 
+#include <folly/CancellationToken.h>
 #include <folly/Try.h>
 #include <folly/coro/Baton.h>
 
@@ -12,6 +13,7 @@
 #include <string>
 
 #include "Downloader.hpp"
+#include "session/SessionRequests.hpp"
 
 namespace idhan::downloader
 {
@@ -32,6 +34,9 @@ struct SessionEntry
 	SessionSource source;
 	bool started {};
 	std::optional< RoutedURL > routed {};
+	std::optional< GeneratorInvocation > generator {};
+	std::move_only_function< folly::coro::Task< bool >() > start {};
+	std::optional< UrlImport > url_import {};
 };
 
 struct ParserQueue;
@@ -51,6 +56,7 @@ class Session
 	folly::coro::Baton m_ready;
 	bool m_draining {};
 	std::atomic_bool m_start_roots { true };
+	folly::CancellationSource m_import_cancellation {};
 
 	[[nodiscard]] bool canStart( const SessionEntry& entry ) const noexcept;
 	folly::coro::Task<> enqueueOnExecutor( SessionEntry entry );
@@ -66,6 +72,16 @@ class Session
 		std::shared_ptr< ParserHost > host,
 		Completion complete,
 		Source source = Source::root );
+	[[nodiscard]] folly::coro::Task<> enqueue(
+		GeneratorInvocation generator,
+		std::shared_ptr< ParserHost > host,
+		Completion complete,
+		Source source = Source::root );
+	[[nodiscard]] folly::coro::Task<> enqueue( SessionEntry entry );
+	void pushOnExecutor( SessionEntry entry );
+
+	[[nodiscard]] bool hasIncomingOnExecutor() const noexcept { return !m_incoming.empty(); }
+
 	[[nodiscard]] folly::coro::Task<> drain();
 	void stopStartingRoots() noexcept;
 };

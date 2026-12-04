@@ -25,6 +25,7 @@ struct ParserImport
 	std::shared_ptr< const js::Blob > blob;
 	std::string filename;
 	Json::Value metadata;
+	std::string source_url {};
 };
 
 struct ImportOutcome
@@ -33,6 +34,8 @@ struct ImportOutcome
 	std::optional< RecordID > record_id {};
 	std::string metadata_error {};
 };
+
+struct UrlImport;
 
 class ParserHost
 {
@@ -61,6 +64,14 @@ class ParserHost
 		std::string url_class ) = 0;
 	[[nodiscard]] virtual Json::Value options( std::string_view parser ) = 0;
 	[[nodiscard]] virtual folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) = 0;
+
+	[[nodiscard]] virtual folly::coro::Task< bool > queueUrlImport( const UrlImport& ) { co_return false; }
+
+	[[nodiscard]] virtual folly::coro::Task< bool > reuseUrlImport( const std::string&, const Json::Value& )
+	{
+		co_return false;
+	}
+
 	[[nodiscard]] virtual folly::coro::Task< ImportOutcome > importFile( ParserImport file ) = 0;
 };
 

@@ -1,7 +1,9 @@
 #include "SessionRequests.hpp"
 
+#include <folly/OperationCancelled.h>
 #include <folly/Range.h>
 #include <folly/ScopeGuard.h>
+#include <folly/coro/CurrentExecutor.h>
 
 #include <ada.h>
 #include <algorithm>
@@ -127,6 +129,35 @@ folly::coro::Task< std::shared_ptr< network::ResponseBody > > openResponseBody(
 	co_return std::move( response.body );
 }
 
+folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
+	std::shared_ptr< network::NetworkContext > network,
+	Network::Request request,
+	std::string user_agent )
+{
+	auto body { co_await openResponseBody( std::move( network ), std::move( request ), std::move( user_agent ) ) };
+	co_return co_await body->takeBlob( std::string {} );
+}
+
+folly::coro::Task<> importUrl(
+	std::shared_ptr< network::NetworkContext > network,
+	std::shared_ptr< ParserHost > host,
+	UrlImport job,
+	folly::CancellationToken cancellation )
+{
+	if ( cancellation.isCancellationRequested() ) throw folly::OperationCancelled {};
+
+	auto source_url { job.request.url };
+	if ( co_await host->reuseUrlImport( source_url, job.metadata ) ) co_return;
+
+	auto blob { co_await folly::coro::co_withCancellation(
+		std::move( cancellation ),
+		downloadBlob( std::move( network ), std::move( job.request ), host->userAgent() ) ) };
+	const auto outcome { co_await host->importFile(
+		ParserImport {
+			std::move( blob ), std::move( job.filename ), std::move( job.metadata ), std::move( source_url ) } ) };
+	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
+}
+
 static std::string importFilename( const ada::url_aggregator& url )
 {
 	const auto path { url.get_pathname() };
@@ -142,8 +173,6 @@ folly::coro::Task<> importDirectUrl(
 	ada::url_aggregator url )
 {
 	const std::string href { url.get_href() };
-	auto body { co_await openResponseBody( std::move( network ), { .url = href }, host->userAgent() ) };
-	auto blob { co_await body->takeBlob( std::string {} ) };
 	Json::Value metadata { Json::objectValue };
 	metadata[ "filename" ] = importFilename( url );
 	Json::Value source { Json::objectValue };
@@ -154,11 +183,12 @@ folly::coro::Task<> importDirectUrl(
 	metadata[ "tags" ] = Json::Value { Json::objectValue };
 	metadata[ "metadata" ] = Json::Value { Json::objectValue };
 	auto filename { metadata[ "filename" ].asString() };
-	const auto outcome { co_await host->importFile(
-		ParserImport { std::move( blob ), std::move( filename ), std::move( metadata ) } )
-	};
-
-	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
+	const auto& cancellation { co_await folly::coro::co_current_cancellation_token };
+	co_await importUrl(
+		std::move( network ),
+		std::move( host ),
+		{ { .url = href }, std::move( filename ), std::move( metadata ) },
+		cancellation );
 }
 
 } // namespace idhan::downloader
