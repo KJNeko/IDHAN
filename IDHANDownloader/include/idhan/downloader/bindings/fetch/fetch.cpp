@@ -26,6 +26,7 @@
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
+#include "idhan/downloader/bindings/reflect/readOption.hpp"
 #include "idhan/downloader/bindings/url/URLSearchParams.hpp"
 #include "idhan/downloader/handles/JSArray.hpp"
 #include "idhan/io/IOUring.hpp"
@@ -387,20 +388,14 @@ std::expected< network::NetworkContext::Request, JSException > fetchRequest(
 	if ( !init_e.has_value() ) return std::unexpected { std::move( init_e.error() ) };
 
 	auto& init { *init_e };
-	auto method_e { init.getProperty( "method" ).and_then( requestMethod ) };
+	auto method_e { readOption( init, "method", requestMethod ) };
 	if ( !method_e.has_value() ) return std::unexpected { std::move( method_e.error() ) };
 
 	request.method = std::move( *method_e );
-	auto headers_e { init.getProperty( "headers" ) };
-	if ( !headers_e.has_value() ) return std::unexpected { std::move( headers_e.error() ) };
-
-	auto appended_e { appendHeaders( request, *headers_e ) };
+	auto appended_e { readOption( init, "headers", appendHeaders, request ) };
 	if ( !appended_e.has_value() ) return std::unexpected { std::move( appended_e.error() ) };
 
-	auto body_e { init.getProperty( "body" ) };
-	if ( !body_e.has_value() ) return std::unexpected { std::move( body_e.error() ) };
-
-	auto body_set_e { setBody( request, *body_e ) };
+	auto body_set_e { readOption( init, "body", setBody, request ) };
 	if ( !body_set_e.has_value() ) return std::unexpected { std::move( body_set_e.error() ) };
 
 	return request;

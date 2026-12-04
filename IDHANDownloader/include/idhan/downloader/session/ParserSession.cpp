@@ -14,15 +14,16 @@
 #include "ParserSite.hpp"
 #include "SessionRequests.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
+#include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
 #include "idhan/downloader/bindings/fetch/StreamPromise.hpp"
 #include "idhan/downloader/bindings/fetch/fetch.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
-#include "idhan/io/IOUring.hpp"
-#include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
+#include "idhan/downloader/bindings/reflect/readOption.hpp"
+#include "idhan/io/IOUring.hpp"
 
 namespace idhan::downloader
 {
@@ -71,14 +72,20 @@ static JSValue convertFromNative( JSContext* ctx, ImportOutcome&& outcome )
 	return object.release();
 }
 
-static std::optional< std::string > stringProperty( const js::JSObject& object, const char* name )
+static std::expected< std::optional< std::string >, js::JSException > optionalStringProperty(
+	const char* name,
+	const js::JSValueHandle& value )
 {
-	const auto value { js::requireJS( object.getProperty( name ) ) };
 	if ( value.isUndefined() ) return std::nullopt;
 
 	if ( !value.isString() ) throw std::invalid_argument { std::string { "Expected a string property " } + name };
 
-	return js::requireJS( value.toString() );
+	return value.toString();
+}
+
+static std::optional< std::string > stringProperty( const js::JSObject& object, const char* name )
+{
+	return js::requireJS( js::readOption( object, name, optionalStringProperty, name ) );
 }
 
 static js::JSObject objectOf( js::JSValueHandle value )

@@ -249,6 +249,15 @@ TEST_F( DownloaderFetch, SendsMethodHeadersAndBody )
 
     const fetched = await echo(undefined);
     check(fetched === "GET\n-\n-\n", `Bad GET echo ${JSON.stringify(fetched)}`);
+
+    const fields = [];
+    const withGetters = await echo({
+        get method() { fields.push("method"); return "POST"; },
+        get headers() { fields.push("headers"); return {"X-Test": "getters"}; },
+        get body() { fields.push("body"); return "ordered"; },
+    });
+    check(fields.join(",") === "method,headers,body", "Options should be read once in order");
+    check(withGetters === "POST\ntext/plain;charset=UTF-8\ngetters\nordered", "Options were not applied");
 )JS" );
 }
 
@@ -275,8 +284,14 @@ TEST_F( DownloaderFetch, RejectsInvalidRequestOptions )
     check((await rejection({headers: [["X-Test"]]})) instanceof TypeError, "Incomplete header pairs should reject");
 
     const thrown = new Error("getter");
-    const getter = await rejection({get method() { throw thrown; }});
+    let readBody = false;
+    const getter = await rejection({
+        method: "POST",
+        get headers() { throw thrown; },
+        get body() { readBody = true; },
+    });
     check(getter === thrown, "Errors thrown while reading options should reject unchanged");
+    check(!readBody, "Options after a failed getter should not be read");
 )JS" );
 }
 
