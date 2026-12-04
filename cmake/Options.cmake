@@ -31,8 +31,8 @@ option(IDHAN_ENABLE_TRACE "Enable trace log level" ${IDHAN_TRACE_DEFAULT})
 
 option(BUILD_IDHAN_TOOLS "Builds all tools" ON)
 option(BUILD_HYDRUS_IMPORTER "Builds the hydrus importer" ON)
-option(BUILD_IDHAN_DOWNLOADER_TESTER "Builds the downloader script testing program" ON)
-option(BUILD_IDHAN_QUICKJS_TESTER "Builds the standalone QuickJS feature testing program" ON)
+option(BUILD_IDHAN_DOWNLOADER_TESTER "Builds the downloader script testing program" OFF)
+option(BUILD_IDHAN_QUICKJS_TESTER "Builds the standalone QuickJS feature testing program" OFF)
 
 function(idhan_require_option DEPENDENT DEPENDENCY)
 	if (${DEPENDENT} AND NOT ${DEPENDENCY})
