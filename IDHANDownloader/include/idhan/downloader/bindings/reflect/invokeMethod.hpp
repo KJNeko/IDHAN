@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "BindingHandle.hpp"
+#include "PromiseResult.hpp"
 #include "alloc.hpp"
 #include "callback.hpp"
 #include "helpers.hpp"
@@ -106,6 +107,28 @@ JSValue invokeMethodConverted(
 }
 
 template < typename T, std::meta::info member >
+JSValue invokeMethodArguments(
+	JSContext* ctx,
+	JSValueConst this_value,
+	int argument_count,
+	JSValueConst* arguments,
+	const std::shared_ptr< T >& instance )
+{
+	if constexpr ( methodReceiverParameterCount( member ) != 0 )
+	{
+		auto receiver_e { JSObject::fromValue( JSValueHandle::duplicateOf( ctx, this_value ) ) };
+
+		if ( !receiver_e ) return std::move( receiver_e.error() ).raise( ctx );
+
+		return invokeMethodConverted< T, member, 1 >( ctx, instance, argument_count, arguments, *receiver_e );
+	}
+	else
+	{
+		return invokeMethodConverted< T, member >( ctx, instance, argument_count, arguments );
+	}
+}
+
+template < typename T, std::meta::info member >
 JSValue invokeMethodWithInstance(
 	JSContext* ctx,
 	JSValueConst this_value,
@@ -113,26 +136,16 @@ JSValue invokeMethodWithInstance(
 	JSValueConst* arguments,
 	const std::shared_ptr< T >& instance )
 {
-	constexpr auto receiver_count { methodReceiverParameterCount( member ) };
-	constexpr auto required_count { requiredArgumentCount( member ) - receiver_count };
-
+	constexpr auto required_count { requiredArgumentCount( member ) - methodReceiverParameterCount( member ) };
 	if ( argument_count < static_cast< int >( required_count ) )
 		return JS_ThrowTypeError(
 			ctx, "Expected at least %d args, got %d", static_cast< int >( required_count ), argument_count );
 
-	if constexpr ( methodReceiverParameterCount( member ) != 0 )
-	{
-		auto receiver_e { JSObject::fromValue( JSValueHandle::duplicateOf( ctx, this_value ) ) };
+	auto result { invokeMethodArguments< T, member >( ctx, this_value, argument_count, arguments, instance ) };
+	if constexpr ( !std::meta::annotations_of_with_type( member, ^^PromiseResult ).empty() )
+		return promiseBindingResult( ctx, result );
 
-		if ( !receiver_e.has_value() ) return std::move( receiver_e.error() ).raise( ctx );
-
-		const auto& receiver { *receiver_e };
-		return invokeMethodConverted< T, member, 1 >( ctx, instance, argument_count, arguments, receiver );
-	}
-	else
-	{
-		return invokeMethodConverted< T, member >( ctx, instance, argument_count, arguments );
-	}
+	return result;
 }
 
 template < typename T, std::meta::info member >

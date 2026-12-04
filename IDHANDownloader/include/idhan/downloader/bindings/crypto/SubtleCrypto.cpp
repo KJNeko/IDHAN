@@ -22,7 +22,6 @@
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/conversions/BufferSource.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
-#include "idhan/downloader/bindings/fetch/StreamPromise.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/handles/JSArray.hpp"
@@ -73,15 +72,6 @@ template < typename Operation >
 static JSValueHandle startOperation( const std::shared_ptr< JSContext >& context, Operation operation )
 {
 	return JSValueHandle { context, startPromise( context.get(), perform( std::move( operation ) ), {} ) };
-}
-
-static JSValueHandle settle(
-	const std::shared_ptr< JSContext >& context,
-	std::expected< JSValueHandle, JSException > promise_e )
-{
-	if ( promise_e.has_value() ) return std::move( *promise_e );
-
-	return fetch::completeStreamPromise( context, std::unexpected { std::move( promise_e.error() ) } );
 }
 
 static std::expected< JSValueHandle, JSException > member( const JSValueHandle& dictionary, const char* name )
@@ -407,7 +397,7 @@ static std::expected< JSValueHandle, JSException > startImportKey(
 	JSValueHandle wrapped { context, js::convertFromNative( context.get(), std::move( key ) ) };
 	if ( wrapped.isException() ) return std::unexpected { JSException::take( context ) };
 
-	return fetch::completeStreamPromise( context, std::move( wrapped ) );
+	return wrapped;
 }
 
 static std::expected< JSValueHandle, JSException > startExportKey(
@@ -429,7 +419,7 @@ static std::expected< JSValueHandle, JSException > startExportKey(
 	JSValueHandle buffer { context, JS_NewArrayBufferCopy( context.get(), bytes, key.m_material.size() ) };
 	if ( buffer.isException() ) return std::unexpected { JSException::take( context ) };
 
-	return fetch::completeStreamPromise( context, std::move( buffer ) );
+	return buffer;
 }
 
 static std::expected< JSValueHandle, JSException > startAesCbc(
@@ -656,56 +646,65 @@ static std::expected< JSValueHandle, JSException > startDeriveBits(
 		  bytes = *length_e / 8 ] { return pbkdf2( hash, password, salt, iterations, bytes ); } );
 }
 
-JSValueHandle SubtleCrypto::digest( JSValueHandle algorithm, JSValueHandle data ) const
+std::expected< JSValueHandle, JSException > SubtleCrypto::digest( JSValueHandle algorithm, JSValueHandle data ) const
 {
-	return settle( algorithm.context(), startDigest( algorithm, data ) );
+	return startDigest( algorithm, data );
 }
 
-JSValueHandle SubtleCrypto::importKey(
+std::expected< JSValueHandle, JSException > SubtleCrypto::importKey(
 	JSValueHandle format,
 	JSValueHandle key_data,
 	JSValueHandle algorithm,
 	JSValueHandle extractable,
 	JSValueHandle usages ) const
 {
-	return settle( format.context(), startImportKey( format, key_data, algorithm, extractable, usages ) );
+	return startImportKey( format, key_data, algorithm, extractable, usages );
 }
 
-JSValueHandle SubtleCrypto::exportKey( JSValueHandle format, JSValueHandle key ) const
+std::expected< JSValueHandle, JSException > SubtleCrypto::exportKey( JSValueHandle format, JSValueHandle key ) const
 {
-	return settle( format.context(), startExportKey( format, key ) );
+	return startExportKey( format, key );
 }
 
-JSValueHandle SubtleCrypto::encrypt( JSValueHandle algorithm, JSValueHandle key, JSValueHandle data ) const
+std::expected< JSValueHandle, JSException > SubtleCrypto::encrypt(
+	JSValueHandle algorithm,
+	JSValueHandle key,
+	JSValueHandle data ) const
 {
-	return settle( algorithm.context(), startCipher( CipherDirection::encrypt, algorithm, key, data ) );
+	return startCipher( CipherDirection::encrypt, algorithm, key, data );
 }
 
-JSValueHandle SubtleCrypto::decrypt( JSValueHandle algorithm, JSValueHandle key, JSValueHandle data ) const
+std::expected< JSValueHandle, JSException > SubtleCrypto::decrypt(
+	JSValueHandle algorithm,
+	JSValueHandle key,
+	JSValueHandle data ) const
 {
-	return settle( algorithm.context(), startCipher( CipherDirection::decrypt, algorithm, key, data ) );
+	return startCipher( CipherDirection::decrypt, algorithm, key, data );
 }
 
-JSValueHandle SubtleCrypto::sign( JSValueHandle algorithm, JSValueHandle key, JSValueHandle data ) const
+std::expected< JSValueHandle, JSException > SubtleCrypto::sign(
+	JSValueHandle algorithm,
+	JSValueHandle key,
+	JSValueHandle data ) const
 {
-	return settle( algorithm.context(), startSign( algorithm, key, data ) );
+	return startSign( algorithm, key, data );
 }
 
-JSValueHandle SubtleCrypto::verify(
+std::expected< JSValueHandle, JSException > SubtleCrypto::verify(
 	JSValueHandle algorithm,
 	JSValueHandle key,
 	JSValueHandle signature,
 	JSValueHandle data ) const
 {
-	return settle( algorithm.context(), startVerify( algorithm, key, signature, data ) );
+	return startVerify( algorithm, key, signature, data );
 }
 
-JSValueHandle SubtleCrypto::deriveBits(
+std::expected< JSValueHandle, JSException > SubtleCrypto::deriveBits(
 	JSValueHandle algorithm,
 	JSValueHandle key,
 	std::optional< JSValueHandle > length ) const
 {
-	return settle( algorithm.context(), startDeriveBits( algorithm, key, length ) );
+	return startDeriveBits( algorithm, key, length );
 }
 
 } // namespace idhan::js::crypto

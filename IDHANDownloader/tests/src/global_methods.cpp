@@ -23,6 +23,11 @@ namespace idhan::downloader::tests::global_functions
 	return value;
 }
 
+[[= js::globalMethod( "echoPromise" )]][ [= js::PromiseResult {}] ] std::string echoPromise( std::string value )
+{
+	return value;
+}
+
 [[= js::globalMethod( "requireFeature" )]] void require( std::string value )
 {
 	if ( value == "invalid" ) throw std::invalid_argument( "Invalid feature" );
@@ -50,13 +55,17 @@ namespace nested
 namespace idhan::downloader::tests
 {
 
+static js::JSValueHandle evaluateGlobalScript( js::IDHANJSRuntime& runtime, std::string_view source )
+{
+	return runtime.wrap(
+		JS_Eval( runtime.context(), source.data(), source.size(), "<global-test>", JS_EVAL_TYPE_GLOBAL ) );
+}
+
 void checkGlobalScript( std::string_view source )
 {
 	auto runtime { std::make_shared< idhan::js::IDHANJSRuntime >() };
 	idhan::js::requireJS( js::installGlobalMethods< ^^global_functions >( runtime ) );
-	idhan::js::JSValueHandle result {
-		runtime, JS_Eval( runtime->context(), source.data(), source.size(), "<global-test>", JS_EVAL_TYPE_GLOBAL )
-	};
+	const auto result { evaluateGlobalScript( *runtime, source ) };
 	if ( result.isException() )
 	{
 		idhan::js::JSValueHandle error { runtime, JS_GetException( runtime->context() ) };
@@ -119,6 +128,19 @@ TEST( DownloaderGlobalMethods, TranslatesNativeExceptions )
         catch (error) { failure = error instanceof InternalError && error.message === "Feature failure"; }
         if (!failure) throw new Error("Native runtime_error translation failed");
     )JS" );
+}
+
+TEST( DownloaderGlobalMethods, PromiseBindingResolvesValuesAndRejectsConversionErrors )
+{
+	const auto runtime { std::make_shared< js::IDHANJSRuntime >() };
+	js::requireJS( js::installGlobalMethods< ^^global_functions >( runtime ) );
+	const auto fulfilled { evaluateGlobalScript( *runtime, "echoPromise('value')" ) };
+	ASSERT_EQ( JS_PromiseState( runtime->context(), fulfilled.get() ), JS_PROMISE_FULFILLED );
+	EXPECT_EQ( runtime->wrap( JS_PromiseResult( runtime->context(), fulfilled.get() ) ).toString(), "value" );
+
+	const auto rejected { evaluateGlobalScript( *runtime, "echoPromise({toString() { throw 'conversion error'; }})" ) };
+	ASSERT_EQ( JS_PromiseState( runtime->context(), rejected.get() ), JS_PROMISE_REJECTED );
+	EXPECT_EQ( runtime->wrap( JS_PromiseResult( runtime->context(), rejected.get() ) ).toString(), "conversion error" );
 }
 
 } // namespace idhan::downloader::tests
