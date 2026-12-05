@@ -1,5 +1,6 @@
 #include "ParserDispatcher.hpp"
 
+#include <folly/OperationCancelled.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -16,8 +18,8 @@
 #include "ParserKeyValueStore.hpp"
 #include "ParserSession.hpp"
 #include "ParserSite.hpp"
-#include "SessionRequests.hpp"
 #include "SessionValues.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/handles/JSMethod.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
@@ -265,26 +267,39 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 	const std::optional< ada::url_aggregator >& url,
 	const std::function< void( const js::JSObject& input ) >& extend_input )
 {
-	const auto entry { co_await prepare( domain, std::move( options ) ) };
-	const auto& site { entry->second };
-	m_parser->runtime()->enter();
+	try
+	{
+		const auto entry { co_await prepare( domain, std::move( options ) ) };
+		const auto& site { entry->second };
+		m_parser->runtime()->enter();
 
-	const auto context { m_parser->runtime()->sharedContext() };
-	const auto input { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
-	if ( url ) js::requireJS( input.defineProperty( "url", stringValue( context, url->get_href() ) ) );
+		const auto context { m_parser->runtime()->sharedContext() };
+		const auto input { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
+		if ( url ) js::requireJS( input.defineProperty( "url", stringValue( context, url->get_href() ) ) );
 
-	if ( extend_input ) extend_input( input );
+		if ( extend_input ) extend_input( input );
 
-	const auto session { sessionFor( site, url ? *url : domain ) };
-	const auto handler { findMethod( objectOf( site.parser.duplicate() ), method.c_str() ) };
-	if ( !handler ) throw std::runtime_error { "Parser method is missing: " + method };
+		const auto session { sessionFor( site, url ? *url : domain ) };
+		const auto handler { findMethod( objectOf( site.parser.duplicate() ), method.c_str() ) };
+		if ( !handler ) throw std::runtime_error { "Parser method is missing" };
 
-	JSValueConst arguments[] { input.get(), session.get() };
-	const auto started { std::chrono::steady_clock::now() };
-	spdlog::debug( "Calling {}.{}", m_manifest.m_id, method );
-	auto result { co_await settle( m_parser->runtime(), js::requireJS( handler->call( 2, arguments ) ) ) };
-	spdlog::debug( "{}.{} settled in {} ms", m_manifest.m_id, method, millisecondsSince( started ) );
-	co_return result;
+		JSValueConst arguments[] { input.get(), session.get() };
+		const auto started { std::chrono::steady_clock::now() };
+		spdlog::debug( "Calling {}.{}", m_manifest.m_id, method );
+		auto result { co_await settle( m_parser->runtime(), js::requireJS( handler->call( 2, arguments ) ) ) };
+		spdlog::debug( "{}.{} settled in {} ms", m_manifest.m_id, method, millisecondsSince( started ) );
+		co_return result;
+	}
+	catch ( const folly::OperationCancelled& )
+	{
+		throw;
+	}
+	catch ( const std::exception& error )
+	{
+		throw std::runtime_error {
+			std::format( "Parser {}.{} on {} failed: {}", m_manifest.m_id, method, domain.get_origin(), error.what() )
+		};
+	}
 }
 
 folly::coro::Task< bool > ParserDispatcher::run(

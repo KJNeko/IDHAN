@@ -4,6 +4,7 @@ import {applyOptions, generator, option, parameter, parser} from "../packages/sd
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {URLClassDefinition, URLClassPolicy} from "../packages/sdk/url-class.js";
+import {collectHttpUrls} from "../packages/sdk/urls.js";
 
 const POST_PAGE_SIZE = 100;
 const TAG_BATCH_SIZE = 100;
@@ -367,7 +368,7 @@ async function importPosts(
 		const id = String(post.id);
 		const source = postUrl(site, id);
 		const file = new URL(post.file_url, site);
-		const discoveredUrls = [...new Set((post.source ?? "").split(SOURCE_SEPARATOR).filter(url => URL.canParse(url)))];
+		const discoveredUrls = collectHttpUrls((post.source ?? "").split(SOURCE_SEPARATOR));
 
 		if (followSource) {
 			for (const url of discoveredUrls) {
@@ -399,11 +400,11 @@ async function importPosts(
 		try {
 			await context.import({url: file.href, referer: source.href}, options);
 		} catch (error) {
-			failures.push(error);
+			failures.push(new Error(`Could not queue Gelbooru post ${id}: ${String(error)}`, {cause: error}));
 		}
 	}
 	if (failures.length > 0)
-		throw new AggregateError(failures, `Could not queue Gelbooru file imports: ${String(failures[0])}`);
+		throw new AggregateError(failures, String(failures[0]));
 }
 
 @parser(

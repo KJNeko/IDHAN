@@ -1,5 +1,6 @@
 #include "ServerParserHost.hpp"
 
+#include <format>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -16,6 +17,7 @@
 #include "httpapi/records.hpp"
 #include "httpapi/tagHelpers.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
@@ -33,11 +35,11 @@ static runtime::Task<> associateUrls(
 	const std::string& direct_url )
 {
 	std::vector< std::string > urls;
-	const auto append = [ &urls ]( const Json::Value& value )
+	const auto append = [ &urls ]( const Json::Value& value, const std::string_view field )
 	{
 		if ( !value.isString() ) return;
 
-		const auto url { parseHttpUrl( value.asString() ) };
+		const auto url { parseHttpUrl( value.asString(), nullptr, field ) };
 		urls.emplace_back( url.get_href() );
 	};
 
@@ -45,13 +47,13 @@ static runtime::Task<> associateUrls(
 	if ( associated.isArray() )
 	{
 		for ( const auto& entry : associated )
-			if ( entry.isObject() ) append( entry[ "url" ] );
+			if ( entry.isObject() ) append( entry[ "url" ], "metadata.urls[].url" );
 	}
 
 	const auto& discovered { metadata[ "discoveredUrls" ] };
 	if ( discovered.isArray() )
 	{
-		for ( const auto& entry : discovered ) append( entry );
+		for ( const auto& entry : discovered ) append( entry, "metadata.discoveredUrls[]" );
 	}
 
 	if ( !direct_url.empty() ) urls.push_back( direct_url );
@@ -350,7 +352,7 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	}
 	catch ( const std::exception& error )
 	{
-		outcome.metadata_error = error.what();
+		outcome.metadata_error = std::format( "Import metadata for record {}: {}", record, error.what() );
 	}
 
 	co_return outcome;

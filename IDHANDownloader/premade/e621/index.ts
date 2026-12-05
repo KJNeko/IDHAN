@@ -2,6 +2,7 @@ import {applyOptions, generator, option, parser} from "../packages/sdk/decorator
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
+import {collectHttpUrls} from "../packages/sdk/urls.js";
 import * as v from "../packages/sdk/validation.js";
 
 const PAGE_SIZE = 200;
@@ -279,7 +280,7 @@ export default class E621 {
 			{
 				filename: v.filename(file),
 				urls: v.postFileUrls(source, file),
-				discoveredUrls: [...new Set(found.sources.filter(url => URL.canParse(url)))],
+				discoveredUrls: collectHttpUrls(found.sources),
 				tags: {
 					e621: tags(found)
 				},

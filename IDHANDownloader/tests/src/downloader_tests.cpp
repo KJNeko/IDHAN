@@ -11,11 +11,13 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "FetchHTTPFixture.hpp"
 #include "idhan/downloader/Downloader.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
@@ -173,6 +175,20 @@ TEST( Downloader, ReusesKnownUrlBeforeDownloading )
 	EXPECT_EQ( host->reused_url, "https://fixture.test/file.png" );
 }
 
+TEST( Downloader, ReportsUnsupportedUrlSchemeWithoutExposingTheUrl )
+{
+	try
+	{
+		(void)parseHttpUrl( "mailto:private@example.test?body=secret", nullptr, "metadata.discoveredUrls[]" );
+		FAIL() << "Expected a non-HTTP URL to be rejected";
+	}
+	catch ( const std::invalid_argument& error )
+	{
+		EXPECT_STREQ(
+			error.what(), "Expected an HTTP or HTTPS URL for metadata.discoveredUrls[], got scheme 'mailto'" );
+	}
+}
+
 static constexpr std::chrono::sys_seconds fixture_last_modified { std::chrono::seconds { 1445412480 } };
 
 class DownloaderRemoteTime : public ::testing::Test
@@ -286,6 +302,7 @@ export const urlClasses = [
 		requestRate: {requests: 3, seconds: 7},
 		url_patterns: [
 			{name: "Post", generator: "post", patterns: [{pathname: "/post"}]},
+			{name: "Error", generator: "post", patterns: [{pathname: "/error"}]},
 			{name: "Missing generator", generator: "missing", patterns: [{pathname: "/missing"}]},
 			{name: "No generator", patterns: [{pathname: "/no-generator"}]}
 		]
@@ -320,6 +337,7 @@ export default class Fixture {
 	}
 
 	async post(input, session) {
+		if (new URL(input.url).pathname === "/error") throw new Error("fixture parser failure");
 		const state = await idhan.fetchUrlState(input.url);
 		if (!state.seen || state.type !== "post" || session.options.parser !== "fixture") {
 			throw new Error("Unexpected host state");
@@ -341,6 +359,19 @@ export default class Fixture {
 	const auto js_executor { folly::SerialExecutor::create( work ) };
 	const Downloader downloader { parsers.path(), js::JSExecutors { js_executor, work } };
 	const auto host { std::make_shared< RecordingHost >() };
+
+	try
+	{
+		(void)folly::coro::blockingWait( downloader.run( "https://fixture.test/error", host ) );
+		FAIL() << "Expected the parser exception to reach the caller";
+	}
+	catch ( const std::runtime_error& error )
+	{
+		const std::string_view message { error.what() };
+		EXPECT_TRUE( message.contains( "Parser fixture.post on https://fixture.test failed" ) ) << message;
+		EXPECT_TRUE( message.contains( "fixture parser failure" ) ) << message;
+		EXPECT_TRUE( message.contains( "test.mjs" ) ) << message;
+	}
 
 	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://fixture.test/unmatched", host ) ) );
 	EXPECT_TRUE( folly::coro::blockingWait( downloader.run( "https://fixture.test/post", host ) ) );

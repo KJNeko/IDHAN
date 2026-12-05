@@ -24,13 +24,13 @@
 #include <vector>
 
 #include "idhan/SHA256Hasher.hpp"
-#include "idhan/formatBytes.hpp"
 #include "idhan/downloader/Downloader.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/URLHostname.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
-#include "idhan/downloader/session/SessionRequests.hpp"
+#include "idhan/formatBytes.hpp"
 #include "idhan/io/IOUring.hpp"
 
 namespace idhan::downloader::tester

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
@@ -66,7 +67,8 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t li
 		}
 		catch ( const std::exception& failure )
 		{
-			error = failure.what();
+			error = std::format( "Could not prepare generator {}: {}", due->generator, failure.what() );
+			log::warn( "Subscription {} cannot start: {}", due->id, error );
 		}
 
 		if ( !invocation )

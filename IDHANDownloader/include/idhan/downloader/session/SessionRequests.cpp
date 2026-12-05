@@ -3,15 +3,16 @@
 #include <folly/OperationCancelled.h>
 #include <folly/coro/CurrentExecutor.h>
 
-#include <ada.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <format>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 #include "ParserHost.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
@@ -24,18 +25,6 @@ using Network = network::NetworkContext;
 
 static constexpr std::array< long, 5 > redirect_statuses { { 301, 302, 303, 307, 308 } };
 static constexpr unsigned max_redirects { 10 };
-
-ada::url_aggregator parseHttpUrl( const std::string_view url, const ada::url_aggregator* base )
-{
-	auto parsed_e { ada::parse< ada::url_aggregator >( url, base ) };
-	if ( !parsed_e.has_value() ) throw std::invalid_argument { "Invalid URL" };
-
-	auto& parsed { parsed_e.value() };
-	const bool http { parsed.get_protocol() == "https:" || parsed.get_protocol() == "http:" };
-	if ( !http ) throw std::invalid_argument { "Expected an HTTP or HTTPS URL" };
-
-	return std::move( parsed );
-}
 
 void addHeader( Network::Request& request, std::string name, std::string value )
 {
@@ -56,6 +45,14 @@ void addDefaultHeader( Network::Request& request, std::string name, std::string 
 	addHeader( request, std::move( name ), std::move( value ) );
 }
 
+static std::string requestTarget( const std::string_view url )
+{
+	const auto parsed { tryParseHttpUrl( url ) };
+	if ( !parsed ) return "invalid HTTP URL";
+
+	return parsed->get_origin() + std::string { parsed->get_pathname() };
+}
+
 static folly::coro::Task< Network::Response > sendFollowingRedirects(
 	std::shared_ptr< Network > network,
 	Network::Request request,
@@ -66,7 +63,10 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 	for ( unsigned redirects {};; ++redirects )
 	{
 		auto response_e { co_await network->request( request ) };
-		if ( !response_e.has_value() ) throw std::runtime_error { response_e.error() };
+		if ( !response_e.has_value() )
+			throw std::runtime_error {
+				std::format( "{} {} failed: {}", request.method, requestTarget( request.url ), response_e.error() )
+			};
 
 		auto& response { response_e.value() };
 		if ( !std::ranges::contains( redirect_statuses, response.status ) ) co_return std::move( response );
@@ -77,10 +77,11 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 		if ( location == response.headers.end() ) co_return std::move( response );
 
 		response.body->cancel();
-		if ( redirects == max_redirects ) throw std::runtime_error { "Too many HTTP redirects" };
+		if ( redirects == max_redirects )
+			throw std::runtime_error { "Too many HTTP redirects at " + requestTarget( response.url ) };
 
 		const auto current { parseHttpUrl( response.url ) };
-		const auto target { parseHttpUrl( location->second, &current ) };
+		const auto target { parseHttpUrl( location->second, &current, "HTTP redirect target" ) };
 		if ( current.get_origin() != target.get_origin() )
 		{
 			request.headers.clear();
@@ -97,6 +98,7 @@ static folly::coro::Task< Network::Response > receive(
 	std::string user_agent,
 	const bool allow_errors )
 {
+	const auto method { request.method };
 	auto response {
 		co_await sendFollowingRedirects( std::move( network ), std::move( request ), std::move( user_agent ) )
 	};
@@ -105,7 +107,9 @@ static folly::coro::Task< Network::Response > receive(
 	if ( successful || allow_errors ) co_return response;
 
 	response.body->cancel();
-	throw std::runtime_error { "HTTP " + std::to_string( response.status ) };
+	throw std::runtime_error {
+		std::format( "{} {} returned HTTP {}", method, requestTarget( response.url ), response.status )
+	};
 }
 
 folly::coro::Task< TextResponse > requestText(

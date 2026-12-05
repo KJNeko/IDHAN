@@ -14,6 +14,7 @@
 #include "ParserSite.hpp"
 #include "SessionRequests.hpp"
 #include "SessionValues.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
@@ -104,7 +105,9 @@ network::NetworkContext::Request ParserSession::requestFor(
 	std::optional< std::string > referer,
 	const js::JSValueHandle& headers ) const
 {
-	network::NetworkContext::Request request { .url = std::string { parseHttpUrl( url, &m_url ).get_href() } };
+	network::NetworkContext::Request request {
+		.url = std::string { parseHttpUrl( url, &m_url, "parser request URL" ).get_href() }
+	};
 	if ( referer ) addHeader( request, "Referer", std::move( *referer ) );
 
 	js::requireJS( js::fetch::appendHeaders( request, headers ) );
@@ -139,7 +142,7 @@ js::JSValueHandle ParserSession::fetch( js::JSValueHandle input, std::optional< 
 		return js::completePromise( context, std::unexpected { std::move( request_e.error() ) } );
 
 	auto& request { *request_e };
-	request.url = parseHttpUrl( request.url, &m_url ).get_href();
+	request.url = parseHttpUrl( request.url, &m_url, "parser fetch URL" ).get_href();
 	addDefaultHeader( request, "User-Agent", m_site->host()->userAgent() );
 	m_site->authorize( request );
 	return js::fetch::startFetch( context, std::move( request ) );
@@ -194,7 +197,7 @@ js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 	if ( !url ) throw std::invalid_argument { "A follow requires a url" };
 
 	requireDomainTags( tags );
-	const auto target { parseHttpUrl( *url, &m_url ) };
+	const auto target { parseHttpUrl( *url, &m_url, "queueFollow URL" ) };
 	const auto& host { m_site->host() };
 	auto task { host->follow( std::string { target.get_href() }, std::move( tags ) ) };
 	return js::startPromise( context, std::move( task ), host );

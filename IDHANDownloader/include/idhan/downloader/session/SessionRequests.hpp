@@ -9,7 +9,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
 
@@ -32,8 +31,6 @@ struct TextResponse
 	network::NetworkContext::Response response;
 	std::string text;
 };
-
-[[nodiscard]] ada::url_aggregator parseHttpUrl( std::string_view url, const ada::url_aggregator* base = nullptr );
 
 void addHeader( network::NetworkContext::Request& request, std::string name, std::string value );
 

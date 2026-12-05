@@ -2,6 +2,7 @@
 
 #include <folly/OperationCancelled.h>
 
+#include <format>
 #include <iterator>
 #include <ranges>
 #include <stdexcept>
@@ -9,6 +10,7 @@
 
 #include "ServerParserHost.hpp"
 #include "db/downloadSessions.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "logging/log.hpp"
 
@@ -239,9 +241,21 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			std::string child, Json::Value tags, Json::Value import_request )
 		{ return follow( session, id, parent, std::move( child ), std::move( tags ), std::move( import_request ) ); },
 		std::move( work.tags ) ) };
+	std::string operation;
+	if ( work.generator )
+		operation = generatorKey( work.generator->parser, work.generator->generator );
+	else if ( url_import )
+		operation = "file import";
+	else
+		operation = source == Session::Source::follow ? "followed URL" : "submitted URL";
+
 	Session::Completion complete {
-		[ this, id = work.session, entry = work.id, is_import = url_import.has_value() ]( folly::Try< bool > result )
-		{ return finish( id, entry, is_import, std::move( result ) ); }
+		[ this,
+		  id = work.session,
+		  entry = work.id,
+		  is_import = url_import.has_value(),
+		  operation = std::move( operation ) ]( folly::Try< bool > result )
+		{ return finish( id, entry, is_import, operation, std::move( result ) ); }
 	};
 	return {
 		.url = std::move( work.url ),
@@ -273,8 +287,9 @@ runtime::Task<> ServerDownloadSessions::follow(
 
 runtime::Task<> ServerDownloadSessions::finish(
 	const DownloadSessionID session,
-	const SessionUrlID url,
+	const SessionUrlID item,
 	const bool is_import,
+	const std::string_view operation,
 	folly::Try< bool > result )
 {
 	try
@@ -282,7 +297,7 @@ runtime::Task<> ServerDownloadSessions::finish(
 		if ( m_stopping && is_import && result.hasException()
 		     && result.exception().is_compatible_with< folly::OperationCancelled >() )
 		{
-			co_await db::requeueDownloadWork( m_db, session, url );
+			co_await db::requeueDownloadWork( m_db, session, item );
 			co_return;
 		}
 
@@ -292,11 +307,22 @@ runtime::Task<> ServerDownloadSessions::finish(
 		else if ( !result.value() )
 			error = "No parser handled this URL";
 
-		co_await db::finishDownloadWork( m_db, session, url, std::move( error ) );
+		if ( error )
+		{
+			*error = std::format( "{}: {}", operation, *error );
+			log::warn( "Download session {} work item {} failed: {}", session, item, *error );
+		}
+
+		co_await db::finishDownloadWork( m_db, session, item, std::move( error ) );
 	}
 	catch ( const std::exception& error )
 	{
-		log::error( "Saving result for download session {} URL {} failed: {}", session, url, error.what() );
+		log::error(
+			"Saving result for download session {} work item {} ({}) failed: {}",
+			session,
+			item,
+			operation,
+			error.what() );
 	}
 }
 

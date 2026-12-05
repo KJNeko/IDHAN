@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "HttpUrl.hpp"
 #include "ParserInstance.hpp"
 #include "ParserRegistry.hpp"
 #include "session/ParserDispatcher.hpp"
@@ -156,9 +157,7 @@ folly::coro::Task< bool > DownloaderState::attempt(
 		{
 			if ( job_error ) return;
 
-			const js::JSValueHandle value { context, JS_DupValue( context, error ) };
-			auto text_e { value.toString() };
-			job_error = text_e.has_value() ? std::move( *text_e ) : "Unprintable parser job exception";
+			job_error = js::JSException { js::JSValueHandle { context, JS_DupValue( context, error ) } }.describe();
 		} );
 	const auto result {
 		co_await folly::coro::co_awaitTry( dispatch( runtime, registered, host, url, std::move( match ), generator ) )
@@ -168,7 +167,7 @@ folly::coro::Task< bool > DownloaderState::attempt(
 	runtime->enter();
 	const bool handled { result.value() };
 	idle.value();
-	if ( job_error ) throw std::runtime_error { "Uncaught parser job exception: " + *job_error };
+	if ( job_error ) throw std::runtime_error { "Uncaught " + registered.id + " parser job exception: " + *job_error };
 
 	co_return handled;
 }

@@ -26,6 +26,31 @@ static folly::coro::Task< UrlLookupState > lookupUrl( std::string url )
 	co_return UrlLookupState {};
 }
 
+TEST( DownloaderIDHANApi, ParsesOnlyAbsoluteHttpUrls )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	folly::CPUThreadPoolExecutor pool { 2 };
+	auto work { folly::getKeepAliveToken( pool ) };
+	auto js { folly::SerialExecutor::create( work ) };
+	auto runtime { requireJS( installBindings( std::make_shared< IDHANJSRuntime >( JSExecutors { js, work } ) ) ) };
+
+	constexpr auto script { R"JS(
+(async () => {
+    if (idhan.parseHttpUrl("HTTPS://Example.TEST:443/a/../post/1") !== "https://example.test/post/1" ||
+        idhan.parseHttpUrl("http://example.test") !== "http://example.test/") {
+        throw new Error("Expected a normalized HTTP(S) URL");
+    }
+    for (const url of ["", "/post/1", "https://", "mailto:person@example.test", "ftp://example.test/file"]) {
+        if (idhan.parseHttpUrl(url) !== null) throw new Error("Expected an unusable URL to return null");
+    }
+})()
+)JS" };
+	const auto outcome_e {
+		folly::coro::blockingWait( folly::coro::co_withExecutor( js, awaitScript( runtime, script ) ) )
+	};
+	ASSERT_TRUE( outcome_e.has_value() ) << outcome_e.error();
+}
+
 TEST( DownloaderIDHANApi, ResolvesUrlStateThroughTheNativeLookup )
 {
 	folly::SingletonVault::singleton()->registrationComplete();

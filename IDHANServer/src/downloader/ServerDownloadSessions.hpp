@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -80,7 +81,12 @@ class ServerDownloadSessions
 		std::string url,
 		Json::Value tags,
 		Json::Value url_import );
-	runtime::Task<> finish( DownloadSessionID session, SessionUrlID url, bool is_import, folly::Try< bool > result );
+	runtime::Task<> finish(
+		DownloadSessionID session,
+		SessionUrlID item,
+		bool is_import,
+		std::string_view operation,
+		folly::Try< bool > result );
 	runtime::Task<> stopAdmission();
 	runtime::Task< std::optional< DownloadSessionID > > createOnExecutor( std::optional< std::string > name );
 

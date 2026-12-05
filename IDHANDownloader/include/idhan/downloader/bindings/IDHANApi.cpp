@@ -1,9 +1,11 @@
 #include "IDHANApi.hpp"
 
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
 #include "file/ImportableFile.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "reflect/install.hpp"
 #include "url/URL.hpp"
 
@@ -60,6 +62,14 @@ class IDHANApi final
   public:
 
 	explicit IDHANApi( UrlStateLookup lookup ) noexcept : m_lookup( std::move( lookup ) ) {}
+
+	[[= Method( "parseHttpUrl" )]] std::optional< std::string > parseHttpUrl( const std::string& input ) const
+	{
+		const auto url { downloader::tryParseHttpUrl( input ) };
+		if ( !url ) return std::nullopt;
+
+		return std::string { url->get_href() };
+	}
 
 	[[= Method( "fetchUrlState" )]] folly::coro::Task< UrlLookupState > fetchUrlState( std::string url ) const
 	{
