@@ -77,7 +77,7 @@ void Session::pushOnExecutor( SessionEntry entry )
 	m_ready.post();
 }
 
-folly::coro::Task<> Session::runQueue( const ParserScript* parser, ParserQueue& queue, std::size_t& running )
+folly::coro::Task<> Session::runQueue( const bool has_parser, ParserQueue& queue, std::size_t& running )
 {
 	const auto finish { folly::makeGuard(
 		[ & ]
@@ -111,7 +111,7 @@ folly::coro::Task<> Session::runQueue( const ParserScript* parser, ParserQueue& 
 				m_downloader.runNext( *entry.routed, entry.host, m_unmatched )
 		};
 		auto result { co_await folly::coro::co_awaitTry( std::move( task ) ) };
-		const bool can_try_next_parser { parser && entry.routed->unclaimed() };
+		const bool can_try_next_parser { has_parser && entry.routed->unclaimed() };
 		if ( can_try_next_parser && result.hasValue() && !result.value() )
 		{
 			m_incoming.push_back( std::move( entry ) );
@@ -134,7 +134,7 @@ folly::coro::Task<> Session::drainOnExecutor()
 
 	m_draining = true;
 	const auto reset { folly::makeGuard( [ this ] { m_draining = false; } ) };
-	std::map< const ParserScript*, ParserQueue > queues;
+	std::map< std::shared_ptr< const RegisteredParser >, ParserQueue > queues;
 	ParserQueue import_queue;
 	std::size_t running {};
 	folly::coro::AsyncScope workers { true };
@@ -167,7 +167,7 @@ folly::coro::Task<> Session::drainOnExecutor()
 					entry.routed = std::move( routed.value() );
 				}
 
-				const auto* parser { entry.url_import ? nullptr : m_downloader.nextParser( *entry.routed ) };
+				const auto parser { entry.url_import ? nullptr : m_downloader.nextParser( *entry.routed ) };
 				auto& queue { entry.url_import ? import_queue : queues[ parser ] };
 				queue.entries.push_back( std::move( entry ) );
 				if ( queue.running ) continue;
@@ -175,7 +175,8 @@ folly::coro::Task<> Session::drainOnExecutor()
 				queue.running = true;
 				++running;
 				workers.add(
-					folly::coro::co_withExecutor( m_downloader.jsExecutor(), runQueue( parser, queue, running ) ) );
+					folly::coro::co_withExecutor(
+						m_downloader.jsExecutor(), runQueue( static_cast< bool >( parser ), queue, running ) ) );
 			}
 
 			if ( running == 0 ) break;

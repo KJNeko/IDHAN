@@ -24,12 +24,12 @@ struct DownloaderState
 	ParserRegistry registry;
 	std::mutex registry_mutex;
 	js::JSExecutors executors;
-	std::vector< std::shared_ptr< ParserScript > > discoveries;
+	std::vector< std::shared_ptr< const RegisteredParser > > discoveries;
 
 	DownloaderState( std::filesystem::path parser_dir, js::JSExecutors configured ) :
 	  registry( std::move( parser_dir ) ),
 	  executors( std::move( configured ) ),
-	  discoveries( registry.discoveryScripts() )
+	  discoveries( registry.discoveryParsers() )
 	{
 		if ( !executors.js || !executors.work )
 			throw std::invalid_argument { "Downloader requires JS and work executors" };
@@ -75,20 +75,20 @@ struct DownloaderState
 	}
 
 	folly::coro::Task< bool > attempt(
-		const ParserScript& script,
+		const RegisteredParser& registered,
 		const std::shared_ptr< ParserHost >& host,
 		const ada::url_aggregator& url,
 		std::optional< URLMatch > match,
 		const std::optional< GeneratorInvocation >& generator );
 	folly::coro::Task< bool > dispatch(
 		std::shared_ptr< js::IDHANJSRuntime > runtime,
-		const ParserScript& script,
+		const RegisteredParser& registered,
 		std::shared_ptr< ParserHost > host,
 		const ada::url_aggregator& url,
 		std::optional< URLMatch > match,
 		const std::optional< GeneratorInvocation >& generator );
 
-	[[nodiscard]] const ParserScript* nextParser( const RoutedURL& routed ) const;
+	[[nodiscard]] std::shared_ptr< const RegisteredParser > nextParser( const RoutedURL& routed ) const;
 	folly::coro::Task< bool > runNext(
 		RoutedURL& routed,
 		const std::shared_ptr< ParserHost >& host,
@@ -98,16 +98,16 @@ struct DownloaderState
 
 folly::coro::Task< bool > DownloaderState::dispatch(
 	std::shared_ptr< js::IDHANJSRuntime > runtime,
-	const ParserScript& script,
+	const RegisteredParser& registered,
 	std::shared_ptr< ParserHost > host,
 	const ada::url_aggregator& url,
 	std::optional< URLMatch > match,
 	const std::optional< GeneratorInvocation >& generator )
 {
-	const auto parser { script.createInstance(
+	const auto parser { registered.script->createInstance(
 		runtime, [ host ]( std::string target ) { return host->lookupUrl( std::move( target ) ); } ) };
-	ParserDispatcher dispatcher { parser, host };
-	const auto& parser_id { dispatcher.manifest().m_id };
+	ParserDispatcher dispatcher { parser, registered.manifest, host };
+	const auto& parser_id { registered.id };
 	auto options { host->options( parser_id ) };
 	if ( generator ) co_return co_await dispatcher.run( *generator, url, std::move( options ) );
 
@@ -143,7 +143,7 @@ folly::coro::Task< bool > DownloaderState::dispatch(
 }
 
 folly::coro::Task< bool > DownloaderState::attempt(
-	const ParserScript& script,
+	const RegisteredParser& registered,
 	const std::shared_ptr< ParserHost >& host,
 	const ada::url_aggregator& url,
 	std::optional< URLMatch > match,
@@ -161,7 +161,7 @@ folly::coro::Task< bool > DownloaderState::attempt(
 			job_error = text_e.has_value() ? std::move( *text_e ) : "Unprintable parser job exception";
 		} );
 	const auto result {
-		co_await folly::coro::co_awaitTry( dispatch( runtime, script, host, url, std::move( match ), generator ) )
+		co_await folly::coro::co_awaitTry( dispatch( runtime, registered, host, url, std::move( match ), generator ) )
 	};
 	const auto idle { co_await folly::coro::co_awaitTry( runtime->waitIdle() ) };
 	co_await runtime->shutdown();
@@ -173,15 +173,15 @@ folly::coro::Task< bool > DownloaderState::attempt(
 	co_return handled;
 }
 
-const ParserScript* DownloaderState::nextParser( const RoutedURL& routed ) const
+std::shared_ptr< const RegisteredParser > DownloaderState::nextParser( const RoutedURL& routed ) const
 {
-	if ( routed.generator ) return routed.generator_script.get();
+	if ( routed.generator ) return routed.generator_parser;
 
-	if ( routed.parser ) return routed.parser->script.get();
+	if ( routed.parser ) return routed.parser->registered;
 
 	if ( routed.next_discovery == discoveries.size() ) return nullptr;
 
-	return discoveries[ routed.next_discovery ].get();
+	return discoveries[ routed.next_discovery ];
 }
 
 folly::coro::Task< bool > DownloaderState::runNext(
@@ -191,14 +191,14 @@ folly::coro::Task< bool > DownloaderState::runNext(
 {
 	if ( routed.generator )
 	{
-		co_return co_await attempt( *routed.generator_script, host, routed.url, std::nullopt, routed.generator );
+		co_return co_await attempt( *routed.generator_parser, host, routed.url, std::nullopt, routed.generator );
 	}
 
 	auto& match { routed.parser };
 	if ( match )
 	{
 		const auto normalized { parseHttpUrl( match->match.identity.normalized ) };
-		if ( !match->script )
+		if ( !match->registered )
 		{
 			if ( !match->match.pattern.empty() )
 			{
@@ -213,13 +213,13 @@ folly::coro::Task< bool > DownloaderState::runNext(
 			co_return true;
 		}
 
-		co_return co_await attempt( *match->script, host, normalized, std::move( match->match ), std::nullopt );
+		co_return co_await attempt( *match->registered, host, normalized, std::move( match->match ), std::nullopt );
 	}
 
 	if ( routed.next_discovery < discoveries.size() )
 	{
-		const auto& script { discoveries[ routed.next_discovery++ ] };
-		co_return co_await attempt( *script, host, routed.url, std::nullopt, std::nullopt );
+		const auto& registered { *discoveries[ routed.next_discovery++ ] };
+		co_return co_await attempt( registered, host, routed.url, std::nullopt, std::nullopt );
 	}
 
 	if ( unmatched == UnmatchedURL::return_unhandled ) co_return false;
@@ -267,9 +267,9 @@ RoutedURL Downloader::route( GeneratorInvocation invocation ) const
 {
 	auto origin { parseHttpUrl( invocation.origin ) };
 	const std::lock_guard lock { m_state->registry_mutex };
-	auto script { m_state->registry.requireParser( invocation.parser ).script };
+	auto registered { m_state->registry.requireParser( invocation.parser ) };
 	return {
-		.url = std::move( origin ), .generator_script = std::move( script ), .generator = std::move( invocation )
+		.url = std::move( origin ), .generator_parser = std::move( registered ), .generator = std::move( invocation )
 	};
 }
 
@@ -339,7 +339,7 @@ GeneratorInvocation Downloader::resolveGenerator(
 	return { parser.id, handler.m_id, std::move( *origin ), std::move( params ) };
 }
 
-const ParserScript* Downloader::nextParser( const RoutedURL& routed ) const
+std::shared_ptr< const RegisteredParser > Downloader::nextParser( const RoutedURL& routed ) const
 {
 	return m_state->nextParser( routed );
 }

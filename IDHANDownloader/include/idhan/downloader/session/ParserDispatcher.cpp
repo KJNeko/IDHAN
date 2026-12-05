@@ -158,9 +158,12 @@ static js::JSValueHandle parameterValues(
 	return result.duplicate();
 }
 
-ParserDispatcher::ParserDispatcher( std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host ) :
+ParserDispatcher::ParserDispatcher(
+	std::shared_ptr< ParserInstance > parser,
+	const ParserManifest& manifest,
+	std::shared_ptr< ParserHost > host ) :
   m_parser( std::move( parser ) ),
-  m_manifest( m_parser->manifest() ),
+  m_manifest( manifest ),
   m_host( std::move( host ) )
 {}
 

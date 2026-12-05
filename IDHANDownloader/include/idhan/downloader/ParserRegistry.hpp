@@ -17,12 +17,13 @@
 #include "manifest/URLClass.hpp"
 
 class ParserScript;
+struct RegisteredParser;
 
 class ParserInfo
 {
   public:
 
-	std::shared_ptr< ParserScript > script;
+	std::shared_ptr< const RegisteredParser > registered;
 	URLMatch match;
 };
 
@@ -52,7 +53,7 @@ class ParserRegistry
 		std::size_t handler;
 	};
 
-	std::vector< RegisteredParser > m_parsers {};
+	std::vector< std::shared_ptr< const RegisteredParser > > m_parsers {};
 	std::map< std::string, GeneratorIndex, std::less<> > m_generators {};
 	std::vector< URLClass > m_url_classes {};
 	std::map< std::string, std::set< std::string > > m_learned_hosts;
@@ -64,9 +65,9 @@ class ParserRegistry
 
 	explicit ParserRegistry( std::filesystem::path search_dir );
 
-	[[nodiscard]] const RegisteredParser* findParser( std::string_view id ) const;
+	[[nodiscard]] std::shared_ptr< const RegisteredParser > findParser( std::string_view id ) const;
 	[[nodiscard]] std::vector< URLClass >::iterator findUrlClass( std::string_view id );
-	[[nodiscard]] const RegisteredParser& requireParser( std::string_view id ) const;
+	[[nodiscard]] std::shared_ptr< const RegisteredParser > requireParser( std::string_view id ) const;
 
 	[[nodiscard]] std::vector< GeneratorInfo > generators() const;
 	[[nodiscard]] std::pair< const RegisteredParser&, const ParserHandler& > requireGenerator( std::string_view key )
@@ -77,7 +78,7 @@ class ParserRegistry
 		std::string_view parser,
 		const ada::url_aggregator& origin,
 		std::string_view url_class );
-	[[nodiscard]] std::vector< std::shared_ptr< ParserScript > > discoveryScripts() const;
+	[[nodiscard]] std::vector< std::shared_ptr< const RegisteredParser > > discoveryParsers() const;
 	[[nodiscard]] idhan::network::HostLanes hostLanes() const;
 	std::optional< ParserInfo > tryParseUrl( const std::string& url );
 	std::optional< ParserInfo > tryParseUrl( const ada::url_aggregator& url );

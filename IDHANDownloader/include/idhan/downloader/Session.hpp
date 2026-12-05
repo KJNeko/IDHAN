@@ -61,7 +61,7 @@ class Session
 	[[nodiscard]] bool canStart( const SessionEntry& entry ) const noexcept;
 	folly::coro::Task<> enqueueOnExecutor( SessionEntry entry );
 	folly::coro::Task<> drainOnExecutor();
-	folly::coro::Task<> runQueue( const ParserScript* parser, ParserQueue& queue, std::size_t& running );
+	folly::coro::Task<> runQueue( bool has_parser, ParserQueue& queue, std::size_t& running );
 
   public:
 

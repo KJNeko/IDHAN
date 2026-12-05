@@ -34,8 +34,8 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > 
 			  .dead = row.dead,
 			  .run_requested = row.run_requested,
 			  .next_run_at = row.next_run_at,
-			  .active_session_id = row.active_session_id,
-			  .last_session_id = row.last_session_id,
+			  .session_id = row.session_id,
+			  .active = row.active,
 			  .last_finished_at = row.last_finished_at,
 			  .last_error = std::move( row.last_error ) } );
 	}

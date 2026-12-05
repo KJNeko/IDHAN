@@ -112,8 +112,8 @@ struct SubscriptionStatusResponse
 	bool dead;
 	bool run_requested;
 	std::int64_t next_run_at;
-	std::optional< DownloadSessionID > active_session_id;
-	std::optional< DownloadSessionID > last_session_id;
+	std::optional< DownloadSessionID > session_id;
+	bool active;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
 };

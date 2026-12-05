@@ -76,7 +76,7 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t li
 			continue;
 		}
 
-		auto work { co_await db::startSubscriptionRun( transaction, due->id, std::move( *invocation ) ) };
+		auto work { co_await db::startSubscriptionRun( transaction, *due, std::move( *invocation ) ) };
 		co_await transaction.commit();
 		schedule( work, true );
 	}

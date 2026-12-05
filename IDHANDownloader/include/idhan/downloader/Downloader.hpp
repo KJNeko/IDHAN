@@ -35,7 +35,7 @@ struct RoutedURL
 	ada::url_aggregator url;
 	std::optional< ParserInfo > parser;
 	std::size_t next_discovery {};
-	std::shared_ptr< ParserScript > generator_script {};
+	std::shared_ptr< const RegisteredParser > generator_parser {};
 	std::optional< GeneratorInvocation > generator {};
 
 	[[nodiscard]] bool unclaimed() const noexcept { return !parser && !generator; }
@@ -49,7 +49,7 @@ class Downloader
 
 	[[nodiscard]] RoutedURL route( std::string_view url ) const;
 	[[nodiscard]] RoutedURL route( GeneratorInvocation invocation ) const;
-	[[nodiscard]] const ParserScript* nextParser( const RoutedURL& routed ) const;
+	[[nodiscard]] std::shared_ptr< const RegisteredParser > nextParser( const RoutedURL& routed ) const;
 	[[nodiscard]] folly::Executor::KeepAlive< folly::SequencedExecutor > jsExecutor() const;
 	[[nodiscard]] folly::coro::Task< bool > runNext(
 		RoutedURL& routed,

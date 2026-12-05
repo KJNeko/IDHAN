@@ -16,6 +16,7 @@ struct DueSubscription
 	std::string generator;
 	std::string origin;
 	std::string parameters;
+	std::optional< DownloadSessionID > session_id;
 };
 
 struct SubscriptionStatus
@@ -28,8 +29,8 @@ struct SubscriptionStatus
 	bool dead;
 	bool run_requested;
 	std::int64_t next_run_at;
-	std::optional< DownloadSessionID > active_session_id;
-	std::optional< DownloadSessionID > last_session_id;
+	std::optional< DownloadSessionID > session_id;
+	bool active;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
 };
@@ -45,7 +46,7 @@ enum class SubscriptionRunRequest
 [[nodiscard]] runtime::Task< std::optional< DueSubscription > > nextSubscription( DBTransaction& transaction );
 [[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > startSubscriptionRun(
 	DBTransaction& transaction,
-	SubscriptionID id,
+	const DueSubscription& subscription,
 	downloader::GeneratorInvocation invocation );
 [[nodiscard]] runtime::Task<> failSubscriptionAdmission(
 	DBTransaction& transaction,

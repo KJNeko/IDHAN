@@ -95,20 +95,20 @@ ParserRegistry::ParserRegistry( std::filesystem::path search_dir )
 	}
 }
 
-const RegisteredParser* ParserRegistry::findParser( const std::string_view id ) const
+std::shared_ptr< const RegisteredParser > ParserRegistry::findParser( const std::string_view id ) const
 {
 	const auto parser { std::ranges::find( m_parsers, id, &RegisteredParser::id ) };
 	if ( parser == m_parsers.end() ) return nullptr;
 
-	return &*parser;
+	return *parser;
 }
 
-const RegisteredParser& ParserRegistry::requireParser( const std::string_view id ) const
+std::shared_ptr< const RegisteredParser > ParserRegistry::requireParser( const std::string_view id ) const
 {
-	const auto* parser { findParser( id ) };
+	auto parser { findParser( id ) };
 	if ( !parser ) throw std::invalid_argument { "Unknown parser: " + std::string { id } };
 
-	return *parser;
+	return parser;
 }
 
 std::string generatorKey( const std::string_view parser, const std::string_view generator )
@@ -126,7 +126,7 @@ std::pair< const RegisteredParser&, const ParserHandler& > ParserRegistry::requi
 	if ( entry == m_generators.end() ) throw std::invalid_argument { "Unknown generator: " + std::string { key } };
 
 	const auto [ parser_index, handler_index ] { entry->second };
-	const auto& parser { m_parsers[ parser_index ] };
+	const auto& parser { *m_parsers[ parser_index ] };
 	const auto& handler { parser.manifest.m_handlers[ handler_index ] };
 	if ( handler.m_url_only )
 		throw std::invalid_argument { "Generator requires URL submission: " + std::string { key } };
@@ -137,8 +137,9 @@ std::pair< const RegisteredParser&, const ParserHandler& > ParserRegistry::requi
 std::vector< GeneratorInfo > ParserRegistry::generators() const
 {
 	std::vector< GeneratorInfo > result;
-	for ( const auto& parser : m_parsers )
+	for ( const auto& registered : m_parsers )
 	{
+		const auto& parser { *registered };
 		for ( const auto& handler : parser.manifest.m_handlers )
 		{
 			if ( handler.m_url_only ) continue;
@@ -199,7 +200,7 @@ void ParserRegistry::addParser( RegisteredParser parser )
 		generators.try_emplace( std::move( key ), GeneratorIndex { parser_index, index } );
 	}
 
-	m_parsers.push_back( std::move( parser ) );
+	m_parsers.push_back( std::make_shared< const RegisteredParser >( std::move( parser ) ) );
 	m_generators.merge( generators );
 }
 
@@ -276,13 +277,10 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregat
 		auto match { url_class.tryMatch( candidate ) };
 		if ( !match ) continue;
 
-		const RegisteredParser* parser {};
+		std::shared_ptr< const RegisteredParser > parser;
 		if ( url_class.m_parser ) parser = findParser( *url_class.m_parser );
 
-		std::shared_ptr< ParserScript > script {};
-		if ( parser ) script = parser->script;
-
-		return ParserInfo { .script = std::move( script ), .match = std::move( *match ) };
+		return ParserInfo { .registered = std::move( parser ), .match = std::move( *match ) };
 	}
 
 	const auto learned { m_learned_hosts.find( url.get_origin() ) };
@@ -296,24 +294,24 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregat
 		auto match { url_class.matchPatterns( candidate ) };
 		if ( !match ) continue;
 
-		const auto parser { findParser( match->identity.parser ) };
+		auto parser { findParser( match->identity.parser ) };
 		if ( !parser ) continue;
 
-		return ParserInfo { .script = parser->script, .match = std::move( *match ) };
+		return ParserInfo { .registered = std::move( parser ), .match = std::move( *match ) };
 	}
 
 	return std::nullopt;
 }
 
-std::vector< std::shared_ptr< ParserScript > > ParserRegistry::discoveryScripts() const
+std::vector< std::shared_ptr< const RegisteredParser > > ParserRegistry::discoveryParsers() const
 {
-	std::vector< std::shared_ptr< ParserScript > > scripts;
+	std::vector< std::shared_ptr< const RegisteredParser > > parsers;
 	for ( const auto& parser : m_parsers )
 	{
-		if ( parser.supports_discovery ) scripts.push_back( parser.script );
+		if ( parser->supports_discovery ) parsers.push_back( parser );
 	}
 
-	return scripts;
+	return parsers;
 }
 
 std::optional< URLMatch > ParserRegistry::matchClass( const ada::url_aggregator& url, const std::string_view class_id )

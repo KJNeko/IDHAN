@@ -43,7 +43,7 @@ class ParserDispatcher
 	using Sites = std::map< std::string, ParserDispatchSite >;
 
 	std::shared_ptr< ParserInstance > m_parser;
-	ParserManifest m_manifest;
+	const ParserManifest& m_manifest;
 	std::shared_ptr< ParserHost > m_host;
 	Sites m_sites {};
 
@@ -70,12 +70,13 @@ class ParserDispatcher
 
   public:
 
-	ParserDispatcher( std::shared_ptr< ParserInstance > parser, std::shared_ptr< ParserHost > host );
+	ParserDispatcher(
+		std::shared_ptr< ParserInstance > parser,
+		const ParserManifest& manifest,
+		std::shared_ptr< ParserHost > host );
 
 	ParserDispatcher( const ParserDispatcher& ) = delete;
 	ParserDispatcher& operator=( const ParserDispatcher& ) = delete;
-
-	[[nodiscard]] const ParserManifest& manifest() const noexcept { return m_manifest; }
 
 	static void validateParameters( const ParserHandler& handler, const URLCaptures& params );
 	folly::coro::Task< bool > run( const URLMatch& match, const ada::url_aggregator& domain, Json::Value options );
