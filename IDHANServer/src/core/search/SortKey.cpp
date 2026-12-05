@@ -54,10 +54,17 @@ constexpr std::string_view store_time_expr{
 		(EXTRACT(EPOCH FROM fi.cluster_store_time) * 1000000)::BIGINT
 	)SQL"
 };
-constexpr std::string_view file_mtime_expr{
+constexpr std::string_view modified_times_join {
 	//language=postgresql
 	R"SQL(
-		(EXTRACT(EPOCH FROM fi.file_mtime) * 1000000)::BIGINT
+		JOIN record_modified_times rmt
+		USING (record_id)
+	)SQL"
+};
+constexpr std::string_view modified_time_expr {
+	//language=postgresql
+	R"SQL(
+		(EXTRACT(EPOCH FROM rmt.modified_time) * 1000000)::BIGINT
 	)SQL"
 };
 constexpr std::string_view file_ctime_expr{
@@ -148,7 +155,7 @@ SortKeySpec sortKeySpec( const SortType type, const HydrusDisplayType display )
 		case SortType::IMPORT_TIME:
 			return { {}, store_time_expr, SortKeyType::Integer, false };
 		case SortType::FILE_MODIFIED_TIME:
-			return { {}, file_mtime_expr, SortKeyType::Integer, true };
+			return { modified_times_join, modified_time_expr, SortKeyType::Integer, true };
 		case SortType::FILE_CREATED_TIME:
 			return { {}, file_ctime_expr, SortKeyType::Integer, true };
 		case SortType::MIME:

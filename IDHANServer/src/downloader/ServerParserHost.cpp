@@ -32,7 +32,8 @@ static runtime::Task<> associateUrls(
 	db::DBContext& db,
 	const RecordID record,
 	const Json::Value& metadata,
-	const std::string& direct_url )
+	const std::string& direct_url,
+	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
 	std::vector< std::string > urls;
 	const auto append = [ &urls ]( const Json::Value& value, const std::string_view field )
@@ -64,12 +65,24 @@ static runtime::Task<> associateUrls(
 
 	db::DBBindings bindings {};
 	bindings.bind( direct_url );
+	bindings.bind( filesystem::toMicroseconds( source_time ) );
 	co_await db
 		.query(
 			//language=postgresql
 			R"SQL(
-				UPDATE urls SET url_type = 'file'
-				WHERE url = $1 AND url_type = 'unknown'
+				WITH direct AS (SELECT url_id FROM urls WHERE url = $1),
+				     typed AS (
+				         UPDATE urls SET url_type = 'file'
+				         FROM direct
+				         WHERE urls.url_id = direct.url_id AND urls.url_type = 'unknown'
+				     )
+				INSERT INTO url_times (url_id, source_time)
+				SELECT url_id, TIMESTAMP 'epoch' + $2::bigint * INTERVAL '1 microsecond'
+				FROM direct
+				WHERE $2::bigint IS NOT NULL
+				ON CONFLICT (url_id) DO UPDATE
+				    SET source_time = EXCLUDED.source_time
+				    WHERE EXCLUDED.source_time < url_times.source_time
 			)SQL",
 			std::move( bindings ) )
 		.result();
@@ -180,7 +193,8 @@ class ServerParserHost final : public ParserHost
 		RecordID record,
 		bool existing,
 		Json::Value metadata,
-		const std::string& source_url );
+		const std::string& source_url,
+		std::optional< std::chrono::system_clock::time_point > source_time );
 
   public:
 
@@ -282,7 +296,7 @@ class ServerParserHost final : public ParserHost
 		const auto state { co_await inspectUrlImport( m_db, url ) };
 		if ( !state.present_record ) co_return false;
 
-		const auto outcome { co_await finishImport( *state.present_record, true, metadata, url ) };
+		const auto outcome { co_await finishImport( *state.present_record, true, metadata, url, std::nullopt ) };
 		if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
 		co_return true;
@@ -311,7 +325,13 @@ class ServerParserHost final : public ParserHost
 
 		auto& body { body_e.value() };
 		auto imported_e { co_await imports::importFile(
-			body.bytes(), body.descriptor(), body.hash(), std::move( file.filename ), false, file.source_time, m_db ) };
+			body.bytes(),
+			body.descriptor(),
+			body.hash(),
+			std::move( file.filename ),
+			false,
+			file.remote_mtime,
+			m_db ) };
 		if ( !imported_e.has_value() ) throw std::runtime_error { imported_e.error().message };
 
 		const auto& imported { imported_e.value() };
@@ -320,7 +340,11 @@ class ServerParserHost final : public ParserHost
 		if ( imported.status == Deleted ) throw std::runtime_error { "Downloaded file was previously deleted" };
 
 		co_return co_await finishImport(
-			imported.record_id, imported.status == Exists, std::move( file.metadata ), file.source_url );
+			imported.record_id,
+			imported.status == Exists,
+			std::move( file.metadata ),
+			file.source_url,
+			file.source_time );
 	}
 };
 
@@ -328,7 +352,8 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	const RecordID record,
 	const bool existing,
 	Json::Value metadata,
-	const std::string& source_url )
+	const std::string& source_url,
+	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
 	ImportOutcome outcome { .existing = existing, .record_id = record };
 	co_await db::addDownloadSessionRecord( m_db, m_item, record, existing );
@@ -347,7 +372,7 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 			}
 		}
 
-		co_await associateUrls( m_db, record, metadata, source_url );
+		co_await associateUrls( m_db, record, metadata, source_url, source_time );
 		co_await associateDomainTags( m_db, record, tags );
 	}
 	catch ( const std::exception& error )

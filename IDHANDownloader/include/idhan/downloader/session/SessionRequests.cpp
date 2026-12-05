@@ -165,6 +165,7 @@ static std::optional< std::chrono::system_clock::time_point > postTime( const Js
 folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file )
 {
 	const auto posted { postTime( file.metadata ) };
+	file.source_time = file.remote_mtime;
 	const bool post_is_older { posted && ( !file.source_time || *posted < *file.source_time ) };
 	if ( post_is_older ) file.source_time = posted;
 
@@ -197,7 +198,7 @@ folly::coro::Task<> importUrl(
 			.filename = std::move( job.filename ),
 			.metadata = std::move( job.metadata ),
 			.source_url = std::move( source_url ),
-			.source_time = sensibleFileTime( response.body->remoteTime(), std::chrono::system_clock::now() ) } );
+			.remote_mtime = sensibleFileTime( response.body->remoteTime(), std::chrono::system_clock::now() ) } );
 }
 
 static std::string importFilename( const ada::url_aggregator& url )

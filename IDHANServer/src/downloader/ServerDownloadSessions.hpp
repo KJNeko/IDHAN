@@ -47,7 +47,7 @@ class ServerDownloadSessions
 	struct ActiveSession
 	{
 		std::shared_ptr< Session > session;
-		bool subscription;
+		std::optional< SubscriptionID > subscription;
 	};
 
 	db::DBContext& m_db;
@@ -66,7 +66,10 @@ class ServerDownloadSessions
 	runtime::Task<> restore();
 	runtime::Task<> checkSubscriptions( std::size_t limit );
 	runtime::Task< db::SubscriptionRunRequest > requestSubscriptionOnExecutor( SubscriptionID id );
-	void schedule( std::span< db::PendingDownloadWork > work, bool subscription = false );
+	void schedule(
+		std::span< db::PendingDownloadWork > work,
+		std::optional< SubscriptionID > subscription = std::nullopt );
+	[[nodiscard]] std::vector< SubscriptionID > runningSubscriptionsOnExecutor() const;
 	runtime::Task<> run( DownloadSessionID id, std::shared_ptr< Session > session );
 	[[nodiscard]] SessionEntry makeEntry( const std::shared_ptr< Session >& session, db::PendingDownloadWork work );
 	runtime::Task< std::expected< void, AddDownloadWorkError > > addWorkOnExecutor(
@@ -107,6 +110,7 @@ class ServerDownloadSessions
 	[[nodiscard]] runtime::Task< RetryDownloadUrlResult > retryUrl( DownloadSessionID session, SessionUrlID id );
 	[[nodiscard]] runtime::Task< std::vector< DownloadSessionID > > activeSessions() const;
 	[[nodiscard]] runtime::Task< bool > isActive( DownloadSessionID id ) const;
+	[[nodiscard]] runtime::Task< std::vector< SubscriptionID > > runningSubscriptions() const;
 	[[nodiscard]] runtime::Task< std::vector< GeneratorInfo > > generators() const;
 };
 

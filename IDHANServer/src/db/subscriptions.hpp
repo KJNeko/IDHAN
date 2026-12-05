@@ -30,7 +30,6 @@ struct SubscriptionStatus
 	bool run_requested;
 	std::int64_t next_run_at;
 	std::optional< DownloadSessionID > session_id;
-	bool active;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
 };
@@ -43,7 +42,9 @@ enum class SubscriptionRunRequest
 	unavailable
 };
 
-[[nodiscard]] runtime::Task< std::optional< DueSubscription > > nextSubscription( DBTransaction& transaction );
+[[nodiscard]] runtime::Task< std::optional< DueSubscription > > nextSubscription(
+	DBTransaction& transaction,
+	std::vector< SubscriptionID > running );
 [[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > startSubscriptionRun(
 	DBTransaction& transaction,
 	const DueSubscription& subscription,
@@ -52,7 +53,7 @@ enum class SubscriptionRunRequest
 	DBTransaction& transaction,
 	SubscriptionID id,
 	std::string error );
-[[nodiscard]] runtime::Task<> reconcileSubscriptionRuns( DBContext& db );
+[[nodiscard]] runtime::Task<> finishSubscriptionRun( DBContext& db, SubscriptionID id );
 [[nodiscard]] runtime::Task< SubscriptionRunRequest > requestSubscriptionRun( DBContext& db, SubscriptionID id );
 [[nodiscard]] runtime::Task< std::vector< SubscriptionStatus > > subscriptionStatus( DBContext& db );
 

@@ -177,6 +177,25 @@ runtime::Task< bool > ServerDownloadSessions::isActive( const DownloadSessionID 
 		{ co_return service.m_active.contains( session ); }( *this, id ) );
 }
 
+runtime::Task< std::vector< SubscriptionID > > ServerDownloadSessions::runningSubscriptions() const
+{
+	co_return co_await folly::coro::co_withExecutor(
+		m_executor,
+		[]( const ServerDownloadSessions& service ) -> runtime::Task< std::vector< SubscriptionID > >
+		{ co_return service.runningSubscriptionsOnExecutor(); }( *this ) );
+}
+
+std::vector< SubscriptionID > ServerDownloadSessions::runningSubscriptionsOnExecutor() const
+{
+	std::vector< SubscriptionID > running;
+	for ( const auto& active : m_active | std::views::values )
+		if ( active.subscription ) running.push_back( *active.subscription );
+
+	for ( const auto& restored : m_restored_subscriptions ) running.push_back( *restored.front().subscription );
+
+	return running;
+}
+
 runtime::Task< std::vector< GeneratorInfo > > ServerDownloadSessions::generators() const
 {
 	co_return co_await folly::coro::co_withExecutor(
@@ -185,7 +204,9 @@ runtime::Task< std::vector< GeneratorInfo > > ServerDownloadSessions::generators
 		{ co_return downloader.generators(); }( m_downloader ) );
 }
 
-void ServerDownloadSessions::schedule( const std::span< db::PendingDownloadWork > work, const bool subscription )
+void ServerDownloadSessions::schedule(
+	const std::span< db::PendingDownloadWork > work,
+	const std::optional< SubscriptionID > subscription )
 {
 	if ( work.empty() ) return;
 
@@ -197,7 +218,11 @@ void ServerDownloadSessions::schedule( const std::span< db::PendingDownloadWork 
 	const auto session { idle ? std::make_shared< Session >( m_downloader ) : active->second.session };
 	for ( auto& job : work ) session->pushOnExecutor( makeEntry( session, std::move( job ) ) );
 
-	if ( !idle ) return;
+	if ( !idle )
+	{
+		if ( subscription ) active->second.subscription = subscription;
+		return;
+	}
 
 	m_active.emplace( id, ActiveSession { session, subscription } );
 	m_work.add( folly::coro::co_withExecutor( m_executor, run( id, session ) ) );
@@ -205,13 +230,28 @@ void ServerDownloadSessions::schedule( const std::span< db::PendingDownloadWork 
 
 runtime::Task<> ServerDownloadSessions::run( const DownloadSessionID id, std::shared_ptr< Session > session )
 {
-	do
+	auto& active { m_active.at( id ) };
+	while ( true )
 	{
-		const auto result { co_await folly::coro::co_awaitTry( session->drain() ) };
-		if ( result.hasException() )
-			log::error( "Download session {} failed: {}", id, result.exception().what().c_str() );
+		do
+		{
+			const auto result { co_await folly::coro::co_awaitTry( session->drain() ) };
+			if ( result.hasException() )
+				log::error( "Download session {} failed: {}", id, result.exception().what().c_str() );
+		}
+		while ( session->hasIncomingOnExecutor() );
+
+		if ( !active.subscription ) break;
+
+		const auto subscription { *active.subscription };
+		const auto finished { co_await folly::coro::co_awaitTry( db::finishSubscriptionRun( m_db, subscription ) ) };
+		if ( finished.hasException() )
+			log::error(
+				"Subscription {} could not record its run: {}", subscription, finished.exception().what().c_str() );
+
+		active.subscription.reset();
+		if ( !session->hasIncomingOnExecutor() ) break;
 	}
-	while ( session->hasIncomingOnExecutor() );
 
 	m_active.erase( id );
 }

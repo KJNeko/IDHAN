@@ -214,7 +214,13 @@ class DownloaderRemoteTime : public ::testing::Test
 
 	void TearDown() override { network::deinit(); }
 
-	std::optional< std::chrono::system_clock::time_point > download(
+	struct ImportedTimes
+	{
+		std::optional< std::chrono::system_clock::time_point > source_time {};
+		std::optional< std::chrono::system_clock::time_point > remote_mtime {};
+	};
+
+	ImportedTimes download(
 		const std::string_view path,
 		const std::optional< std::chrono::sys_seconds > posted_at = std::nullopt )
 	{
@@ -228,43 +234,51 @@ class DownloaderRemoteTime : public ::testing::Test
 		folly::coro::blockingWait( importUrl( network::ctx(), host, std::move( job ), {} ) );
 
 		EXPECT_TRUE( host->downloaded ) << "The download was not imported";
-		if ( !host->downloaded ) return std::nullopt;
+		if ( !host->downloaded ) return {};
 
-		return host->downloaded->source_time;
+		return { host->downloaded->source_time, host->downloaded->remote_mtime };
 	}
 };
 
 TEST_F( DownloaderRemoteTime, ImportsTheLastModifiedTimeOfTheDownload )
 {
-	EXPECT_EQ( download( "/dated" ), fixture_last_modified );
+	EXPECT_EQ( download( "/dated" ).source_time, fixture_last_modified );
 }
 
 TEST_F( DownloaderRemoteTime, ImportsNoTimeWithoutLastModified )
 {
-	EXPECT_EQ( download( "/small" ), std::nullopt );
+	EXPECT_EQ( download( "/small" ).source_time, std::nullopt );
 }
 
 TEST_F( DownloaderRemoteTime, KeepsTheDownloadTimeWhenItIsOlderThanThePostTime )
 {
 	const auto posted_at { fixture_last_modified + std::chrono::days { 1 } };
-	EXPECT_EQ( download( "/dated", posted_at ), fixture_last_modified );
+	EXPECT_EQ( download( "/dated", posted_at ).source_time, fixture_last_modified );
 }
 
 TEST_F( DownloaderRemoteTime, UsesThePostTimeWhenItIsOlderThanTheDownloadTime )
 {
 	const auto posted_at { fixture_last_modified - std::chrono::days { 1 } };
-	EXPECT_EQ( download( "/dated", posted_at ), posted_at );
+	EXPECT_EQ( download( "/dated", posted_at ).source_time, posted_at );
+}
+
+TEST_F( DownloaderRemoteTime, KeepsTheDownloadTimeForTheFileWhenThePostTimeIsOlder )
+{
+	const auto posted_at { fixture_last_modified - std::chrono::days { 1 } };
+	const auto imported { download( "/dated", posted_at ) };
+	EXPECT_EQ( imported.source_time, posted_at );
+	EXPECT_EQ( imported.remote_mtime, fixture_last_modified );
 }
 
 TEST_F( DownloaderRemoteTime, UsesThePostTimeWithoutLastModified )
 {
 	const auto posted_at { fixture_last_modified };
-	EXPECT_EQ( download( "/small", posted_at ), posted_at );
+	EXPECT_EQ( download( "/small", posted_at ).source_time, posted_at );
 }
 
 TEST_F( DownloaderRemoteTime, IgnoresAPostTimeNearTheEpoch )
 {
-	EXPECT_EQ( download( "/dated", std::chrono::sys_seconds {} ), fixture_last_modified );
+	EXPECT_EQ( download( "/dated", std::chrono::sys_seconds {} ).source_time, fixture_last_modified );
 }
 
 TEST( DownloaderRemoteTimeChecks, DropsTimesNearTheEpoch )

@@ -27,6 +27,7 @@ struct ParserImport
 	Json::Value metadata;
 	std::string source_url {};
 	std::optional< std::chrono::system_clock::time_point > source_time {};
+	std::optional< std::chrono::system_clock::time_point > remote_mtime {};
 };
 
 struct ImportOutcome

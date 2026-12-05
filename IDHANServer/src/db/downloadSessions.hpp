@@ -33,7 +33,7 @@ struct PendingDownloadWork
 	Json::Value tags;
 	std::optional< downloader::GeneratorInvocation > generator {};
 	Json::Value url_import {};
-	bool subscription {};
+	std::optional< SubscriptionID > subscription {};
 };
 
 enum class RetryDownloadUrlError

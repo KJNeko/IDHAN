@@ -67,11 +67,6 @@ struct ClusterRecordFile
 	filesystem::FileTimes times );
 
 [[nodiscard]] runtime::Task< void > updateRecordFileTimes(
-	DBContext& db,
-	RecordID record_id,
-	filesystem::FileTimes times );
-
-[[nodiscard]] runtime::Task< void > updateRecordFileTimes(
 	DBTransaction& transaction,
 	RecordID record_id,
 	filesystem::FileTimes times );

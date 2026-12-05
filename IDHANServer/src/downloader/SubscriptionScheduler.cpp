@@ -42,19 +42,21 @@ static GeneratorParameters subscriptionParameters( const std::string& text )
 
 runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t limit )
 {
-	co_await db::reconcileSubscriptionRuns( m_db );
-	const auto active { std::ranges::count( m_active | std::views::values, true, &ActiveSession::subscription ) };
+	const auto active { std::ranges::count_if(
+		m_active | std::views::values,
+		[]( const ActiveSession& session ) { return session.subscription.has_value(); } ) };
 	for ( auto count = static_cast< std::size_t >( active ); !m_stopping && count < limit; ++count )
 	{
 		if ( !m_restored_subscriptions.empty() )
 		{
-			schedule( m_restored_subscriptions.front(), true );
+			auto& restored { m_restored_subscriptions.front() };
+			schedule( restored, restored.front().subscription );
 			m_restored_subscriptions.pop_front();
 			continue;
 		}
 
 		auto transaction { co_await m_db.transaction() };
-		const auto due { co_await db::nextSubscription( transaction ) };
+		const auto due { co_await db::nextSubscription( transaction, runningSubscriptionsOnExecutor() ) };
 		if ( !due ) co_return;
 
 		std::optional< GeneratorInvocation > invocation;
@@ -80,7 +82,7 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t li
 
 		auto work { co_await db::startSubscriptionRun( transaction, *due, std::move( *invocation ) ) };
 		co_await transaction.commit();
-		schedule( work, true );
+		schedule( work, due->id );
 	}
 }
 

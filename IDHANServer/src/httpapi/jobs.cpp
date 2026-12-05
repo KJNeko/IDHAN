@@ -400,6 +400,25 @@ static runtime::Task<> mergeUrlInChunks(
 					)SQL",
 					std::move( type_bindings ) )
 				.result();
+
+			db::DBBindings time_bindings {};
+			time_bindings.bind( survivor );
+			time_bindings.bind( loser );
+			co_await transaction
+				.query(
+					//language=postgresql
+					R"SQL(
+						INSERT INTO url_times (url_id, source_time)
+						SELECT $1, source_time
+						FROM url_times
+						WHERE url_id = $2
+						ON CONFLICT (url_id) DO UPDATE
+						    SET source_time = EXCLUDED.source_time
+						    WHERE EXCLUDED.source_time < url_times.source_time
+					)SQL",
+					std::move( time_bindings ) )
+				.result();
+
 			db::DBBindings delete_url {};
 			delete_url.bind( loser );
 			co_await transaction

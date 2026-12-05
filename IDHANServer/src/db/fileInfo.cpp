@@ -202,9 +202,8 @@ runtime::Task< void > storeRecordFileInfo(
 	if ( was_missing ) notifications::onFileFound( record_id );
 }
 
-template < typename Database >
-static runtime::Task< void > updateRecordFileTimesWith(
-	Database& db,
+runtime::Task< void > updateRecordFileTimes(
+	DBTransaction& transaction,
 	const RecordID record_id,
 	const filesystem::FileTimes times )
 {
@@ -212,7 +211,7 @@ static runtime::Task< void > updateRecordFileTimesWith(
 	bindings.bind( filesystem::toMicroseconds( times.mtime ) );
 	bindings.bind( filesystem::toMicroseconds( times.btime ) );
 	bindings.bind( record_id );
-	co_await db
+	co_await transaction
 		.query(
 			//language=postgresql
 			R"SQL(
@@ -224,22 +223,6 @@ static runtime::Task< void > updateRecordFileTimesWith(
 			)SQL",
 			std::move( bindings ) )
 		.result();
-}
-
-runtime::Task< void > updateRecordFileTimes(
-	DBContext& db,
-	const RecordID record_id,
-	const filesystem::FileTimes times )
-{
-	co_await updateRecordFileTimesWith( db, record_id, times );
-}
-
-runtime::Task< void > updateRecordFileTimes(
-	DBTransaction& transaction,
-	const RecordID record_id,
-	const filesystem::FileTimes times )
-{
-	co_await updateRecordFileTimesWith( transaction, record_id, times );
 }
 
 runtime::Task< std::vector< ClusterRecordFile > > clusterRecordFiles(

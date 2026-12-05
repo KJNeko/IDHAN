@@ -21,6 +21,10 @@ void setDownloadSessionService( downloader::ServerDownloadSessions* service ) no
 http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > listSubscriptions( db::DBContext& db )
 {
 	auto rows { co_await db::subscriptionStatus( db ) };
+
+	std::vector< SubscriptionID > running;
+	if ( auto* service = download_service.load() ) running = co_await service->runningSubscriptions();
+
 	std::vector< SubscriptionStatusResponse > result;
 	result.reserve( rows.size() );
 	for ( auto& row : rows )
@@ -35,7 +39,7 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > 
 			  .run_requested = row.run_requested,
 			  .next_run_at = row.next_run_at,
 			  .session_id = row.session_id,
-			  .active = row.active,
+			  .active = std::ranges::contains( running, row.id ),
 			  .last_finished_at = row.last_finished_at,
 			  .last_error = std::move( row.last_error ) } );
 	}

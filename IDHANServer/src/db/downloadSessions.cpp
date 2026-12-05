@@ -328,9 +328,9 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 		co_await transaction
 			.query( R"SQL(
 			SELECT session_id, session_url_id, url, parent_id, tags::text, generator_invocation::text, url_import::text,
-			       sessions.subscription
+			       subscriptions.subscription_id
 			FROM session_urls_status
-			JOIN download_sessions AS sessions USING (session_id)
+			LEFT JOIN subscriptions USING (session_id)
 			WHERE status = 'pending'
 			ORDER BY session_id, session_url_id
 		)SQL" )
@@ -342,7 +342,7 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 				std::optional< std::string >,
 				std::optional< std::string >,
 				std::optional< std::string >,
-				bool >()
+				std::optional< SubscriptionID > >()
 	};
 	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
 	std::vector< PendingDownloadWork > work;
