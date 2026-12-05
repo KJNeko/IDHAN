@@ -27,7 +27,7 @@ static const char* urlKindName( const UrlKind kind )
 	return "unknown";
 }
 
-static JSValue convertFromNative( JSContext* ctx, UrlLookupState&& state )
+JSValue convertFromNative( JSContext* ctx, UrlLookupState&& state )
 {
 	JSValueHandle object { ctx, JS_NewObject( ctx ) };
 	if ( object.isException() ) return object.release();

@@ -49,7 +49,9 @@ struct ClusterRecordFile
 	DBContext& db,
 	const SHA256& hash );
 
-[[nodiscard]] runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrl( DBContext& db, std::string url );
+[[nodiscard]] runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrls(
+	DBContext& db,
+	std::vector< std::string > urls );
 
 [[nodiscard]] runtime::Task< std::optional< RecordID > > findMissingRecordForHash( DBContext& db, const SHA256& hash );
 

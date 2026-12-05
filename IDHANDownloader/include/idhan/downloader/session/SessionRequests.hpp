@@ -52,6 +52,8 @@ void addDefaultHeader( network::NetworkContext::Request& request, std::string na
 	std::optional< std::chrono::system_clock::time_point > time,
 	std::chrono::system_clock::time_point now );
 
+[[nodiscard]] std::optional< std::chrono::system_clock::time_point > importPostTime( const Json::Value& metadata );
+
 [[nodiscard]] folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file );
 
 [[nodiscard]] folly::coro::Task<> importUrl(

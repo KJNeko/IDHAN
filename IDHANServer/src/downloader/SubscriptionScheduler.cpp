@@ -1,3 +1,5 @@
+#include <folly/coro/Sleep.h>
+
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -47,14 +49,6 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t li
 		[]( const ActiveSession& session ) { return session.subscription.has_value(); } ) };
 	for ( auto count = static_cast< std::size_t >( active ); !m_stopping && count < limit; ++count )
 	{
-		if ( !m_restored_subscriptions.empty() )
-		{
-			auto& restored { m_restored_subscriptions.front() };
-			schedule( restored, restored.front().subscription );
-			m_restored_subscriptions.pop_front();
-			continue;
-		}
-
 		auto transaction { co_await m_db.transaction() };
 		const auto due { co_await db::nextSubscription( transaction, runningSubscriptionsOnExecutor() ) };
 		if ( !due ) co_return;
@@ -82,51 +76,49 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t li
 
 		auto work { co_await db::startSubscriptionRun( transaction, *due, std::move( *invocation ) ) };
 		co_await transaction.commit();
-		schedule( work, due->id );
+		schedule( work, due->id, due->initial_sync_complete );
 	}
 }
 
 void ServerDownloadSessions::startSubscriptions( const std::size_t limit )
 {
-	m_subscription_thread = std::jthread(
-		[ this, limit ]( const std::stop_token stop )
-		{
-			while ( !stop.stop_requested() )
-			{
-				try
-				{
-					folly::coro::co_withExecutor( m_executor, checkSubscriptions( limit ) ).start().get();
-				}
-				catch ( const std::exception& error )
-				{
-					log::warn( "Subscription scheduler pass failed: {}", error.what() );
-				}
-
-				std::unique_lock lock { m_subscription_mutex };
-				m_subscription_wake.wait_for(
-					lock, stop, std::chrono::seconds { 5 }, [ this ] { return m_subscription_requested; } );
-				m_subscription_requested = false;
-			}
-		} );
+	m_work.add( folly::coro::co_withExecutor( m_executor, runSubscriptions( limit ) ) );
 }
 
-runtime::Task< db::SubscriptionRunRequest > ServerDownloadSessions::requestSubscription( const SubscriptionID id )
+runtime::Task<> ServerDownloadSessions::runSubscriptions( const std::size_t limit )
 {
-	co_return co_await folly::coro::co_withExecutor( m_executor, requestSubscriptionOnExecutor( id ) );
+	while ( !m_stopping )
+	{
+		try
+		{
+			co_await checkSubscriptions( limit );
+		}
+		catch ( const std::exception& error )
+		{
+			log::warn( "Subscription scheduler pass failed: {}", error.what() );
+		}
+
+		co_await folly::coro::co_withCancellation(
+			m_subscription_wake.getToken(), folly::coro::sleepReturnEarlyOnCancel( std::chrono::seconds { 5 } ) );
+		m_subscription_wake = {};
+	}
+}
+
+runtime::Task< db::SubscriptionRunRequest > ServerDownloadSessions::requestSubscription(
+	const SubscriptionID id,
+	const bool force_sync )
+{
+	co_return co_await folly::coro::co_withExecutor( m_executor, requestSubscriptionOnExecutor( id, force_sync ) );
 }
 
 runtime::Task< db::SubscriptionRunRequest > ServerDownloadSessions::requestSubscriptionOnExecutor(
-	const SubscriptionID id )
+	const SubscriptionID id,
+	const bool force_sync )
 {
 	if ( m_stopping ) co_return db::SubscriptionRunRequest::unavailable;
 
-	const auto result { co_await db::requestSubscriptionRun( m_db, id ) };
-	if ( result == db::SubscriptionRunRequest::accepted )
-	{
-		const std::lock_guard lock { m_subscription_mutex };
-		m_subscription_requested = true;
-		m_subscription_wake.notify_one();
-	}
+	const auto result { co_await db::requestSubscriptionRun( m_db, id, force_sync ) };
+	if ( result == db::SubscriptionRunRequest::accepted ) m_subscription_wake.requestCancellation();
 	co_return result;
 }
 

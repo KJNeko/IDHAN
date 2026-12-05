@@ -97,7 +97,8 @@ static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile
 
 ParserSession::ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url ) :
   m_site( std::move( site ) ),
-  m_url( std::move( url ) )
+  m_url( std::move( url ) ),
+  m_is_subscription( m_site->host()->isSubscription() )
 {}
 
 network::NetworkContext::Request ParserSession::requestFor(
@@ -201,6 +202,22 @@ js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 	const auto& host { m_site->host() };
 	auto task { host->follow( std::string { target.get_href() }, std::move( tags ) ) };
 	return js::startPromise( context, std::move( task ), host );
+}
+
+js::JSValueHandle ParserSession::seenUrl( const js::JSObject& receiver, std::string url ) const
+{
+	const auto target { parseHttpUrl( url, &m_url, "seenUrl URL" ) };
+	const auto& host { m_site->host() };
+	auto task { host->seenUrl( std::string { target.get_href() } ) };
+	return js::startPromise( receiver.context(), std::move( task ), host );
+}
+
+js::JSValueHandle ParserSession::urlInfo( const js::JSObject& receiver, std::string url ) const
+{
+	const auto target { parseHttpUrl( url, &m_url, "urlInfo URL" ) };
+	const auto& host { m_site->host() };
+	auto task { host->lookupUrl( std::string { target.get_href() } ) };
+	return js::startPromise( receiver.context(), std::move( task ), host );
 }
 
 js::JSValueHandle ParserSession::downloadFile(

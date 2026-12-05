@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <format>
 #include <stdexcept>
 #include <utility>
 
+#include "db/subscriptions.hpp"
 #include "downloader/ServerDownloadSessions.hpp"
 #include "idhan/db/DBError.hpp"
 
@@ -18,12 +20,21 @@ void setDownloadSessionService( downloader::ServerDownloadSessions* service ) no
 	download_service = service;
 }
 
+http::HTTPTask< std::optional< std::string > > downloadUrlComparisonKey( std::string normalized_url )
+{
+	const auto* service { download_service.load() };
+	if ( !service || ( !normalized_url.starts_with( "http://" ) && !normalized_url.starts_with( "https://" ) ) )
+		co_return std::nullopt;
+
+	co_return co_await service->urlComparisonKey( std::move( normalized_url ) );
+}
+
 http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > listSubscriptions( db::DBContext& db )
 {
 	auto rows { co_await db::subscriptionStatus( db ) };
 
-	std::vector< SubscriptionID > running;
-	if ( auto* service = download_service.load() ) running = co_await service->runningSubscriptions();
+	std::vector< DownloadSessionID > active;
+	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
 
 	std::vector< SubscriptionStatusResponse > result;
 	result.reserve( rows.size() );
@@ -39,7 +50,7 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > 
 			  .run_requested = row.run_requested,
 			  .next_run_at = row.next_run_at,
 			  .session_id = row.session_id,
-			  .active = std::ranges::contains( running, row.id ),
+			  .active = row.session_id && std::ranges::binary_search( active, *row.session_id ),
 			  .last_finished_at = row.last_finished_at,
 			  .last_error = std::move( row.last_error ) } );
 	}
@@ -47,14 +58,26 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > 
 	co_return http::JsonResponse< std::vector< SubscriptionStatusResponse > > { std::move( result ) };
 }
 
-http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > runSubscription(
+http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > > listSubscriptionErrors(
+	db::DBContext& db,
 	http::RequestContext context )
+{
+	const auto id { *context.parameters().scalar< SubscriptionID >( "subscription_id" ) };
+	auto errors { co_await db::subscriptionErrors( db, id ) };
+	if ( !errors ) co_return http::Response::error( 404, "Subscription not found" );
+
+	co_return http::JsonResponse< std::vector< db::DownloadSessionError > > { std::move( *errors ) };
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > runSubscription(
+	http::RequestContext context,
+	http::Query< RunSubscriptionQuery > query )
 {
 	auto* service { download_service.load() };
 	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
 
 	const auto id { *context.parameters().scalar< SubscriptionID >( "subscription_id" ) };
-	switch ( co_await service->requestSubscription( id ) )
+	switch ( co_await service->requestSubscription( id, query.value.force_sync ) )
 	{
 		case db::SubscriptionRunRequest::accepted:
 			co_return http::EmptyResponse< 202 > {};
@@ -130,15 +153,15 @@ http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > ret
 
 	const auto session { *context.parameters().scalar< DownloadSessionID >( "id" ) };
 	const auto id { *context.parameters().scalar< SessionUrlID >( "url_id" ) };
-	const auto result { co_await service->retryUrl( session, id ) };
-	using downloader::RetryDownloadUrlResult;
-	if ( result == RetryDownloadUrlResult::accepted ) co_return http::EmptyResponse< 202 > {};
+	const auto result { co_await service->retryWork( session, id ) };
+	using downloader::RetryDownloadWorkResult;
+	if ( result == RetryDownloadWorkResult::accepted ) co_return http::EmptyResponse< 202 > {};
 
-	if ( result == RetryDownloadUrlResult::missing_url )
-		co_return http::Response::error( 404, "URL not found in this download session" );
+	if ( result == RetryDownloadWorkResult::missing_item )
+		co_return http::Response::error( 404, std::format( "URL ID {} does not exist in session {}", id, session ) );
 
-	if ( result == RetryDownloadUrlResult::not_failed )
-		co_return http::Response::error( 409, "Only failed URLs can be retried" );
+	if ( result == RetryDownloadWorkResult::not_retryable )
+		co_return http::Response::error( 409, std::format( "URL ID {} in session {} cannot be retried", id, session ) );
 
 	co_return http::Response::error( 503, "Downloader is shutting down" );
 }
@@ -185,6 +208,22 @@ static std::optional< http::JsonDocument > jsonDocument( std::optional< std::str
 	return http::JsonDocument { std::move( *json ) };
 }
 
+static DownloaderSessionWorkResponse sessionWork( db::DownloadSessionWorkStatus work )
+{
+	return {
+		.id = work.id,
+		.parent_id = work.parent_id,
+		.status = std::move( work.status ),
+		.created_at = work.created_at,
+		.finished_at = work.finished_at,
+		.error_message = std::move( work.error_message ),
+		.url = std::move( work.url ),
+		.tags = jsonDocument( std::move( work.tags_json ) ),
+		.generator_invocation = jsonDocument( std::move( work.generator_json ) ),
+		.record_ids = std::move( work.record_ids )
+	};
+}
+
 http::HTTPTask< http::JsonResult< DownloaderSessionDetailsResponse > > getDownloaderSession(
 	db::DBContext& db,
 	http::RequestContext context,
@@ -203,25 +242,46 @@ http::HTTPTask< http::JsonResult< DownloaderSessionDetailsResponse > > getDownlo
 	{
 		auto& items { result.items.emplace() };
 		items.reserve( details->work->size() );
-		for (
-			auto& [ id, parent_id, status, created_at, finished_at, error_message, url, tags_json, generator_json, record_ids ] :
-			*details->work )
-		{
-			items.push_back(
-				{ .id = id,
-				  .parent_id = parent_id,
-				  .status = std::move( status ),
-				  .created_at = created_at,
-				  .finished_at = finished_at,
-				  .error_message = std::move( error_message ),
-				  .url = std::move( url ),
-				  .tags = jsonDocument( std::move( tags_json ) ),
-				  .generator_invocation = jsonDocument( std::move( generator_json ) ),
-				  .record_ids = std::move( record_ids ) } );
-		}
+		for ( auto& work : *details->work ) items.push_back( sessionWork( std::move( work ) ) );
 	}
 
 	co_return http::JsonResponse< DownloaderSessionDetailsResponse > { std::move( result ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionUrl > > > listDownloaderSessionUrls(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	const auto session_id { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	auto urls { co_await db::downloadSessionUrls( db, session_id ) };
+	if ( !urls ) co_return http::Response::error( 404, "Download session not found" );
+
+	co_return http::JsonResponse< std::vector< db::DownloadSessionUrl > > { std::move( *urls ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > > listDownloaderSessionErrors(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	const auto session_id { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	auto errors { co_await db::downloadSessionErrors( db, session_id ) };
+	if ( !errors ) co_return http::Response::error( 404, "Download session not found" );
+
+	co_return http::JsonResponse< std::vector< db::DownloadSessionError > > { std::move( *errors ) };
+}
+
+http::HTTPTask< http::JsonResult< DownloaderSessionWorkResponse > > getDownloaderSessionItem(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	const auto session_id { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	const auto item_id { *context.parameters().scalar< SessionUrlID >( "url_id" ) };
+	auto work { co_await db::downloadSessionItem( db, session_id, item_id ) };
+	if ( !work )
+		co_return http::Response::error(
+			404, std::format( "URL ID {} does not exist in session {}", item_id, session_id ) );
+
+	co_return http::JsonResponse< DownloaderSessionWorkResponse > { sessionWork( std::move( *work ) ) };
 }
 
 static DownloaderGeneratorParameter parameterSchema( const StringParameter& parameter )

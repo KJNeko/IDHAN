@@ -18,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -698,8 +699,29 @@ bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& 
 	const auto now { HostLane::Clock::now() };
 	lane.rateLimited( now, transfer->retry_after );
 	const auto pause { std::chrono::duration_cast< std::chrono::milliseconds >( lane.paused_until - now ) };
-	spdlog::info(
-		"Host lane {} was rate limited by {} (HTTP 429), pausing for {} ms", lane.key, transfer->label, pause.count() );
+	spdlog::warn(
+		"Host lane {} was rate limited by {} (HTTP {}), pausing for {} ms",
+		lane.key,
+		transfer->label,
+		transfer->response.status,
+		pause.count() );
+
+	if ( spdlog::should_log( spdlog::level::debug ) )
+	{
+		const auto retry_after { transfer->retry_after ? std::to_string( transfer->retry_after->count() ) : "none" };
+		const auto backoff { std::chrono::duration_cast< std::chrono::milliseconds >( lane.backoff ) };
+		spdlog::debug(
+			"Host lane {} rate limit backoff for {} {} (HTTP {}): pause {} ms, usable Retry-After (seconds) {}, "
+			"exponential backoff {} ms",
+			lane.key,
+			transfer->method,
+			transfer->label,
+			transfer->response.status,
+			pause.count(),
+			retry_after,
+			backoff.count() );
+	}
+
 	if ( !transfer->retriesRateLimit() ) return false;
 
 	try

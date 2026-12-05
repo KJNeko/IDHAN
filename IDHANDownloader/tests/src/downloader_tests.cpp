@@ -31,6 +31,8 @@ class RecordingHost final : public ParserHost
   public:
 
 	std::string looked_up;
+	std::string seen_query;
+	bool subscription {};
 	std::vector< std::string > followed;
 	Json::Value follow_tags;
 	std::string reused_url;
@@ -55,7 +57,10 @@ class RecordingHost final : public ParserHost
 		return result;
 	}
 
-	folly::coro::Task< bool > reuseUrlImport( const std::string& url, const Json::Value& ) override
+	folly::coro::Task< bool > reuseUrlImport(
+		const std::string& url,
+		const Json::Value&,
+		std::optional< std::chrono::system_clock::time_point > ) override
 	{
 		reused_url = url;
 		co_return reuse_import;
@@ -77,6 +82,14 @@ class RecordingHost final : public ParserHost
 		co_return;
 	}
 
+	bool isSubscription() const override { return subscription; }
+
+	folly::coro::Task< bool > seenUrl( std::string url ) override
+	{
+		seen_query = std::move( url );
+		co_return true;
+	}
+
 	folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) override
 	{
 		looked_up = std::move( url );
@@ -87,7 +100,7 @@ class RecordingHost final : public ParserHost
 	{
 		if ( file.filename == "post.bin" )
 		{
-			EXPECT_FALSE( file.source_time ) << "A Blob import without postedAt carried a time";
+			EXPECT_FALSE( file.sourceTime() ) << "A Blob import without postedAt carried a time";
 			co_return ImportOutcome { .record_id = 101 };
 		}
 
@@ -236,7 +249,7 @@ class DownloaderRemoteTime : public ::testing::Test
 		EXPECT_TRUE( host->downloaded ) << "The download was not imported";
 		if ( !host->downloaded ) return {};
 
-		return { host->downloaded->source_time, host->downloaded->remote_mtime };
+		return { host->downloaded->sourceTime(), host->downloaded->remote_mtime };
 	}
 };
 
@@ -356,6 +369,10 @@ export default class Fixture {
 		if (!state.seen || state.type !== "post" || session.options.parser !== "fixture") {
 			throw new Error("Unexpected host state");
 		}
+		const info = await session.urlInfo(input.url);
+		if (!session.isSubscription || !(await session.seenUrl("/seen")) || info.type !== "post") {
+			throw new Error("Unexpected session state");
+		}
 		await importRecord(session, "post.bin");
 		const urlSubmission = await session.queueFollow("/first");
 		const taggedSubmission = await session.queueFollow({url: "/next", tags: {fixture: ["queued"]}});
@@ -373,6 +390,7 @@ export default class Fixture {
 	const auto js_executor { folly::SerialExecutor::create( work ) };
 	const Downloader downloader { parsers.path(), js::JSExecutors { js_executor, work } };
 	const auto host { std::make_shared< RecordingHost >() };
+	host->subscription = true;
 
 	try
 	{
@@ -390,6 +408,7 @@ export default class Fixture {
 	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://fixture.test/unmatched", host ) ) );
 	EXPECT_TRUE( folly::coro::blockingWait( downloader.run( "https://fixture.test/post", host ) ) );
 	EXPECT_EQ( host->looked_up, "https://fixture.test/post" );
+	EXPECT_EQ( host->seen_query, "https://fixture.test/seen" );
 	EXPECT_EQ(
 		host->followed, ( std::vector< std::string > { "https://fixture.test/first", "https://fixture.test/next" } ) );
 	ASSERT_TRUE( host->follow_tags[ "fixture" ].isArray() );

@@ -3,6 +3,7 @@
 #include <toml++/toml.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <ranges>
@@ -354,5 +355,7 @@ void setLocation( std::filesystem::path path );
 std::filesystem::path getLogPath();
 
 [[nodiscard]] std::size_t subscriptionMaxRunning();
+
+[[nodiscard]] std::chrono::days subscriptionDeadAfter();
 
 } // namespace idhan::config

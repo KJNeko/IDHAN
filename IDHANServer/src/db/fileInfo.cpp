@@ -42,10 +42,10 @@ runtime::Task< UrlRecordLookup > recordsForUrl( DBContext& db, std::string url )
 	co_return result;
 }
 
-runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrl( DBContext& db, std::string url )
+runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrls( DBContext& db, std::vector< std::string > urls )
 {
 	DBBindings bindings {};
-	bindings.bind( std::move( url ) );
+	bindings.bind( std::move( urls ) );
 	const auto rows {
 		co_await db
 			.query(
@@ -57,7 +57,7 @@ runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrl( DBContext& db, 
 					    JOIN url_mappings m USING (url_id)
 					    JOIN records r USING (record_id)
 					    JOIN file_info fi USING (record_id)
-					WHERE u.url = $1
+					WHERE u.url = ANY ($1::text[])
 					    AND fi.cluster_id IS NOT NULL
 					    AND fi.cluster_store_time IS NOT NULL
 					    AND fi.cluster_delete_time IS NULL

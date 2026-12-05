@@ -3,11 +3,11 @@
 #include <folly/OperationCancelled.h>
 
 #include <format>
-#include <iterator>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
 
+#include "Config.hpp"
 #include "ServerParserHost.hpp"
 #include "db/downloadSessions.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
@@ -66,11 +66,7 @@ runtime::Task<> ServerDownloadSessions::restore()
 		while ( end_index < work.size() && work[ end_index ].session == work[ start_index ].session ) ++end_index;
 
 		const auto pending { std::span { work }.subspan( start_index, end_index - start_index ) };
-		if ( pending.front().subscription )
-			m_restored_subscriptions.emplace_back(
-				std::make_move_iterator( pending.begin() ), std::make_move_iterator( pending.end() ) );
-		else
-			schedule( pending );
+		schedule( pending, pending.front().subscription, pending.front().subscription_synced );
 
 		start_index = end_index;
 	}
@@ -129,30 +125,31 @@ runtime::Task< std::expected< void, AddDownloadWorkError > > ServerDownloadSessi
 	co_return std::expected< void, AddDownloadWorkError > {};
 }
 
-runtime::Task< RetryDownloadUrlResult > ServerDownloadSessions::retryUrl(
+runtime::Task< RetryDownloadWorkResult > ServerDownloadSessions::retryWork(
 	const DownloadSessionID session,
 	const SessionUrlID id )
 {
-	co_return co_await folly::coro::co_withExecutor( m_executor, retryUrlOnExecutor( session, id ) );
+	co_return co_await folly::coro::co_withExecutor( m_executor, retryWorkOnExecutor( session, id ) );
 }
 
-runtime::Task< RetryDownloadUrlResult > ServerDownloadSessions::retryUrlOnExecutor(
+runtime::Task< RetryDownloadWorkResult > ServerDownloadSessions::retryWorkOnExecutor(
 	const DownloadSessionID session,
 	const SessionUrlID id )
 {
-	if ( m_stopping ) co_return RetryDownloadUrlResult::unavailable;
+	if ( m_stopping ) co_return RetryDownloadWorkResult::unavailable;
 
-	auto work_e { co_await db::retryDownloadUrl( m_db, session, id ) };
+	auto work_e { co_await db::retryDownloadWork( m_db, session, id ) };
 	if ( !work_e.has_value() )
 	{
-		if ( work_e.error() == db::RetryDownloadUrlError::missing_url ) co_return RetryDownloadUrlResult::missing_url;
+		if ( work_e.error() == db::RetryDownloadWorkError::missing_item )
+			co_return RetryDownloadWorkResult::missing_item;
 
-		co_return RetryDownloadUrlResult::not_failed;
+		co_return RetryDownloadWorkResult::not_retryable;
 	}
 
 	auto& work { work_e.value() };
-	schedule( std::span { &work, 1 } );
-	co_return RetryDownloadUrlResult::accepted;
+	schedule( std::span { &work, 1 }, work.subscription, work.subscription_synced );
+	co_return RetryDownloadWorkResult::accepted;
 }
 
 runtime::Task< std::vector< DownloadSessionID > > ServerDownloadSessions::activeSessions() const
@@ -191,8 +188,6 @@ std::vector< SubscriptionID > ServerDownloadSessions::runningSubscriptionsOnExec
 	for ( const auto& active : m_active | std::views::values )
 		if ( active.subscription ) running.push_back( *active.subscription );
 
-	for ( const auto& restored : m_restored_subscriptions ) running.push_back( *restored.front().subscription );
-
 	return running;
 }
 
@@ -204,28 +199,41 @@ runtime::Task< std::vector< GeneratorInfo > > ServerDownloadSessions::generators
 		{ co_return downloader.generators(); }( m_downloader ) );
 }
 
+runtime::Task< std::string > ServerDownloadSessions::urlComparisonKey( std::string url ) const
+{
+	co_return co_await folly::coro::co_withExecutor(
+		m_executor,
+		[]( const ServerDownloadSessions& service, std::string url ) -> runtime::Task< std::string >
+		{ co_return service.m_downloader.identify( url ).comparison_key; }( *this, std::move( url ) ) );
+}
+
 void ServerDownloadSessions::schedule(
 	const std::span< db::PendingDownloadWork > work,
-	const std::optional< SubscriptionID > subscription )
+	const std::optional< SubscriptionID > subscription,
+	const bool subscription_check )
 {
 	if ( work.empty() ) return;
 
 	if ( m_stopping ) return;
 
 	const auto id { work.front().session };
-	const auto active { m_active.find( id ) };
+	auto active { m_active.find( id ) };
 	const bool idle { active == m_active.end() };
-	const auto session { idle ? std::make_shared< Session >( m_downloader ) : active->second.session };
-	for ( auto& job : work ) session->pushOnExecutor( makeEntry( session, std::move( job ) ) );
-
-	if ( !idle )
+	if ( idle )
 	{
-		if ( subscription ) active->second.subscription = subscription;
-		return;
+		const ActiveSession started { std::make_shared< Session >( m_downloader ), subscription, subscription_check };
+		active = m_active.emplace( id, started ).first;
+	}
+	else if ( subscription )
+	{
+		active->second.subscription = subscription;
+		active->second.subscription_check = subscription_check;
 	}
 
-	m_active.emplace( id, ActiveSession { session, subscription } );
-	m_work.add( folly::coro::co_withExecutor( m_executor, run( id, session ) ) );
+	const auto session { active->second.session };
+	for ( auto& job : work ) session->pushOnExecutor( makeEntry( session, std::move( job ) ) );
+
+	if ( idle ) m_work.add( folly::coro::co_withExecutor( m_executor, run( id, session ) ) );
 }
 
 runtime::Task<> ServerDownloadSessions::run( const DownloadSessionID id, std::shared_ptr< Session > session )
@@ -244,12 +252,12 @@ runtime::Task<> ServerDownloadSessions::run( const DownloadSessionID id, std::sh
 		if ( !active.subscription ) break;
 
 		const auto subscription { *active.subscription };
-		const auto finished { co_await folly::coro::co_awaitTry( db::finishSubscriptionRun( m_db, subscription ) ) };
+		const auto finished { co_await folly::coro::co_awaitTry(
+			db::finishSubscriptionRun( m_db, subscription, config::subscriptionDeadAfter() ) ) };
 		if ( finished.hasException() )
 			log::error(
 				"Subscription {} could not record its run: {}", subscription, finished.exception().what().c_str() );
 
-		active.subscription.reset();
 		if ( !session->hasIncomingOnExecutor() ) break;
 	}
 
@@ -273,6 +281,8 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	if ( !work.url_import.isNull() ) url_import = readUrlImport( work.url, work.url_import );
 
 	const auto source { work.parent && !url_import ? Session::Source::follow : Session::Source::root };
+	const auto active { m_active.find( work.session ) };
+	const bool subscription_check { active != m_active.end() && active->second.subscription_check };
 	auto host { createServerParserHost(
 		m_db,
 		m_values,
@@ -280,7 +290,8 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		[ this, session = std::weak_ptr { session }, id = work.session, parent = work.id ](
 			std::string child, Json::Value tags, Json::Value import_request )
 		{ return follow( session, id, parent, std::move( child ), std::move( tags ), std::move( import_request ) ); },
-		std::move( work.tags ) ) };
+		std::move( work.tags ),
+		subscription_check ) };
 	std::string operation;
 	if ( work.generator )
 		operation = generatorKey( work.generator->parser, work.generator->generator );
@@ -369,6 +380,7 @@ runtime::Task<> ServerDownloadSessions::finish(
 runtime::Task<> ServerDownloadSessions::stopAdmission()
 {
 	m_stopping = true;
+	m_subscription_wake.requestCancellation();
 	for ( const auto& active : m_active | std::views::values ) active.session->stopStartingRoots();
 
 	co_return;
@@ -376,8 +388,6 @@ runtime::Task<> ServerDownloadSessions::stopAdmission()
 
 void ServerDownloadSessions::stopAdmissionSync()
 {
-	m_subscription_thread.request_stop();
-	if ( m_subscription_thread.joinable() ) m_subscription_thread.join();
 	folly::coro::co_withExecutor( m_executor, stopAdmission() ).start().get();
 }
 

@@ -21,6 +21,7 @@
 #include "apiAuth.hpp"
 #include "apiVersion.hpp"
 #include "db/fileInfo.hpp"
+#include "downloadSession.hpp"
 #include "hyapi/constants/header-names.hpp"
 #include "hyapi/constants/hydrus_version.hpp"
 #include "hyapi/services/Services.hpp"
@@ -764,7 +765,17 @@ static http::HTTPTask< http::JsonResult< HydrusUrlFilesResponse > > getUrlFiles(
 	}
 
 	auto& normalized { normalized_e.value() };
-	const auto hashes { co_await db::storedRecordHashesForUrl( db, normalized ) };
+	std::vector< std::string > spellings { normalized };
+	if ( url != normalized ) spellings.push_back( url );
+
+	if ( auto comparison_key { co_await downloadUrlComparisonKey( normalized ) };
+	     comparison_key && *comparison_key != normalized )
+	{
+		if ( *comparison_key != url ) spellings.push_back( *comparison_key );
+		normalized = std::move( *comparison_key );
+	}
+
+	const auto hashes { co_await db::storedRecordHashesForUrls( db, std::move( spellings ) ) };
 	HydrusUrlFilesResponse response { .normalised_url = std::move( normalized ), .url_file_statuses = {} };
 	for ( const auto& hash : hashes )
 	{

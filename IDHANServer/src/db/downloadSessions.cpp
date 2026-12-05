@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "filesystem/PathHelpers.hpp"
 #include "idhan/db/DBContext.hpp"
 
 namespace idhan::db
@@ -234,26 +235,14 @@ runtime::Task< std::vector< DownloadSessionStatus > > downloadSessionStatus( DBC
 	co_return co_await readSessionStatus( db, std::nullopt, show_subs );
 }
 
-runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
-	DBContext& db,
+static runtime::Task< std::vector< DownloadSessionWorkStatus > > readDownloadSessionWork(
+	DBTransaction& transaction,
 	const DownloadSessionID id,
-	const bool show_urls )
+	const std::optional< SessionUrlID > filter )
 {
-	if ( !show_urls )
-	{
-		auto sessions { co_await readSessionStatus( db, id, true ) };
-		if ( sessions.empty() ) co_return std::nullopt;
-
-		co_return DownloadSessionDetails { std::move( sessions.front() ), std::nullopt };
-	}
-
-	auto transaction { co_await db.transaction() };
-	co_await transaction.query( "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" ).result();
-	auto sessions { co_await readSessionStatus( transaction, id, true ) };
-	if ( sessions.empty() ) co_return std::nullopt;
-
 	DBBindings bindings;
 	bindings.bind( id );
+	bindings.bind( filter );
 	const auto rows {
 		co_await transaction
 			.query(
@@ -269,7 +258,7 @@ runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
 				       ), work.tags)::text,
 				       generator_invocation::text
 				FROM session_urls_status AS work
-				WHERE session_id = $1
+				WHERE session_id = $1 AND ($2::integer IS NULL OR work.session_url_id = $2)
 				ORDER BY session_url_id
 			)SQL",
 				std::move( bindings ) )
@@ -290,8 +279,11 @@ runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
 	for ( const auto& [ entry, parent, status, created, finished, error, url, tags, generator ] : rows )
 		work.push_back( { entry, parent, status, created, finished, error, url, tags, generator } );
 
+	if ( work.empty() ) co_return work;
+
 	DBBindings record_bindings;
 	record_bindings.bind( id );
+	record_bindings.bind( filter );
 	const auto records {
 		co_await transaction
 			.query(
@@ -302,21 +294,120 @@ runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
 				FROM session_url_records AS result
 				JOIN session_urls_status AS work USING (session_url_id)
 				LEFT JOIN file_info AS file ON file.record_id = result.record_id
-				WHERE work.session_id = $1
+				WHERE work.session_id = $1 AND ($2::integer IS NULL OR result.session_url_id = $2)
 				ORDER BY result.session_url_id, result.record_id
 			)SQL",
 				std::move( record_bindings ) )
 			.rows< SessionUrlID, RecordID, std::optional< std::int64_t >, std::optional< bool > >()
 	};
-	co_await transaction.commit();
-
 	for ( const auto& [ item, record, imported_time, existing ] : records )
 	{
 		const auto entry { std::ranges::lower_bound( work, item, {}, &DownloadSessionWorkStatus::id ) };
 		entry->record_ids.push_back( { record, imported_time, existing } );
 	}
 
+	co_return work;
+}
+
+runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
+	DBContext& db,
+	const DownloadSessionID id,
+	const bool show_urls )
+{
+	if ( !show_urls )
+	{
+		auto sessions { co_await readSessionStatus( db, id, true ) };
+		if ( sessions.empty() ) co_return std::nullopt;
+
+		co_return DownloadSessionDetails { std::move( sessions.front() ), std::nullopt };
+	}
+
+	auto transaction { co_await db.transaction() };
+	co_await transaction.query( "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" ).result();
+	auto sessions { co_await readSessionStatus( transaction, id, true ) };
+	if ( sessions.empty() ) co_return std::nullopt;
+
+	auto work { co_await readDownloadSessionWork( transaction, id, std::nullopt ) };
+	co_await transaction.commit();
 	co_return DownloadSessionDetails { std::move( sessions.front() ), std::move( work ) };
+}
+
+runtime::Task< std::optional< DownloadSessionWorkStatus > > downloadSessionItem(
+	DBContext& db,
+	const DownloadSessionID session,
+	const SessionUrlID item )
+{
+	auto transaction { co_await db.transaction() };
+	co_await transaction.query( "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" ).result();
+	auto work { co_await readDownloadSessionWork( transaction, session, item ) };
+	co_await transaction.commit();
+	if ( work.empty() ) co_return std::nullopt;
+
+	co_return std::move( work.front() );
+}
+
+runtime::Task< std::optional< std::vector< DownloadSessionUrl > > > downloadSessionUrls(
+	DBContext& db,
+	const DownloadSessionID id )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+				SELECT work.session_url_id, work.url
+				FROM download_sessions AS session
+				LEFT JOIN session_urls_status AS work
+				    ON work.session_id = session.session_id AND work.url IS NOT NULL
+				WHERE session.session_id = $1
+				ORDER BY work.session_url_id
+				)SQL",
+				std::move( bindings ) )
+			.rows< std::optional< SessionUrlID >, std::optional< std::string > >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	std::vector< DownloadSessionUrl > urls;
+	urls.reserve( rows.size() );
+	for ( auto [ item, url ] : rows )
+	{
+		if ( item && url ) urls.push_back( { *item, std::move( *url ) } );
+	}
+
+	co_return urls;
+}
+
+runtime::Task< std::optional< std::vector< DownloadSessionError > > > downloadSessionErrors(
+	DBContext& db,
+	const DownloadSessionID id )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+				SELECT work.session_url_id, work.url, work.error_message
+				FROM download_sessions AS session
+				LEFT JOIN session_urls_status AS work
+				    ON work.session_id = session.session_id AND work.status = 'failed_error'
+				WHERE session.session_id = $1
+				ORDER BY work.session_url_id
+				)SQL",
+				std::move( bindings ) )
+			.rows< std::optional< SessionUrlID >, std::optional< std::string >, std::optional< std::string > >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	std::vector< DownloadSessionError > errors;
+	errors.reserve( rows.size() );
+	for ( auto [ item, url, error ] : rows )
+	{
+		if ( item ) errors.push_back( { *item, std::move( url ), std::move( error ) } );
+	}
+
+	co_return errors;
 }
 
 runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBContext& db )
@@ -328,7 +419,7 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 		co_await transaction
 			.query( R"SQL(
 			SELECT session_id, session_url_id, url, parent_id, tags::text, generator_invocation::text, url_import::text,
-			       subscriptions.subscription_id
+			       subscriptions.subscription_id, COALESCE(subscriptions.initial_sync_complete, false)
 			FROM session_urls_status
 			LEFT JOIN subscriptions USING (session_id)
 			WHERE status = 'pending'
@@ -342,12 +433,14 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 				std::optional< std::string >,
 				std::optional< std::string >,
 				std::optional< std::string >,
-				std::optional< SubscriptionID > >()
+				std::optional< SubscriptionID >,
+				bool >()
 	};
 	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
 	std::vector< PendingDownloadWork > work;
 	work.reserve( rows.size() );
-	for ( const auto& [ session, id, url, parent, stored_tags, stored_generator, stored_import, subscription ] : rows )
+	for ( const auto& [ session, id, url, parent, stored_tags, stored_generator, stored_import, subscription, synced ] :
+	      rows )
 	{
 		Json::Value tags;
 		if ( stored_tags ) tags = parseStoredJson( *reader, *stored_tags );
@@ -366,7 +459,8 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 			  std::move( tags ),
 			  std::move( generator ),
 			  std::move( url_import ),
-			  subscription } );
+			  subscription,
+			  synced } );
 	}
 
 	co_await transaction.commit();
@@ -416,16 +510,20 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 			.query(
 				R"SQL(
 				WITH parent AS (
-					SELECT session_id, session_url_id
+						SELECT session_id, session_url_id
 					FROM session_urls_status
 					WHERE session_id = $1 AND session_url_id = $2 AND status = 'active'
 				), inserted AS (
-					INSERT INTO session_urls_status (session_id, parent_id, url, tags, url_import)
-					SELECT session_id, session_url_id, $3, $4::jsonb, $5::jsonb FROM parent
-					ON CONFLICT (parent_id, md5(url), md5(url_import::text)) WHERE url_import IS NOT NULL DO NOTHING
+						INSERT INTO session_urls_status (session_id, parent_id, url, tags, url_import)
+						SELECT session_id, session_url_id, $3, $4::jsonb, $5::jsonb
+					FROM parent
+					WHERE true
+					ON CONFLICT (parent_id, md5(url), md5(url_import::text)) WHERE url_import IS NOT NULL
+						DO UPDATE SET status = 'pending', finished_at = NULL, error_message = NULL
+						WHERE session_urls_status.status IN ('failed_error', 'canceled')
 					RETURNING session_url_id
 				)
-				SELECT inserted.session_url_id FROM parent LEFT JOIN inserted ON true
+					SELECT inserted.session_url_id FROM parent LEFT JOIN inserted ON true
 			)SQL",
 				std::move( bindings ) )
 			.rows< std::optional< SessionUrlID > >()
@@ -440,12 +538,32 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	};
 }
 
-runtime::Task< std::expected< PendingDownloadWork, RetryDownloadUrlError > > retryDownloadUrl(
+runtime::Task< bool > lockIdleDownloadSession( DBTransaction& transaction, const DownloadSessionID session )
+{
+	DBBindings bindings;
+	bindings.bind( session );
+	co_await transaction
+		.query( "SELECT session_id FROM download_sessions WHERE session_id = $1 FOR NO KEY UPDATE", bindings )
+		.result();
+
+	const auto rows {
+		co_await transaction
+			.query(
+				"SELECT NOT EXISTS (SELECT 1 FROM session_urls_status WHERE session_id = $1 "
+				"AND status IN ('pending', 'active'))",
+				std::move( bindings ) )
+			.rows< bool >()
+	};
+	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task< std::expected< PendingDownloadWork, RetryDownloadWorkError > > retryDownloadWork(
 	DBContext& db,
 	const DownloadSessionID session,
 	const SessionUrlID id )
 {
 	auto transaction { co_await db.transaction() };
+
 	DBBindings bindings;
 	bindings.bind( session );
 	bindings.bind( id );
@@ -453,24 +571,33 @@ runtime::Task< std::expected< PendingDownloadWork, RetryDownloadUrlError > > ret
 		co_await transaction
 			.query(
 				R"SQL(
-				SELECT url, parent_id, tags::text, url_import::text, status = 'failed_error'
-				FROM session_urls_status
-				WHERE session_id = $1 AND session_url_id = $2 AND url IS NOT NULL
-				  AND EXISTS (SELECT 1 FROM download_sessions WHERE session_id = $1 AND NOT subscription)
-				FOR UPDATE
+					SELECT work.url, work.parent_id, work.tags::text, work.url_import::text,
+					       work.generator_invocation::text, sub.subscription_id, COALESCE(sub.initial_sync_complete, false),
+					       (work.url IS NOT NULL OR work.generator_invocation IS NOT NULL)
+					       AND CASE WHEN work.url_import IS NULL THEN work.status IN ('completed', 'failed_error', 'canceled')
+					                ELSE work.status = 'failed_error' END
+					FROM session_urls_status AS work
+					LEFT JOIN subscriptions AS sub USING (session_id)
+					WHERE work.session_id = $1 AND work.session_url_id = $2
+					FOR NO KEY UPDATE OF work
 			)SQL",
 				bindings )
 			.rows<
-				std::string,
+				std::optional< std::string >,
 				std::optional< SessionUrlID >,
 				std::optional< std::string >,
 				std::optional< std::string >,
+				std::optional< std::string >,
+				std::optional< SubscriptionID >,
+				bool,
 				bool >()
 	};
-	if ( rows.empty() ) co_return std::unexpected { RetryDownloadUrlError::missing_url };
+	if ( rows.empty() ) co_return std::unexpected { RetryDownloadWorkError::missing_item };
 
-	auto [ url, parent, stored_tags, stored_import, failed ] { rows.row( 0 ) };
-	if ( !failed ) co_return std::unexpected { RetryDownloadUrlError::not_failed };
+	auto [ url, parent, stored_tags, stored_import, stored_generator, subscription, synced, retryable ] {
+		rows.row( 0 )
+	};
+	if ( !retryable ) co_return std::unexpected { RetryDownloadWorkError::not_retryable };
 
 	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
 	Json::Value tags;
@@ -478,6 +605,9 @@ runtime::Task< std::expected< PendingDownloadWork, RetryDownloadUrlError > > ret
 
 	Json::Value url_import;
 	if ( stored_import ) url_import = parseStoredJson( *reader, *stored_import );
+
+	std::optional< downloader::GeneratorInvocation > generator;
+	if ( stored_generator ) generator = readGenerator( parseStoredJson( *reader, *stored_generator ) );
 
 	co_await transaction
 		.query(
@@ -490,7 +620,15 @@ runtime::Task< std::expected< PendingDownloadWork, RetryDownloadUrlError > > ret
 		.result();
 	co_await transaction.commit();
 	co_return PendingDownloadWork {
-		session, id, std::move( url ), parent, std::move( tags ), std::nullopt, std::move( url_import )
+		session,
+		id,
+		url.value_or( "" ),
+		parent,
+		std::move( tags ),
+		std::move( generator ),
+		std::move( url_import ),
+		subscription,
+		synced
 	};
 }
 
@@ -509,25 +647,111 @@ runtime::Task<> requeueDownloadWork( DBContext& db, const DownloadSessionID sess
 		.result();
 }
 
-runtime::Task<> addDownloadSessionRecord(
+runtime::Task< bool > addDownloadSessionRecord(
 	DBContext& db,
 	const SessionUrlID item,
 	const RecordID record,
-	const bool existing )
+	const bool existing,
+	const std::optional< std::chrono::system_clock::time_point > posted_at )
+{
+	auto transaction { co_await db.transaction() };
+	DBBindings item_bindings;
+	item_bindings.bind( item );
+	co_await transaction
+		.query(
+			"SELECT session_id FROM download_sessions JOIN session_urls_status USING (session_id) "
+			"WHERE session_url_id = $1 FOR NO KEY UPDATE OF download_sessions",
+			item_bindings )
+		.result();
+
+	item_bindings.bind( record );
+	item_bindings.bind( existing );
+	item_bindings.bind( filesystem::toMicroseconds( posted_at ) );
+	const auto rows {
+		co_await transaction
+			.query(
+				R"SQL(
+				WITH current_work AS (
+				    SELECT session_id FROM session_urls_status WHERE session_url_id = $1
+				)
+				INSERT INTO session_url_records (session_url_id, record_id, imported_time, existing, posted_at)
+				SELECT $1, $2, file.cluster_store_time, $3,
+				       TIMESTAMP 'epoch' + $4::bigint * INTERVAL '1 microsecond'
+				FROM current_work
+				LEFT JOIN file_info AS file ON file.record_id = $2
+				WHERE NOT EXISTS (
+				    SELECT 1 FROM session_urls_status AS work
+				    JOIN session_url_records AS result USING (session_url_id)
+				    WHERE work.session_id = current_work.session_id AND result.record_id = $2
+				)
+				ON CONFLICT (session_url_id, record_id) DO NOTHING
+				RETURNING record_id
+				)SQL",
+				std::move( item_bindings ) )
+			.rows< RecordID >()
+	};
+	co_await transaction.commit();
+	co_return !rows.empty();
+}
+
+runtime::Task< std::optional< RecordID > > findDownloadSessionRecordByHash(
+	DBContext& db,
+	const SessionUrlID item,
+	const SHA256& hash )
 {
 	DBBindings bindings;
 	bindings.bind( item );
-	bindings.bind( record );
-	bindings.bind( existing );
-	co_await db
-		.query(
-			R"SQL(
-				INSERT INTO session_url_records (session_url_id, record_id, imported_time, existing)
-				VALUES ($1, $2, (SELECT cluster_store_time FROM file_info WHERE record_id = $2), $3)
-				ON CONFLICT (session_url_id, record_id) DO NOTHING
-			)SQL",
-			std::move( bindings ) )
-		.result();
+	bindings.bind( std::vector< std::byte > { hash.data().begin(), hash.data().end() } );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+				SELECT result.record_id
+				FROM session_urls_status AS current_work
+				JOIN session_urls_status AS work USING (session_id)
+				JOIN session_url_records AS result ON result.session_url_id = work.session_url_id
+				JOIN records AS record ON record.record_id = result.record_id
+				WHERE current_work.session_url_id = $1 AND record.sha256 = $2
+				LIMIT 1
+				)SQL",
+				std::move( bindings ) )
+			.rows< RecordID >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task< bool > downloadSessionHasLinkedUrl(
+	DBContext& db,
+	const SessionUrlID item,
+	std::vector< std::string > spellings )
+{
+	DBBindings bindings;
+	bindings.bind( item );
+	bindings.bind( std::move( spellings ) );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+				SELECT EXISTS (
+				    SELECT 1
+				    FROM session_urls_status AS work
+				    JOIN session_url_records AS result USING (session_url_id)
+				    WHERE work.session_id = (SELECT session_id FROM session_urls_status WHERE session_url_id = $1)
+				      AND (md5(work.url) = ANY (ARRAY(SELECT md5(spelling) FROM unnest($2::text[]) AS spelling))
+				           OR EXISTS (
+				               SELECT 1 FROM urls
+				               JOIN url_mappings USING (url_id)
+				               WHERE urls.url_type = 'file' AND urls.url = ANY ($2::text[])
+				                 AND url_mappings.record_id = result.record_id
+				           ))
+				)
+				)SQL",
+				std::move( bindings ) )
+			.rows< bool >()
+	};
+	co_return std::get< 0 >( rows.row( 0 ) );
 }
 
 runtime::Task<> finishDownloadWork(

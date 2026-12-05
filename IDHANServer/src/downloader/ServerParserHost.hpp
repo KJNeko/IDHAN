@@ -28,6 +28,7 @@ using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Va
 	std::shared_ptr< ServerParserValues > values,
 	SessionUrlID item,
 	ServerParserFollow follow,
-	Json::Value inherited_tags );
+	Json::Value inherited_tags,
+	bool is_subscription );
 
 } // namespace idhan::downloader

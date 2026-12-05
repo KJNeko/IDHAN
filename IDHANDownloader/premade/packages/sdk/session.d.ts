@@ -1,3 +1,5 @@
+import type {UrlState} from "./url-state.js";
+
 export interface ImportOutcome {
 	readonly existing: boolean;
 }
@@ -76,6 +78,15 @@ export interface DomainContext {
 
 /** Bound to one URL invocation, including after awaits. */
 export interface Session extends DomainContext {
+	/** True for a scheduled subscription check after the subscription's first complete sync. */
+	readonly isSubscription: boolean;
+
+	/** True when this session has already queued the URL, in this check or an earlier one. */
+	seenUrl(url: string): Promise<boolean>;
+
+	/** What the database knows about the URL, regardless of which session found it. */
+	urlInfo(url: string): Promise<UrlState>;
+
 	request(options: RequestOptions): Promise<TextResponse>;
 
 	/** Uses this invocation's host even when called by a retained parser method. */

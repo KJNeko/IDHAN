@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -17,6 +18,7 @@ struct DueSubscription
 	std::string origin;
 	std::string parameters;
 	std::optional< DownloadSessionID > session_id;
+	bool initial_sync_complete;
 };
 
 struct SubscriptionStatus
@@ -53,8 +55,14 @@ enum class SubscriptionRunRequest
 	DBTransaction& transaction,
 	SubscriptionID id,
 	std::string error );
-[[nodiscard]] runtime::Task<> finishSubscriptionRun( DBContext& db, SubscriptionID id );
-[[nodiscard]] runtime::Task< SubscriptionRunRequest > requestSubscriptionRun( DBContext& db, SubscriptionID id );
+[[nodiscard]] runtime::Task<> finishSubscriptionRun( DBContext& db, SubscriptionID id, std::chrono::days dead_after );
+[[nodiscard]] runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
+	DBContext& db,
+	SubscriptionID id,
+	bool force_sync );
 [[nodiscard]] runtime::Task< std::vector< SubscriptionStatus > > subscriptionStatus( DBContext& db );
+[[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionError > > > subscriptionErrors(
+	DBContext& db,
+	SubscriptionID id );
 
 } // namespace idhan::db

@@ -85,6 +85,8 @@ scan_concurrency = 12
 [subscriptions]
 # Maximum concurrent subscription runs, from 1 to 100.
 max_running = 4
+# Days since the newest post before a fully synced subscription is marked dead and no longer scheduled.
+dead_after_days = 365
 
 [parser.cbz]
 #guess_with_extension = true

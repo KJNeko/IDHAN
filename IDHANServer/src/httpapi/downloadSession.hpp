@@ -49,6 +49,11 @@ struct GetDownloaderSessionQuery
 	bool show_urls { true };
 };
 
+struct RunSubscriptionQuery
+{
+	bool force_sync { false };
+};
+
 struct DownloaderSessionStatusResponse
 {
 	DownloadSessionID id;
@@ -119,6 +124,7 @@ struct SubscriptionStatusResponse
 };
 
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept;
+[[nodiscard]] http::HTTPTask< std::optional< std::string > > downloadUrlComparisonKey( std::string normalized_url );
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/sessions/create"}]]
@@ -140,6 +146,7 @@ addDownloaderSessionWork( http::RequestContext context, http::JsonBody< AddDownl
 
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/session/{id}/urls/{url_id}/retry"}]]
 [[= http::Group{"Downloader"}]]
+[[= http::Description{"Queues a finished parser item or a failed file import again using the existing work item and its saved inputs."}]]
 [[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
 [[= http::Validation< http::validation::PositiveInteger< SessionUrlID > >{"url_id"}]]
 [[= http::Output< http::ErrorResponse >{404}]]
@@ -163,6 +170,31 @@ listDownloaderSessions( db::DBContext& db, http::Query< ListDownloaderSessionsQu
 http::HTTPTask< http::JsonResult< DownloaderSessionDetailsResponse > > getDownloaderSession(
 	db::DBContext& db, http::RequestContext context, http::Query< GetDownloaderSessionQuery > query );
 
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/downloader/session/{id}/urls"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Lists URL work items and their IDs for a download session."}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionUrl > > >
+listDownloaderSessionUrls( db::DBContext& db, http::RequestContext context );
+
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/downloader/session/{id}/errors"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Lists failed work items in a download session, including their IDs, URLs, and error messages."}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > >
+listDownloaderSessionErrors( db::DBContext& db, http::RequestContext context );
+
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/downloader/session/{id}/urls/{url_id}"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Returns a session work item, including its status, completion time, error, and record IDs. Timestamps are Unix seconds."}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+[[= http::Validation< http::validation::PositiveInteger< SessionUrlID > >{"url_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< http::JsonResult< DownloaderSessionWorkResponse > >
+getDownloaderSessionItem( db::DBContext& db, http::RequestContext context );
+
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/downloader/generators"}]]
 [[= http::Group{"Downloader"}]]
 [[= http::Output< http::ErrorResponse >{503}]]
@@ -173,14 +205,23 @@ http::HTTPTask< http::JsonResult< std::vector< DownloaderGeneratorResponse > > >
 [[= http::Description{"Lists saved subscriptions and their download session and scheduling status. Timestamps are Unix seconds."}]]
 http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > listSubscriptions( db::DBContext& db );
 
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions/{subscription_id}/errors"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Lists failed work items from the subscription's download session. Returns an empty list if it has no session."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionID > >{"subscription_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > >
+listSubscriptionErrors( db::DBContext& db, http::RequestContext context );
+
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/subscriptions/{subscription_id}/run"}]]
 [[= http::Group{"Subscriptions"}]]
-[[= http::Description{"Queues a subscription check under the normal concurrency limit."}]]
+[[= http::Description{"Queues a subscription check and clears its dead status. Set force_sync to run it in first-sync mode."}]]
 [[= http::Validation< http::validation::PositiveInteger< SubscriptionID > >{"subscription_id"}]]
 [[= http::Output< http::ErrorResponse >{404}]]
 [[= http::Output< http::ErrorResponse >{409}]]
 [[= http::Output< http::ErrorResponse >{503}]]
-http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > runSubscription( http::RequestContext context );
+http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > >
+runSubscription( http::RequestContext context, http::Query< RunSubscriptionQuery > query );
 // clang-format on
 
 } // namespace idhan::httpapi

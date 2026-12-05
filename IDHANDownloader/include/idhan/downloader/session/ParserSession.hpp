@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
+#include "idhan/downloader/bindings/reflect/GetSet.hpp"
 #include "idhan/downloader/bindings/reflect/Method.hpp"
 #include "idhan/downloader/handles/JSObject.hpp"
 
@@ -36,6 +37,8 @@ class ParserSession
 
   public:
 
+	[[= js::Getter( "isSubscription" )]] bool m_is_subscription;
+
 	ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url );
 
 	[[= js::Method( "request" )]] js::JSValueHandle request( js::JSValueHandle options ) const;
@@ -47,6 +50,10 @@ class ParserSession
 	[[= js::Method( "delay" )]] folly::coro::Task<> delay( std::int64_t milliseconds ) const;
 
 	[[= js::Method( "queueFollow" )]] js::JSValueHandle queueFollow( js::JSValueHandle options ) const;
+
+	[[= js::Method( "seenUrl" )]] js::JSValueHandle seenUrl( const js::JSObject& receiver, std::string url ) const;
+
+	[[= js::Method( "urlInfo" )]] js::JSValueHandle urlInfo( const js::JSObject& receiver, std::string url ) const;
 
 	[[= js::Method( "downloadFile" )]] js::JSValueHandle downloadFile(
 		const js::JSObject& receiver,

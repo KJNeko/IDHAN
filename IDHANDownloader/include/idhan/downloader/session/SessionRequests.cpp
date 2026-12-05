@@ -151,7 +151,7 @@ std::optional< std::chrono::system_clock::time_point > sensibleFileTime(
 	return std::min( *time, now - newest_margin );
 }
 
-static std::optional< std::chrono::system_clock::time_point > postTime( const Json::Value& description )
+std::optional< std::chrono::system_clock::time_point > importPostTime( const Json::Value& description )
 {
 	if ( !description.isObject() ) return std::nullopt;
 
@@ -164,10 +164,7 @@ static std::optional< std::chrono::system_clock::time_point > postTime( const Js
 
 folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file )
 {
-	const auto posted { postTime( file.metadata ) };
-	file.source_time = file.remote_mtime;
-	const bool post_is_older { posted && ( !file.source_time || *posted < *file.source_time ) };
-	if ( post_is_older ) file.source_time = posted;
+	file.posted_at = importPostTime( file.metadata );
 
 	auto outcome { co_await host->importFile( std::move( file ) ) };
 	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
@@ -184,7 +181,7 @@ folly::coro::Task<> importUrl(
 	if ( cancellation.isCancellationRequested() ) throw folly::OperationCancelled {};
 
 	auto source_url { job.request.url };
-	if ( co_await host->reuseUrlImport( source_url, job.metadata ) ) co_return;
+	if ( co_await host->reuseUrlImport( source_url, job.metadata, importPostTime( job.metadata ) ) ) co_return;
 
 	const auto response { co_await folly::coro::co_withCancellation(
 		cancellation, receive( std::move( network ), std::move( job.request ), host->userAgent(), false ) ) };

@@ -36,19 +36,24 @@ static runtime::Task<> associateUrls(
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
 	std::vector< std::string > urls;
-	const auto append = [ &urls ]( const Json::Value& value, const std::string_view field )
+	const auto append = [ &urls ]( const Json::Value& value, const std::string_view field, const bool post = false )
 	{
 		if ( !value.isString() ) return;
 
 		const auto url { parseHttpUrl( value.asString(), nullptr, field ) };
 		urls.emplace_back( url.get_href() );
+		if ( post )
+		{
+			auto normalized { helpers::normalizeUrlSync( url.get_href() ) };
+			if ( normalized && *normalized != url.get_href() ) urls.push_back( std::move( *normalized ) );
+		}
 	};
 
 	const auto& associated { metadata[ "urls" ] };
 	if ( associated.isArray() )
 	{
 		for ( const auto& entry : associated )
-			if ( entry.isObject() ) append( entry[ "url" ], "metadata.urls[].url" );
+			if ( entry.isObject() ) append( entry[ "url" ], "metadata.urls[].url", entry[ "type" ] == "post" );
 	}
 
 	const auto& discovered { metadata[ "discoveredUrls" ] };
@@ -142,14 +147,19 @@ struct UrlImportState
 	std::optional< RecordID > present_record;
 };
 
-static runtime::Task< UrlImportState > inspectUrlImport( db::DBContext& db, const std::string& url )
+static std::vector< std::string > urlSpellings( const std::string& url )
 {
 	std::vector< std::string > spellings { url };
 	if ( auto normalized { helpers::normalizeUrlSync( url ) }; normalized && *normalized != url )
 		spellings.push_back( std::move( *normalized ) );
 
+	return spellings;
+}
+
+static runtime::Task< UrlImportState > inspectUrlImport( db::DBContext& db, const std::string& url )
+{
 	UrlImportState state {};
-	for ( auto& spelling : spellings )
+	for ( auto& spelling : urlSpellings( url ) )
 	{
 		const auto found { co_await db::recordsForUrl( db, std::move( spelling ) ) };
 		if ( !found.type ) continue;
@@ -188,12 +198,14 @@ class ServerParserHost final : public ParserHost
 	SessionUrlID m_item;
 	ServerParserFollow m_follow;
 	Json::Value m_inherited_tags;
+	bool m_is_subscription;
 
 	folly::coro::Task< ImportOutcome > finishImport(
 		RecordID record,
 		bool existing,
 		Json::Value metadata,
 		const std::string& source_url,
+		std::optional< std::chrono::system_clock::time_point > posted_at,
 		std::optional< std::chrono::system_clock::time_point > source_time );
 
   public:
@@ -203,15 +215,42 @@ class ServerParserHost final : public ParserHost
 		std::shared_ptr< ServerParserValues > values,
 		const SessionUrlID item,
 		ServerParserFollow follow,
-		Json::Value inherited_tags ) :
+		Json::Value inherited_tags,
+		const bool is_subscription ) :
 	  m_db( db ),
 	  m_values( std::move( values ) ),
 	  m_item( item ),
 	  m_follow( std::move( follow ) ),
-	  m_inherited_tags( std::move( inherited_tags ) )
+	  m_inherited_tags( std::move( inherited_tags ) ),
+	  m_is_subscription( is_subscription )
 	{}
 
 	[[nodiscard]] std::string userAgent() const override { return "IDHANDownloader"; }
+
+	[[nodiscard]] bool isSubscription() const override { return m_is_subscription; }
+
+	folly::coro::Task< bool > seenUrl( std::string url ) override
+	{
+		db::DBBindings bindings {};
+		bindings.bind( m_item );
+		bindings.bind( urlSpellings( url ) );
+		const auto rows {
+			co_await m_db
+				.query(
+					//language=postgresql
+					R"SQL(
+						SELECT EXISTS (
+						    SELECT 1
+						    FROM session_urls_status AS seen
+						    WHERE seen.session_id = (SELECT session_id FROM session_urls_status WHERE session_url_id = $1)
+						      AND md5(seen.url) = ANY (ARRAY(SELECT md5(spelling) FROM unnest($2::text[]) AS spelling))
+						)
+					)SQL",
+					std::move( bindings ) )
+				.rows< bool >()
+		};
+		co_return std::get< 0 >( rows.row( 0 ) );
+	}
 
 	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
 	{
@@ -258,7 +297,9 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
 	{
-		return m_follow( std::move( url ), std::move( tags ), {} );
+		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, urlSpellings( url ) ) ) co_return;
+
+		co_await m_follow( std::move( url ), std::move( tags ), Json::Value {} );
 	}
 
 	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
@@ -274,6 +315,12 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task< bool > queueUrlImport( const UrlImport& job ) override
 	{
+		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, urlSpellings( job.request.url ) ) )
+		{
+			if ( co_await reuseUrlImport( job.request.url, job.metadata, importPostTime( job.metadata ) ) )
+				co_return true;
+		}
+
 		Json::Value headers { Json::arrayValue };
 		for ( const auto& [ name, value ] : job.request.headers )
 		{
@@ -291,12 +338,17 @@ class ServerParserHost final : public ParserHost
 		co_return true;
 	}
 
-	folly::coro::Task< bool > reuseUrlImport( const std::string& url, const Json::Value& metadata ) override
+	folly::coro::Task< bool > reuseUrlImport(
+		const std::string& url,
+		const Json::Value& metadata,
+		const std::optional< std::chrono::system_clock::time_point > posted_at ) override
 	{
 		const auto state { co_await inspectUrlImport( m_db, url ) };
 		if ( !state.present_record ) co_return false;
 
-		const auto outcome { co_await finishImport( *state.present_record, true, metadata, url, std::nullopt ) };
+		const auto outcome {
+			co_await finishImport( *state.present_record, true, metadata, url, posted_at, posted_at )
+		};
 		if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
 		co_return true;
@@ -324,11 +376,16 @@ class ServerParserHost final : public ParserHost
 		if ( !body_e.has_value() ) throw std::runtime_error { body_e.error() };
 
 		auto& body { body_e.value() };
+		const auto hash { body.hash() };
+		if ( const auto record { co_await db::findDownloadSessionRecordByHash( m_db, m_item, hash ) } )
+		{
+			co_return co_await finishImport(
+				*record, true, std::move( file.metadata ), file.source_url, file.posted_at, file.sourceTime() );
+		}
+
 		auto imported_e { co_await imports::importFile(
 			body.bytes(),
-			body.descriptor(),
-			body.hash(),
-			std::move( file.filename ),
+			body.descriptor(), hash, std::move( file.filename ),
 			false,
 			file.remote_mtime,
 			m_db ) };
@@ -344,7 +401,8 @@ class ServerParserHost final : public ParserHost
 			imported.status == Exists,
 			std::move( file.metadata ),
 			file.source_url,
-			file.source_time );
+			file.posted_at,
+			file.sourceTime() );
 	}
 };
 
@@ -353,10 +411,11 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	const bool existing,
 	Json::Value metadata,
 	const std::string& source_url,
+	const std::optional< std::chrono::system_clock::time_point > posted_at,
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
-	ImportOutcome outcome { .existing = existing, .record_id = record };
-	co_await db::addDownloadSessionRecord( m_db, m_item, record, existing );
+	const bool linked { co_await db::addDownloadSessionRecord( m_db, m_item, record, existing, posted_at ) };
+	ImportOutcome outcome { .existing = existing || !linked, .record_id = record };
 
 	try
 	{
@@ -393,10 +452,11 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	std::shared_ptr< ServerParserValues > values,
 	const SessionUrlID item,
 	ServerParserFollow follow,
-	Json::Value inherited_tags )
+	Json::Value inherited_tags,
+	const bool is_subscription )
 {
 	return std::make_shared< ServerParserHost >(
-		db, std::move( values ), item, std::move( follow ), std::move( inherited_tags ) );
+		db, std::move( values ), item, std::move( follow ), std::move( inherited_tags ), is_subscription );
 }
 
 } // namespace idhan::downloader

@@ -348,6 +348,11 @@ function creatorTags(post: Post, types: ReadonlyMap<string, number>): string[] {
 	return tagNames(post).filter(name => types.get(name) === 1).map(name => `creator:${name}`);
 }
 
+async function unseenPosts(session: Session, site: URL, posts: readonly Post[]): Promise<Post[]> {
+	const seen = await Promise.all(posts.map(post => session.seenUrl(new URL(post.file_url, site).href)));
+	return posts.filter((_, index) => !seen[index]);
+}
+
 async function importPosts(
 	context: Session,
 	site: URL,
@@ -368,7 +373,8 @@ async function importPosts(
 		const id = String(post.id);
 		const source = postUrl(site, id);
 		const file = new URL(post.file_url, site);
-		const discoveredUrls = collectHttpUrls((post.source ?? "").split(SOURCE_SEPARATOR));
+		const sourceUrls = (post.source ?? "").split(SOURCE_SEPARATOR).filter(url => !/^file:/i.test(url));
+		const discoveredUrls = collectHttpUrls(sourceUrls);
 
 		if (followSource) {
 			for (const url of discoveredUrls) {
@@ -445,6 +451,17 @@ export default class Gelbooru {
 
 	@option(
 		{
+			type: "number",
+			default: 20,
+			minimum: 1,
+			integer: true,
+			description: "During a subscription check, stop after the page where this many posts were already seen.",
+		}
+	)
+	accessor seenStopCount = 20;
+
+	@option(
+		{
 			type: "string[]",
 			default: [],
 			description: "Tags excluded by the site's blacklist cookie.",
@@ -490,15 +507,21 @@ export default class Gelbooru {
 			const body = await requestApi<APIRecords<Post>>(session, url, "Gelbooru post API");
 			const posts = records(body, "post");
 			before = olderPostCursor(posts, before);
+			const unseen = session.isSubscription ? await unseenPosts(session, site, posts) : posts;
 			await importPosts(
 				session,
 				site,
 				auth,
-				posts,
+				unseen,
 				this.followSource
 			);
 
 			if (posts.length < POST_PAGE_SIZE) {
+				return;
+			}
+
+			const seenCount = posts.length - unseen.length;
+			if (seenCount >= this.seenStopCount) {
 				return;
 			}
 

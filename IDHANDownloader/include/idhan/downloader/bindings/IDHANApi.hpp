@@ -8,6 +8,7 @@
 #include <string>
 
 #include "idhan/downloader/handles/JSException.hpp"
+#include "quickjs.h"
 
 namespace idhan::js
 {
@@ -26,6 +27,8 @@ struct UrlLookupState
 	bool imported {};
 	bool previously_imported {};
 };
+
+JSValue convertFromNative( JSContext* ctx, UrlLookupState&& state );
 
 using UrlStateLookup = std::function< folly::coro::Task< UrlLookupState >( std::string ) >;
 

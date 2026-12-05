@@ -26,8 +26,14 @@ struct ParserImport
 	std::string filename;
 	Json::Value metadata;
 	std::string source_url {};
-	std::optional< std::chrono::system_clock::time_point > source_time {};
+	std::optional< std::chrono::system_clock::time_point > posted_at {};
 	std::optional< std::chrono::system_clock::time_point > remote_mtime {};
+
+	[[nodiscard]] std::optional< std::chrono::system_clock::time_point > sourceTime() const
+	{
+		const bool post_is_older { posted_at && ( !remote_mtime || *posted_at < *remote_mtime ) };
+		return post_is_older ? posted_at : remote_mtime;
+	}
 };
 
 struct ImportOutcome
@@ -67,9 +73,16 @@ class ParserHost
 	[[nodiscard]] virtual Json::Value options( std::string_view parser ) = 0;
 	[[nodiscard]] virtual folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) = 0;
 
+	[[nodiscard]] virtual bool isSubscription() const { return false; }
+
+	[[nodiscard]] virtual folly::coro::Task< bool > seenUrl( std::string ) { co_return false; }
+
 	[[nodiscard]] virtual folly::coro::Task< bool > queueUrlImport( const UrlImport& ) { co_return false; }
 
-	[[nodiscard]] virtual folly::coro::Task< bool > reuseUrlImport( const std::string&, const Json::Value& )
+	[[nodiscard]] virtual folly::coro::Task< bool > reuseUrlImport(
+		const std::string&,
+		const Json::Value&,
+		std::optional< std::chrono::system_clock::time_point > )
 	{
 		co_return false;
 	}

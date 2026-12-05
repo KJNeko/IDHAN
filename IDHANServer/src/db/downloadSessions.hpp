@@ -2,6 +2,7 @@
 
 #include <json/json.h>
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "IDHANTypes.hpp"
+#include "idhan/SHA256.hpp"
 #include "idhan/downloader/GeneratorInvocation.hpp"
 #include "idhan/runtime/Task.hpp"
 
@@ -34,12 +36,13 @@ struct PendingDownloadWork
 	std::optional< downloader::GeneratorInvocation > generator {};
 	Json::Value url_import {};
 	std::optional< SubscriptionID > subscription {};
+	bool subscription_synced {};
 };
 
-enum class RetryDownloadUrlError
+enum class RetryDownloadWorkError
 {
-	missing_url,
-	not_failed
+	missing_item,
+	not_retryable
 };
 
 struct DownloadSessionStatus
@@ -81,6 +84,19 @@ struct DownloadSessionDetails
 	std::optional< std::vector< DownloadSessionWorkStatus > > work;
 };
 
+struct DownloadSessionUrl
+{
+	SessionUrlID id;
+	std::string url;
+};
+
+struct DownloadSessionError
+{
+	SessionUrlID id;
+	std::optional< std::string > url;
+	std::optional< std::string > error_message;
+};
+
 struct LearnedDownloadHost
 {
 	std::string parser;
@@ -98,6 +114,7 @@ struct LearnedDownloadHost
 	DBTransaction& transaction,
 	DownloadSessionID id,
 	DownloadSessionWork work );
+[[nodiscard]] runtime::Task< bool > lockIdleDownloadSession( DBTransaction& transaction, DownloadSessionID id );
 [[nodiscard]] runtime::Task< std::optional< std::vector< PendingDownloadWork > > > addDownloadSessionWork(
 	DBContext& db,
 	DownloadSessionID id,
@@ -109,6 +126,16 @@ struct LearnedDownloadHost
 	DBContext& db,
 	DownloadSessionID id,
 	bool show_urls );
+[[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionUrl > > > downloadSessionUrls(
+	DBContext& db,
+	DownloadSessionID id );
+[[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionError > > > downloadSessionErrors(
+	DBContext& db,
+	DownloadSessionID id );
+[[nodiscard]] runtime::Task< std::optional< DownloadSessionWorkStatus > > downloadSessionItem(
+	DBContext& db,
+	DownloadSessionID session,
+	SessionUrlID item );
 [[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBContext& db );
 [[nodiscard]] runtime::Task< bool > startDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
 [[nodiscard]] runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
@@ -118,15 +145,24 @@ struct LearnedDownloadHost
 	std::string url,
 	Json::Value tags,
 	Json::Value url_import );
-[[nodiscard]] runtime::Task< std::expected< PendingDownloadWork, RetryDownloadUrlError > > retryDownloadUrl(
+[[nodiscard]] runtime::Task< std::expected< PendingDownloadWork, RetryDownloadWorkError > > retryDownloadWork(
 	DBContext& db,
 	DownloadSessionID session,
 	SessionUrlID id );
-[[nodiscard]] runtime::Task<> addDownloadSessionRecord(
+[[nodiscard]] runtime::Task< bool > addDownloadSessionRecord(
 	DBContext& db,
 	SessionUrlID item,
 	RecordID record,
-	bool existing );
+	bool existing,
+	std::optional< std::chrono::system_clock::time_point > posted_at );
+[[nodiscard]] runtime::Task< std::optional< RecordID > > findDownloadSessionRecordByHash(
+	DBContext& db,
+	SessionUrlID item,
+	const SHA256& hash );
+[[nodiscard]] runtime::Task< bool > downloadSessionHasLinkedUrl(
+	DBContext& db,
+	SessionUrlID item,
+	std::vector< std::string > spellings );
 [[nodiscard]] runtime::Task<> finishDownloadWork(
 	DBContext& db,
 	DownloadSessionID session,
