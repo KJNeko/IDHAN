@@ -17,6 +17,7 @@ class DBContext;
 struct UrlRecordLookup
 {
 	std::optional< std::string > type {};
+	bool previously_imported {};
 	std::vector< RecordID > stored_record_ids {};
 };
 

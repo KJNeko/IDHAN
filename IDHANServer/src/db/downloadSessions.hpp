@@ -16,6 +16,7 @@ namespace idhan::db
 {
 
 class DBContext;
+class DBTransaction;
 
 struct DownloadSessionWork
 {
@@ -32,6 +33,7 @@ struct PendingDownloadWork
 	Json::Value tags;
 	std::optional< downloader::GeneratorInvocation > generator {};
 	Json::Value url_import {};
+	bool subscription {};
 };
 
 enum class RetryDownloadUrlError
@@ -92,6 +94,10 @@ struct LearnedDownloadHost
 [[nodiscard]] runtime::Task< DownloadSessionID > createDownloadSession(
 	DBContext& db,
 	std::optional< std::string > name );
+[[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > insertDownloadSessionWork(
+	DBTransaction& transaction,
+	DownloadSessionID id,
+	DownloadSessionWork work );
 [[nodiscard]] runtime::Task< std::optional< std::vector< PendingDownloadWork > > > addDownloadSessionWork(
 	DBContext& db,
 	DownloadSessionID id,

@@ -281,51 +281,62 @@ std::vector< GeneratorInfo > Downloader::generators() const
 
 GeneratorInvocation Downloader::resolveGenerator( GeneratorRequest request ) const
 {
-	std::unique_lock lock { m_state->registry_mutex };
-	const auto& parser { m_state->registry.requireParser( request.parser ) };
-	const auto& handler { parser.manifest.generatorHandler( request.generator ) };
-	const auto sites { m_state->registry.sitesFor( request.parser, request.generator ) };
-	lock.unlock();
-	if ( sites.empty() ) throw std::invalid_argument { "No sites are available for generator: " + request.generator };
+	const auto key { generatorKey( request.parser, request.generator ) };
+	auto invocation { resolveGenerator( key, std::move( request.params ), std::move( request.site_id ) ) };
+	if ( invocation.parser != request.parser || invocation.generator != request.generator )
+		throw std::invalid_argument { "Unknown generator: " + key };
 
-	auto origin { std::move( request.site_id ) };
+	return invocation;
+}
+
+GeneratorInvocation Downloader::resolveGenerator(
+	const std::string_view key,
+	GeneratorParameters parameters,
+	std::optional< std::string > origin ) const
+{
+	std::unique_lock lock { m_state->registry_mutex };
+	const auto [ parser, handler ] { m_state->registry.requireGenerator( key ) };
+	const auto sites { m_state->registry.sitesFor( parser.id, handler.m_id ) };
+	lock.unlock();
+	if ( sites.empty() ) throw std::invalid_argument { "No sites are available for generator: " + handler.m_id };
+
 	if ( !origin && sites.size() == 1 ) origin = sites.front();
 
-	if ( !origin ) throw std::invalid_argument { "A site_id is required for parser: " + request.parser };
+	if ( !origin ) throw std::invalid_argument { "A site_id is required for parser: " + parser.id };
 
 	if ( !std::ranges::contains( sites, *origin ) )
 		throw std::invalid_argument { "Unknown site for generator: " + *origin };
 
 	URLCaptures params;
-	for ( auto& [ key, value ] : request.params )
+	for ( auto& [ name, value ] : parameters )
 	{
 		const auto definition { std::ranges::find_if(
 			handler.m_parameters,
-			[ &key ]( const Parameter& parameter )
-			{ return std::visit( [ &key ]( const auto& entry ) { return entry.m_key == key; }, parameter ); } ) };
+			[ &name ]( const Parameter& parameter )
+			{ return std::visit( [ &name ]( const auto& entry ) { return entry.m_key == name; }, parameter ); } ) };
 		if ( definition == handler.m_parameters.end() )
-			throw std::invalid_argument { "Unknown generator parameter: " + key };
+			throw std::invalid_argument { "Unknown generator parameter: " + name };
 
 		if ( std::holds_alternative< StringParameter >( *definition ) )
 		{
 			auto* text { std::get_if< std::string >( &value ) };
-			if ( !text ) throw std::invalid_argument { "Expected a string for generator parameter: " + key };
+			if ( !text ) throw std::invalid_argument { "Expected a string for generator parameter: " + name };
 
-			if ( text->contains( '\0' ) ) throw std::invalid_argument { "Invalid generator parameter: " + key };
+			if ( text->contains( '\0' ) ) throw std::invalid_argument { "Invalid generator parameter: " + name };
 
-			params.emplace( key, std::move( *text ) );
+			params.emplace( name, std::move( *text ) );
 		}
 		else
 		{
 			const auto* number { std::get_if< std::int64_t >( &value ) };
-			if ( !number ) throw std::invalid_argument { "Expected an integer for generator parameter: " + key };
+			if ( !number ) throw std::invalid_argument { "Expected an integer for generator parameter: " + name };
 
-			params.emplace( key, std::to_string( *number ) );
+			params.emplace( name, std::to_string( *number ) );
 		}
 	}
 
 	ParserDispatcher::validateParameters( handler, params );
-	return { std::move( request.parser ), std::move( request.generator ), std::move( *origin ), std::move( params ) };
+	return { parser.id, handler.m_id, std::move( *origin ), std::move( params ) };
 }
 
 const ParserScript* Downloader::nextParser( const RoutedURL& routed ) const

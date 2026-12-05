@@ -18,6 +18,52 @@ void setDownloadSessionService( downloader::ServerDownloadSessions* service ) no
 	download_service = service;
 }
 
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > listSubscriptions( db::DBContext& db )
+{
+	auto rows { co_await db::subscriptionStatus( db ) };
+	std::vector< SubscriptionStatusResponse > result;
+	result.reserve( rows.size() );
+	for ( auto& row : rows )
+	{
+		result.push_back(
+			{ .id = row.id,
+			  .group = std::move( row.group ),
+			  .generator = std::move( row.generator ),
+			  .parameters = { std::move( row.parameters ) },
+			  .enabled = row.enabled,
+			  .dead = row.dead,
+			  .run_requested = row.run_requested,
+			  .next_run_at = row.next_run_at,
+			  .active_session_id = row.active_session_id,
+			  .last_session_id = row.last_session_id,
+			  .last_finished_at = row.last_finished_at,
+			  .last_error = std::move( row.last_error ) } );
+	}
+
+	co_return http::JsonResponse< std::vector< SubscriptionStatusResponse > > { std::move( result ) };
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > runSubscription(
+	http::RequestContext context )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto id { *context.parameters().scalar< SubscriptionID >( "subscription_id" ) };
+	switch ( co_await service->requestSubscription( id ) )
+	{
+		case db::SubscriptionRunRequest::accepted:
+			co_return http::EmptyResponse< 202 > {};
+		case db::SubscriptionRunRequest::missing:
+			co_return http::Response::error( 404, "Subscription not found" );
+		case db::SubscriptionRunRequest::disabled:
+			co_return http::Response::error( 409, "Subscription is disabled" );
+		case db::SubscriptionRunRequest::unavailable:
+			co_return http::Response::error( 503, "Downloader is shutting down" );
+	}
+	std::unreachable();
+}
+
 http::HTTPTask< http::JsonResult< CreatedDownloaderSessionResponse, 201 > > createDownloaderSession(
 	http::JsonBody< CreateDownloaderSessionRequest > body )
 {

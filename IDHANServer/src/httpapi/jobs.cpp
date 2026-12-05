@@ -382,32 +382,6 @@ static runtime::Task<> mergeUrlInChunks(
 		const bool finished { moved_count < 1000 };
 		if ( finished )
 		{
-			// Losers are visited in ascending original ID order. Equal timestamps keep
-			// the earlier log, so ties consistently prefer the lowest original ID.
-			db::DBBindings log_bindings {};
-			log_bindings.bind( survivor );
-			log_bindings.bind( loser );
-			co_await transaction
-				.query(
-					//language=postgresql
-					R"SQL(
-						INSERT INTO url_log (url_id, log_time, last_code)
-						SELECT
-						    $1,
-						    log_time,
-						    last_code
-						FROM url_log
-						WHERE url_id = $2
-						ON CONFLICT (url_id)
-						    DO UPDATE SET
-						        log_time = EXCLUDED.log_time,
-						        last_code = EXCLUDED.last_code
-						    WHERE EXCLUDED.log_time > url_log.log_time
-						        OR (url_log.log_time IS NULL
-						            AND EXCLUDED.log_time IS NOT NULL)
-					)SQL",
-					std::move( log_bindings ) )
-				.result();
 			db::DBBindings type_bindings {};
 			type_bindings.bind( survivor );
 			type_bindings.bind( loser );
@@ -426,17 +400,6 @@ static runtime::Task<> mergeUrlInChunks(
 					)SQL",
 					std::move( type_bindings ) )
 				.result();
-			db::DBBindings delete_log {};
-			delete_log.bind( loser );
-			co_await transaction
-					 .query(
-						 //language=postgresql
-						 R"SQL(
-						DELETE FROM url_log
-						WHERE url_id = $1
-					)SQL",
-						 std::move( delete_log ) )
-					 .result();
 			db::DBBindings delete_url {};
 			delete_url.bind( loser );
 			co_await transaction

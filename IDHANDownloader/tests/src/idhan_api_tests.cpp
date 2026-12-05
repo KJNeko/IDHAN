@@ -15,7 +15,9 @@ namespace idhan::js::tests
 
 static folly::coro::Task< UrlLookupState > lookupUrl( std::string url )
 {
-	if ( url == "https://example.test/file.jpg" ) co_return UrlLookupState { UrlKind::direct, true, true };
+	if ( url == "https://example.test/file.jpg" ) co_return UrlLookupState { UrlKind::direct, true, true, true };
+
+	if ( url == "https://example.test/missing.jpg" ) co_return UrlLookupState { UrlKind::direct, true, false, true };
 
 	if ( url == "https://example.test/post/1" ) co_return UrlLookupState { UrlKind::post, true, false };
 
@@ -36,13 +38,15 @@ TEST( DownloaderIDHANApi, ResolvesUrlStateThroughTheNativeLookup )
 
 	constexpr auto script { R"JS(
 (async () => {
-    function checkState(state, type, seen, imported) {
-        if (state.type !== type || state.seen !== seen || state.imported !== imported) {
+    function checkState(state, type, seen, imported, previouslyImported = false) {
+        if (state.type !== type || state.seen !== seen || state.imported !== imported ||
+            state.previouslyImported !== previouslyImported) {
             throw new Error("Unexpected URL state");
         }
     }
     const file = new URL("https://example.test/file.jpg");
-    checkState(await idhan.fetchUrlState(file), "direct", true, true);
+    checkState(await idhan.fetchUrlState(file), "direct", true, true, true);
+    checkState(await idhan.fetchUrlState("https://example.test/missing.jpg"), "direct", true, false, true);
     checkState(await idhan.fetchUrlState("https://example.test/post/1"), "post", true, false);
     checkState(await idhan.fetchUrlState("https://example.test/unclassified"), "unknown", true, false);
     checkState(await idhan.fetchUrlState("https://example.test/unseen"), "unknown", false, false);

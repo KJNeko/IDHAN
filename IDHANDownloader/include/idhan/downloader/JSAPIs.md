@@ -22,6 +22,7 @@ let url_state = await idhan.fetchUrlState(url);
 
 console.log(url_state.type);
 console.log(url_state.seen);
+console.log(url_state.previouslyImported);
 console.log(url_state.imported);
 ```
 
@@ -33,4 +34,7 @@ console.log(url_state.imported);
 
 `state.seen` returns a boolean that indicates if the URL has ever been seen by IDHAN before.
 
-`state.imported` Returns true if the url is direct and the file is **confirmed** in at least one storage medium
+`state.previouslyImported` is true for a direct URL with a prior stored import, including when the file is missing now.
+
+`state.imported` is true for a direct URL whose file is currently confirmed on disk. `session.import({url}, metadata)`
+automatically reuses that record and applies the metadata. If IDHAN cannot confirm the file, it attempts the download.

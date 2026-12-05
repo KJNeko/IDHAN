@@ -2,6 +2,7 @@
 
 #include <folly/OperationCancelled.h>
 
+#include <iterator>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
@@ -62,7 +63,13 @@ runtime::Task<> ServerDownloadSessions::restore()
 		auto end_index { start_index + 1 };
 		while ( end_index < work.size() && work[ end_index ].session == work[ start_index ].session ) ++end_index;
 
-		schedule( std::span { work }.subspan( start_index, end_index - start_index ) );
+		const auto pending { std::span { work }.subspan( start_index, end_index - start_index ) };
+		if ( pending.front().subscription )
+			m_restored_subscriptions.emplace_back(
+				std::make_move_iterator( pending.begin() ), std::make_move_iterator( pending.end() ) );
+		else
+			schedule( pending );
+
 		start_index = end_index;
 	}
 }
@@ -176,7 +183,7 @@ runtime::Task< std::vector< GeneratorInfo > > ServerDownloadSessions::generators
 		{ co_return downloader.generators(); }( m_downloader ) );
 }
 
-void ServerDownloadSessions::schedule( const std::span< db::PendingDownloadWork > work )
+void ServerDownloadSessions::schedule( const std::span< db::PendingDownloadWork > work, const bool subscription )
 {
 	if ( work.empty() ) return;
 
@@ -185,12 +192,12 @@ void ServerDownloadSessions::schedule( const std::span< db::PendingDownloadWork 
 	const auto id { work.front().session };
 	const auto active { m_active.find( id ) };
 	const bool idle { active == m_active.end() };
-	const auto session { idle ? std::make_shared< Session >( m_downloader ) : active->second };
+	const auto session { idle ? std::make_shared< Session >( m_downloader ) : active->second.session };
 	for ( auto& job : work ) session->pushOnExecutor( makeEntry( session, std::move( job ) ) );
 
 	if ( !idle ) return;
 
-	m_active.emplace( id, session );
+	m_active.emplace( id, ActiveSession { session, subscription } );
 	m_work.add( folly::coro::co_withExecutor( m_executor, run( id, session ) ) );
 }
 
@@ -296,13 +303,15 @@ runtime::Task<> ServerDownloadSessions::finish(
 runtime::Task<> ServerDownloadSessions::stopAdmission()
 {
 	m_stopping = true;
-	for ( const auto& [ id, session ] : m_active ) session->stopStartingRoots();
+	for ( const auto& active : m_active | std::views::values ) active.session->stopStartingRoots();
 
 	co_return;
 }
 
 void ServerDownloadSessions::stopAdmissionSync()
 {
+	m_subscription_thread.request_stop();
+	if ( m_subscription_thread.joinable() ) m_subscription_thread.join();
 	folly::coro::co_withExecutor( m_executor, stopAdmission() ).start().get();
 }
 

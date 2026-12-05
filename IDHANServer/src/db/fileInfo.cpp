@@ -18,24 +18,24 @@ runtime::Task< UrlRecordLookup > recordsForUrl( DBContext& db, std::string url )
 			.query(
 				//language=postgresql
 				R"SQL(
-				SELECT u.url_type::text, fi.record_id
+				SELECT u.url_type::text, fi.cluster_store_time IS NOT NULL,
+				       CASE WHEN fi.cluster_id IS NOT NULL AND fi.cluster_store_time IS NOT NULL
+				                 AND fi.cluster_delete_time IS NULL THEN fi.record_id END
 				FROM urls u
 				    LEFT JOIN url_mappings m USING (url_id)
 				    LEFT JOIN file_info fi ON fi.record_id = m.record_id
-				        AND fi.cluster_id IS NOT NULL
-				        AND fi.cluster_store_time IS NOT NULL
-				        AND fi.cluster_delete_time IS NULL
 				WHERE u.url = $1
 				ORDER BY fi.record_id
 			)SQL",
 				std::move( bindings ) )
-			.rows< std::string, std::optional< RecordID > >()
+			.rows< std::string, bool, std::optional< RecordID > >()
 	};
 	UrlRecordLookup result {};
-	for ( auto [ type, record_id ] : rows )
+	for ( auto [ type, previously_imported, record_id ] : rows )
 	{
 		if ( !result.type ) result.type = std::move( type );
 
+		result.previously_imported |= previously_imported;
 		if ( record_id ) result.stored_record_ids.push_back( *record_id );
 	}
 	co_return result;

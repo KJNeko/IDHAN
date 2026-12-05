@@ -11,11 +11,13 @@
 namespace idhan::downloader
 {
 
+using GeneratorParameters = std::map< std::string, std::variant< std::string, std::int64_t > >;
+
 struct GeneratorRequest
 {
 	std::string parser;
 	std::string generator;
-	std::map< std::string, std::variant< std::string, std::int64_t > > params {};
+	GeneratorParameters params {};
 	std::optional< std::string > site_id;
 };
 

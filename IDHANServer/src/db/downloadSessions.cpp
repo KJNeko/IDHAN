@@ -86,7 +86,7 @@ static downloader::GeneratorInvocation readGenerator( const Json::Value& generat
 	return { parser.asString(), name.asString(), origin.asString(), std::move( params ) };
 }
 
-static runtime::Task< std::vector< PendingDownloadWork > > insertWork(
+runtime::Task< std::vector< PendingDownloadWork > > insertDownloadSessionWork(
 	DBTransaction& transaction,
 	const DownloadSessionID id,
 	DownloadSessionWork work )
@@ -173,12 +173,13 @@ runtime::Task< std::optional< std::vector< PendingDownloadWork > > > addDownload
 	const auto sessions {
 		co_await transaction
 			.query(
-				"SELECT session_id FROM download_sessions WHERE session_id = $1 FOR KEY SHARE", std::move( bindings ) )
+				"SELECT session_id FROM download_sessions WHERE session_id = $1 AND NOT subscription FOR KEY SHARE",
+				std::move( bindings ) )
 			.rows< DownloadSessionID >()
 	};
 	if ( sessions.empty() ) co_return std::nullopt;
 
-	auto pending { co_await insertWork( transaction, id, std::move( work ) ) };
+	auto pending { co_await insertDownloadSessionWork( transaction, id, std::move( work ) ) };
 	co_await transaction.commit();
 	co_return std::move( pending );
 }
@@ -326,8 +327,10 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 	const auto rows {
 		co_await transaction
 			.query( R"SQL(
-			SELECT session_id, session_url_id, url, parent_id, tags::text, generator_invocation::text, url_import::text
+			SELECT session_id, session_url_id, url, parent_id, tags::text, generator_invocation::text, url_import::text,
+			       sessions.subscription
 			FROM session_urls_status
+			JOIN download_sessions AS sessions USING (session_id)
 			WHERE status = 'pending'
 			ORDER BY session_id, session_url_id
 		)SQL" )
@@ -338,12 +341,13 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 				std::optional< SessionUrlID >,
 				std::optional< std::string >,
 				std::optional< std::string >,
-				std::optional< std::string > >()
+				std::optional< std::string >,
+				bool >()
 	};
 	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
 	std::vector< PendingDownloadWork > work;
 	work.reserve( rows.size() );
-	for ( const auto& [ session, id, url, parent, stored_tags, stored_generator, stored_import ] : rows )
+	for ( const auto& [ session, id, url, parent, stored_tags, stored_generator, stored_import, subscription ] : rows )
 	{
 		Json::Value tags;
 		if ( stored_tags ) tags = parseStoredJson( *reader, *stored_tags );
@@ -361,7 +365,8 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 			  parent,
 			  std::move( tags ),
 			  std::move( generator ),
-			  std::move( url_import ) } );
+			  std::move( url_import ),
+			  subscription } );
 	}
 
 	co_await transaction.commit();
@@ -451,6 +456,7 @@ runtime::Task< std::expected< PendingDownloadWork, RetryDownloadUrlError > > ret
 				SELECT url, parent_id, tags::text, url_import::text, status = 'failed_error'
 				FROM session_urls_status
 				WHERE session_id = $1 AND session_url_id = $2 AND url IS NOT NULL
+				  AND EXISTS (SELECT 1 FROM download_sessions WHERE session_id = $1 AND NOT subscription)
 				FOR UPDATE
 			)SQL",
 				bindings )

@@ -236,7 +236,6 @@ void ServerContext::startReplacementStack()
 
 	if ( config::getSilentDefault< bool >( "downloader", "enabled", true ) )
 	{
-		log::debug( "Configured subscription concurrency limit: {}", config::subscriptionMaxRunning() );
 		m_postgresql_management->acquireDownloaderLock( args.schema );
 		const auto parser_dir {
 			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
@@ -247,6 +246,7 @@ void ServerContext::startReplacementStack()
 		m_downloads = std::make_unique< downloader::ServerDownloadSessions >(
 			*m_db_context, parser_dir, js::JSExecutors { js_executor, work } );
 		m_downloads->restoreSync();
+		m_downloads->startSubscriptions( config::subscriptionMaxRunning() );
 	}
 
 	http::HTTPConfig http_config { http::HTTPConfig::defaults() };

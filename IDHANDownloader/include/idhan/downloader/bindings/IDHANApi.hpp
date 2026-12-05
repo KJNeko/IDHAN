@@ -24,6 +24,7 @@ struct UrlLookupState
 	UrlKind type { UrlKind::unknown };
 	bool seen {};
 	bool imported {};
+	bool previously_imported {};
 };
 
 using UrlStateLookup = std::function< folly::coro::Task< UrlLookupState >( std::string ) >;

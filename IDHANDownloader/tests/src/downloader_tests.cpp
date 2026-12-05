@@ -13,7 +13,9 @@
 #include <vector>
 
 #include "idhan/downloader/Downloader.hpp"
+#include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
+#include "idhan/downloader/session/SessionRequests.hpp"
 #include "idhan/io/IOUring.hpp"
 
 namespace idhan::downloader::tests
@@ -26,6 +28,8 @@ class RecordingHost final : public ParserHost
 	std::string looked_up;
 	std::vector< std::string > followed;
 	Json::Value follow_tags;
+	std::string reused_url;
+	bool reuse_import {};
 	std::size_t learned_hosts {};
 
 	std::string userAgent() const override { return "IDHANDownloaderTests"; }
@@ -43,6 +47,12 @@ class RecordingHost final : public ParserHost
 		Json::Value result { Json::objectValue };
 		result[ "parser" ] = std::string { parser };
 		return result;
+	}
+
+	folly::coro::Task< bool > reuseUrlImport( const std::string& url, const Json::Value& ) override
+	{
+		reused_url = url;
+		co_return reuse_import;
 	}
 
 	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
@@ -98,6 +108,56 @@ class ParserDirectory
 
 	const std::filesystem::path& path() const { return m_path; }
 };
+
+TEST( Downloader, RunsGeneratorResolvedByQualifiedKey )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	const ParserDirectory parsers;
+	{
+		std::ofstream module { parsers.path() / "fixture.mjs" };
+		module << R"js(
+export const urlClasses = [{id: "fixture", version: 1, hosts: ["fixture.test"], parser: "fixture",
+    url_patterns: [{name: "Search", generator: "search", patterns: [{pathname: "/search"}]}]}];
+export default class Fixture {
+    static metadata = {formatVersion: 1, sdkVersion: "test", id: "fixture", version: 1, options: [], discoveries: [],
+        handlers: [{id: "search", method: "search", parameters: {}}]};
+    async search(input, session) {
+        await session.queueFollow(input.domain + "/result");
+    }
+}
+)js";
+		ASSERT_TRUE( module );
+	}
+
+	folly::CPUThreadPoolExecutor pool { 2 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const Downloader downloader { parsers.path(), js::JSExecutors { folly::SerialExecutor::create( work ), work } };
+	auto invocation { downloader.resolveGenerator( "fixture:search", {} ) };
+
+	const auto host { std::make_shared< RecordingHost >() };
+	Session session { downloader };
+	bool completed {};
+	folly::coro::blockingWait( session.enqueue(
+		std::move( invocation ),
+		host,
+		[ &completed ]( folly::Try< bool > result ) -> folly::coro::Task<>
+		{
+			completed = result.value();
+			co_return;
+		} ) );
+	folly::coro::blockingWait( session.drain() );
+	EXPECT_TRUE( completed );
+	EXPECT_EQ( host->followed, ( std::vector< std::string > { "https://fixture.test/result" } ) );
+}
+
+TEST( Downloader, ReusesKnownUrlBeforeDownloading )
+{
+	const auto host { std::make_shared< RecordingHost >() };
+	host->reuse_import = true;
+	UrlImport job { .request = { .url = "https://fixture.test/file.png" }, .filename = "file.png", .metadata = {} };
+	folly::coro::blockingWait( importUrl( nullptr, host, std::move( job ), {} ) );
+	EXPECT_EQ( host->reused_url, "https://fixture.test/file.png" );
+}
 
 TEST( Downloader, RunsRegisteredModuleAndAwaitsHostCallbacks )
 {

@@ -111,6 +111,29 @@ const RegisteredParser& ParserRegistry::requireParser( const std::string_view id
 	return *parser;
 }
 
+std::string generatorKey( const std::string_view parser, const std::string_view generator )
+{
+	std::string key { parser };
+	key += ':';
+	key += generator;
+	return key;
+}
+
+std::pair< const RegisteredParser&, const ParserHandler& > ParserRegistry::requireGenerator(
+	const std::string_view key ) const
+{
+	const auto entry { m_generators.find( key ) };
+	if ( entry == m_generators.end() ) throw std::invalid_argument { "Unknown generator: " + std::string { key } };
+
+	const auto [ parser_index, handler_index ] { entry->second };
+	const auto& parser { m_parsers[ parser_index ] };
+	const auto& handler { parser.manifest.m_handlers[ handler_index ] };
+	if ( handler.m_url_only )
+		throw std::invalid_argument { "Generator requires URL submission: " + std::string { key } };
+
+	return { parser, handler };
+}
+
 std::vector< GeneratorInfo > ParserRegistry::generators() const
 {
 	std::vector< GeneratorInfo > result;
@@ -165,7 +188,19 @@ void ParserRegistry::addParser( RegisteredParser parser )
 		return;
 	}
 
+	const auto parser_index { m_parsers.size() };
+	std::map< std::string, GeneratorIndex, std::less<> > generators;
+	const auto& handlers { parser.manifest.m_handlers };
+	for ( std::size_t index {}; index < handlers.size(); ++index )
+	{
+		auto key { generatorKey( parser.id, handlers[ index ].m_id ) };
+		if ( m_generators.contains( key ) ) throw std::invalid_argument { "Duplicate generator key: " + key };
+
+		generators.try_emplace( std::move( key ), GeneratorIndex { parser_index, index } );
+	}
+
 	m_parsers.push_back( std::move( parser ) );
+	m_generators.merge( generators );
 }
 
 std::vector< URLClass >::iterator ParserRegistry::findUrlClass( const std::string_view id )

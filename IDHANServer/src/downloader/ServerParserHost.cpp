@@ -121,15 +121,49 @@ struct ServerParserValues
 	std::map< std::pair< std::string, std::string >, Entry > entries;
 };
 
-static runtime::Task< db::UrlRecordLookup > lookupUrlRecords( db::DBContext& db, std::string url )
+struct UrlImportState
 {
-	auto found { co_await db::recordsForUrl( db, url ) };
-	if ( found.type ) co_return found;
+	js::UrlLookupState lookup;
+	std::optional< RecordID > present_record;
+};
 
-	auto normalized { helpers::normalizeUrlSync( url ) };
-	if ( normalized && *normalized != url ) co_return co_await db::recordsForUrl( db, std::move( *normalized ) );
+static runtime::Task< UrlImportState > inspectUrlImport( db::DBContext& db, const std::string& url )
+{
+	std::vector< std::string > spellings { url };
+	if ( auto normalized { helpers::normalizeUrlSync( url ) }; normalized && *normalized != url )
+		spellings.push_back( std::move( *normalized ) );
 
-	co_return found;
+	UrlImportState state {};
+	for ( auto& spelling : spellings )
+	{
+		const auto found { co_await db::recordsForUrl( db, std::move( spelling ) ) };
+		if ( !found.type ) continue;
+
+		state.lookup.seen = true;
+		if ( *found.type != "file" )
+		{
+			if ( *found.type == "post" && state.lookup.type == js::UrlKind::unknown )
+				state.lookup.type = js::UrlKind::post;
+			continue;
+		}
+
+		state.lookup.type = js::UrlKind::direct;
+		state.lookup.previously_imported |= found.previously_imported;
+		for ( const auto record : found.stored_record_ids )
+		{
+			auto path {
+				co_await filesystem::findPresentRecordFilePath( db, record, filesystem::MissingRecordPolicy::keep )
+			};
+			if ( !path || !*path ) continue;
+
+			(void)co_await ( **path ).close();
+			state.present_record = record;
+			state.lookup.imported = true;
+			co_return state;
+		}
+	}
+
+	co_return state;
 }
 
 class ServerParserHost final : public ParserHost
@@ -219,16 +253,7 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) override
 	{
-		const auto found { co_await lookupUrlRecords( m_db, std::move( url ) ) };
-
-		if ( !found.type ) co_return js::UrlLookupState {};
-
-		if ( *found.type == "file" )
-			co_return js::UrlLookupState { js::UrlKind::direct, true, !found.stored_record_ids.empty() };
-
-		if ( *found.type == "post" ) co_return js::UrlLookupState { js::UrlKind::post, true, false };
-
-		co_return js::UrlLookupState { js::UrlKind::unknown, true, false };
+		co_return ( co_await inspectUrlImport( m_db, url ) ).lookup;
 	}
 
 	folly::coro::Task< bool > queueUrlImport( const UrlImport& job ) override
@@ -252,24 +277,13 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task< bool > reuseUrlImport( const std::string& url, const Json::Value& metadata ) override
 	{
-		const auto found { co_await lookupUrlRecords( m_db, url ) };
-		if ( found.type != "file" ) co_return false;
+		const auto state { co_await inspectUrlImport( m_db, url ) };
+		if ( !state.present_record ) co_return false;
 
-		for ( const auto record : found.stored_record_ids )
-		{
-			auto path {
-				co_await filesystem::findPresentRecordFilePath( m_db, record, filesystem::MissingRecordPolicy::keep )
-			};
-			if ( !path || !*path ) continue;
+		const auto outcome { co_await finishImport( *state.present_record, true, metadata, url ) };
+		if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
-			(void)co_await ( **path ).close();
-			const auto outcome { co_await finishImport( record, true, metadata, url ) };
-			if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
-
-			co_return true;
-		}
-
-		co_return false;
+		co_return true;
 	}
 
 	folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override

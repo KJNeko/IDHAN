@@ -102,6 +102,22 @@ struct DownloaderGeneratorResponse
 	std::vector< std::string > sites;
 };
 
+struct SubscriptionStatusResponse
+{
+	SubscriptionID id;
+	std::string group;
+	std::string generator;
+	http::JsonDocument parameters;
+	bool enabled;
+	bool dead;
+	bool run_requested;
+	std::int64_t next_run_at;
+	std::optional< DownloadSessionID > active_session_id;
+	std::optional< DownloadSessionID > last_session_id;
+	std::optional< std::int64_t > last_finished_at;
+	std::optional< std::string > last_error;
+};
+
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept;
 
 // clang-format off
@@ -151,6 +167,20 @@ http::HTTPTask< http::JsonResult< DownloaderSessionDetailsResponse > > getDownlo
 [[= http::Group{"Downloader"}]]
 [[= http::Output< http::ErrorResponse >{503}]]
 http::HTTPTask< http::JsonResult< std::vector< DownloaderGeneratorResponse > > > listDownloaderGenerators();
+
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Lists saved subscriptions and their download session and scheduling status. Timestamps are Unix seconds."}]]
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > listSubscriptions( db::DBContext& db );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/subscriptions/{subscription_id}/run"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Queues a subscription check under the normal concurrency limit."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionID > >{"subscription_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > runSubscription( http::RequestContext context );
 // clang-format on
 
 } // namespace idhan::httpapi

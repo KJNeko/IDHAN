@@ -46,6 +46,10 @@ static JSValue convertFromNative( JSContext* ctx, UrlLookupState&& state )
 	};
 	if ( imported < 0 ) return JS_EXCEPTION;
 
+	const int previously_imported { JS_DefinePropertyValueStr(
+		ctx, object.get(), "previouslyImported", JS_NewBool( ctx, state.previously_imported ), JS_PROP_C_W_E ) };
+	if ( previously_imported < 0 ) return JS_EXCEPTION;
+
 	return object.release();
 }
 

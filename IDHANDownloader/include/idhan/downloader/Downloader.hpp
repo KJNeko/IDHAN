@@ -74,6 +74,10 @@ class Downloader
 
 	[[nodiscard]] std::vector< GeneratorInfo > generators() const;
 	[[nodiscard]] GeneratorInvocation resolveGenerator( GeneratorRequest request ) const;
+	[[nodiscard]] GeneratorInvocation resolveGenerator(
+		std::string_view key,
+		GeneratorParameters parameters,
+		std::optional< std::string > site_id = std::nullopt ) const;
 
 	[[nodiscard]] URLIdentity identify( std::string_view url ) const;
 

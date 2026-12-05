@@ -3,17 +3,22 @@
 #include <folly/coro/AsyncScope.h>
 #include <json/json.h>
 
+#include <condition_variable>
+#include <deque>
 #include <expected>
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "IDHANTypes.hpp"
 #include "db/downloadSessions.hpp"
+#include "db/subscriptions.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/runtime/Task.hpp"
 
@@ -38,16 +43,29 @@ enum class RetryDownloadUrlResult
 
 class ServerDownloadSessions
 {
+	struct ActiveSession
+	{
+		std::shared_ptr< Session > session;
+		bool subscription;
+	};
+
 	db::DBContext& m_db;
 	folly::Executor::KeepAlive< folly::SequencedExecutor > m_executor;
 	Downloader m_downloader;
 	std::shared_ptr< ServerParserValues > m_values;
 	folly::coro::AsyncScope m_work;
-	std::map< DownloadSessionID, std::shared_ptr< Session > > m_active;
+	std::map< DownloadSessionID, ActiveSession > m_active;
+	std::deque< std::vector< db::PendingDownloadWork > > m_restored_subscriptions {};
 	bool m_stopping {};
+	std::mutex m_subscription_mutex {};
+	std::condition_variable_any m_subscription_wake {};
+	bool m_subscription_requested {};
+	std::jthread m_subscription_thread {};
 
 	runtime::Task<> restore();
-	void schedule( std::span< db::PendingDownloadWork > work );
+	runtime::Task<> checkSubscriptions( std::size_t limit );
+	runtime::Task< db::SubscriptionRunRequest > requestSubscriptionOnExecutor( SubscriptionID id );
+	void schedule( std::span< db::PendingDownloadWork > work, bool subscription = false );
 	runtime::Task<> run( DownloadSessionID id, std::shared_ptr< Session > session );
 	[[nodiscard]] SessionEntry makeEntry( const std::shared_ptr< Session >& session, db::PendingDownloadWork work );
 	runtime::Task< std::expected< void, AddDownloadWorkError > > addWorkOnExecutor(
@@ -72,6 +90,8 @@ class ServerDownloadSessions
 	~ServerDownloadSessions();
 
 	void restoreSync();
+	void startSubscriptions( std::size_t limit );
+	[[nodiscard]] runtime::Task< db::SubscriptionRunRequest > requestSubscription( SubscriptionID id );
 	void stopAdmissionSync();
 	[[nodiscard]] runtime::Task< std::optional< DownloadSessionID > > create( std::optional< std::string > name );
 	[[nodiscard]] runtime::Task< std::expected< void, AddDownloadWorkError > > addWork(

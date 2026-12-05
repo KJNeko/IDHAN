@@ -1,12 +1,15 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "bindings/fetch/HostLanes.hpp"
@@ -39,9 +42,18 @@ struct GeneratorInfo
 	std::vector< std::string > sites;
 };
 
+[[nodiscard]] std::string generatorKey( std::string_view parser, std::string_view generator );
+
 class ParserRegistry
 {
+	struct GeneratorIndex
+	{
+		std::size_t parser;
+		std::size_t handler;
+	};
+
 	std::vector< RegisteredParser > m_parsers {};
+	std::map< std::string, GeneratorIndex, std::less<> > m_generators {};
 	std::vector< URLClass > m_url_classes {};
 	std::map< std::string, std::set< std::string > > m_learned_hosts;
 
@@ -57,6 +69,8 @@ class ParserRegistry
 	[[nodiscard]] const RegisteredParser& requireParser( std::string_view id ) const;
 
 	[[nodiscard]] std::vector< GeneratorInfo > generators() const;
+	[[nodiscard]] std::pair< const RegisteredParser&, const ParserHandler& > requireGenerator( std::string_view key )
+		const;
 	[[nodiscard]] std::vector< std::string > sitesFor( std::string_view parser, std::string_view generator ) const;
 
 	[[nodiscard]] std::optional< idhan::network::HostLanes > learnHost(
