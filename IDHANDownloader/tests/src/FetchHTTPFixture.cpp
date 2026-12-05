@@ -292,6 +292,18 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 		return;
 	}
 
+	if ( path == "/dated" )
+	{
+		const std::string_view body { "dated" };
+		const auto head { std::format(
+			"HTTP/1.1 200 OK\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: {}\r\n"
+			"Connection: close\r\n\r\n",
+			body.size() ) };
+		if ( sendBytes( socket, head ) ) sendBytes( socket, body );
+
+		return;
+	}
+
 	if ( path == "/truncated" )
 	{
 		sendBytes( socket, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nx" );

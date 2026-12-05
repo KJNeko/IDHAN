@@ -5,7 +5,9 @@
 #include <json/json.h>
 
 #include <ada.h>
+#include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -47,6 +49,11 @@ void addDefaultHeader( network::NetworkContext::Request& request, std::string na
 	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
 	std::string user_agent );
+
+//! Drops times within a week of the epoch as parse errors and clamps future times into the past.
+[[nodiscard]] std::optional< std::chrono::system_clock::time_point > sensibleFileTime(
+	std::optional< std::chrono::system_clock::time_point > time,
+	std::chrono::system_clock::time_point now );
 
 [[nodiscard]] folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file );
 

@@ -1,6 +1,11 @@
 #include "ImportFile.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -173,12 +178,25 @@ struct ImportTarget
 	co_return std::get< 0 >( rows.row( 0 ) ).value_or( std::string {} );
 }
 
-[[nodiscard]] static runtime::Task< std::expected< void, ImportError > > writeFileToCluster(
+[[nodiscard]] static std::array< timespec, 2 > mtimeOnly( const std::chrono::system_clock::time_point mtime )
+{
+	const auto since_epoch { mtime.time_since_epoch() };
+	const auto seconds { std::chrono::floor< std::chrono::seconds >( since_epoch ) };
+	const auto nanoseconds { std::chrono::duration_cast< std::chrono::nanoseconds >( since_epoch - seconds ) };
+
+	return { {
+		{ .tv_sec = 0, .tv_nsec = UTIME_OMIT },
+		{ .tv_sec = seconds.count(), .tv_nsec = nanoseconds.count() },
+	} };
+}
+
+[[nodiscard]] static runtime::Task< std::expected< filesystem::FileTimes, ImportError > > writeFileToCluster(
 	const std::filesystem::path cluster_path,
 	const bool read_only,
 	const SHA256 sha256,
 	const std::span< const std::byte > data,
-	const std::string extension )
+	const std::string extension,
+	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
 	if ( read_only ) co_return std::unexpected( ImportError { 500, "Refusing to write into a read-only cluster" } );
 
@@ -191,6 +209,11 @@ struct ImportTarget
 	if ( created < 0 )
 		co_return std::unexpected(
 			ImportError { 500, std::format( "Failed to create cluster directory: {}", std::strerror( -created ) ) } );
+
+	auto mtime { source_time };
+	const auto replaced { filesystem::getFileTimes( path ) };
+	const bool replaced_is_older { replaced && ( !mtime || replaced->mtime < *mtime ) };
+	if ( replaced_is_older ) mtime = replaced->mtime;
 
 	int descriptor { co_await IOUring::getInstance().openFile( path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666 ) };
 
@@ -212,6 +235,13 @@ struct ImportTarget
 			ImportError { 500, std::format( "Failed to write file {}: {}", path.string(), error.what() ) } );
 	}
 
+	if ( mtime )
+	{
+		const auto file_times { mtimeOnly( *mtime ) };
+		if ( ::futimens( descriptor, file_times.data() ) != 0 )
+			log::warn( "Could not set the modified time of {}: {}", path.string(), std::strerror( errno ) );
+	}
+
 	int closed { co_await file.close() };
 
 	if ( closed < 0 )
@@ -219,7 +249,41 @@ struct ImportTarget
 			ImportError {
 				500, std::format( "Failed to close file {}: {}", path.string(), std::strerror( -closed ) ) } );
 
-	co_return {};
+	const auto times { filesystem::getFileTimes( path ) };
+	if ( !times ) co_return std::unexpected( ImportError { 500, std::format( "Cannot stat {}", path.string() ) } );
+
+	co_return *times;
+}
+
+[[nodiscard]] static runtime::Task< void > lowerStoredFileMtime(
+	db::DBContext& db,
+	const RecordID record_id,
+	const filesystem::VerifiedRecordPath& stored,
+	const std::optional< std::chrono::system_clock::time_point > source_time )
+{
+	if ( !source_time || stored.cluster().readonly() ) co_return;
+
+	const auto path { stored.path() };
+	const auto current { filesystem::getFileTimes( path ) };
+	const bool moves_earlier { current && *source_time < current->mtime };
+	if ( !moves_earlier ) co_return;
+
+	const auto valid { stored.verifySync() };
+	if ( !valid )
+	{
+		log::warn( "Skipped file time update for record {}: {}", record_id, valid.error() );
+		co_return;
+	}
+
+	const auto file_times { mtimeOnly( *source_time ) };
+	if ( ::utimensat( AT_FDCWD, path.c_str(), file_times.data(), 0 ) != 0 )
+	{
+		log::warn( "Could not set the modified time of {}: {}", path.string(), std::strerror( errno ) );
+		co_return;
+	}
+
+	const auto lowered { filesystem::getFileTimes( path ) };
+	if ( lowered ) co_await db::updateRecordFileTimes( db, record_id, *lowered );
 }
 
 [[nodiscard]] static runtime::Task< std::expected< void, ImportError > > storeRecordFile(
@@ -227,7 +291,8 @@ struct ImportTarget
 	const RecordID record_id,
 	const SHA256& sha256,
 	const std::span< const std::byte > data,
-	const ImportTarget& target )
+	const ImportTarget& target,
+	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
 	db::DBBindings current_bindings {};
 	current_bindings.bind( record_id );
@@ -268,14 +333,15 @@ struct ImportTarget
 	const auto valid_before_write { target.access.verifySync() };
 	if ( !valid_before_write ) co_return std::unexpected( ImportError { 503, valid_before_write.error() } );
 
-	auto written {
-		co_await writeFileToCluster( target.access.root(), target.access.readonly(), sha256, data, *extension_e )
-	};
+	auto written { co_await writeFileToCluster(
+		target.access.root(), target.access.readonly(), sha256, data, *extension_e, source_time ) };
 	if ( !written ) co_return std::unexpected( std::move( written.error() ) );
 
 	db::DBBindings update_bindings {};
 	update_bindings.bind( record_id );
 	update_bindings.bind( target.id );
+	update_bindings.bind( filesystem::toMicroseconds( written->mtime ) );
+	update_bindings.bind( filesystem::toMicroseconds( written->btime ) );
 	co_await db
 		.query(
 			//language=postgresql
@@ -284,7 +350,9 @@ struct ImportTarget
 				    file_info
 				SET cluster_store_time = now(),
 				    cluster_id = $2,
-				    cluster_delete_time = NULL
+				    cluster_delete_time = NULL,
+				    file_mtime = TIMESTAMP 'epoch' + $3::bigint * INTERVAL '1 microsecond',
+				    file_ctime = TIMESTAMP 'epoch' + $4::bigint * INTERVAL '1 microsecond'
 				WHERE record_id = $1
 			)SQL",
 			std::move( update_bindings ) )
@@ -299,6 +367,7 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 	const SHA256& sha256,
 	std::string filename,
 	const bool force_import,
+	const std::optional< std::chrono::system_clock::time_point > source_time,
 	db::DBContext& db )
 {
 	if ( data.empty() ) co_return std::unexpected( ImportError { 400, "No file data supplied" } );
@@ -343,7 +412,11 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 				auto path_e { co_await filesystem::findPresentRecordFilePath( db, *existing_record ) };
 				if ( !path_e ) co_return std::unexpected( ImportError { 503, path_e.error() } );
 
-				if ( *path_e ) co_return ImportOutcome { .status = Exists, .record_id = *existing_record };
+				if ( *path_e )
+				{
+					co_await lowerStoredFileMtime( db, *existing_record, **path_e, source_time );
+					co_return ImportOutcome { .status = Exists, .record_id = *existing_record };
+				}
 			}
 		}
 	}
@@ -392,14 +465,15 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 	if ( delete_recorded && !force_import )
 		co_return ImportOutcome { .status = Deleted, .record_id = record_id, .deleted_time = delete_epoch };
 
-	bool store_confirmed {};
+	std::optional< filesystem::VerifiedRecordPath > present_path {};
 	if ( store_recorded )
 	{
-		auto present_path { co_await filesystem::findPresentRecordFilePath( db, record_id ) };
-		if ( !present_path ) co_return std::unexpected( ImportError { 503, present_path.error() } );
+		auto present_e { co_await filesystem::findPresentRecordFilePath( db, record_id ) };
+		if ( !present_e ) co_return std::unexpected( ImportError { 503, present_e.error() } );
 
-		store_confirmed = present_path->has_value();
+		present_path = std::move( *present_e );
 	}
+	const bool store_confirmed { present_path.has_value() };
 
 	const auto missing_record { co_await db::findMissingRecordForHash( db, sha256 ) };
 	const bool should_store {
@@ -408,11 +482,13 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 
 	if ( should_store )
 	{
-		auto stored { co_await storeRecordFile( db, record_id, sha256, data, *target_cluster_e ) };
+		auto stored { co_await storeRecordFile( db, record_id, sha256, data, *target_cluster_e, source_time ) };
 		if ( !stored ) co_return std::unexpected( std::move( stored.error() ) );
 
 		if ( missing_record ) notifications::onFileFound( *missing_record );
 	}
+	else if ( present_path )
+		co_await lowerStoredFileMtime( db, record_id, *present_path, source_time );
 
 	auto scanned { co_await httpapi::parseAndStoreRecordMetadata( db, record_id ) };
 	if ( !scanned ) log::warn( "importFile: failed to parse metadata for record {}", record_id );

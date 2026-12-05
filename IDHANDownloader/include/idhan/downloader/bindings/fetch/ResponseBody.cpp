@@ -93,8 +93,11 @@ folly::coro::Task< std::shared_ptr< js::Blob > > ResponseBody::takeBlob( std::st
 	co_return blob;
 }
 
-void ResponseBody::finish( const std::string_view error )
+void ResponseBody::finish(
+	const std::string_view error,
+	const std::optional< std::chrono::system_clock::time_point > remote_time )
 {
+	m_remote_time = remote_time;
 	m_stream.finish( error );
 }
 

@@ -8,10 +8,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "FetchHTTPFixture.hpp"
 #include "idhan/downloader/Downloader.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
@@ -31,6 +34,7 @@ class RecordingHost final : public ParserHost
 	std::string reused_url;
 	bool reuse_import {};
 	std::size_t learned_hosts {};
+	std::optional< ParserImport > downloaded {};
 
 	std::string userAgent() const override { return "IDHANDownloaderTests"; }
 
@@ -79,7 +83,17 @@ class RecordingHost final : public ParserHost
 
 	folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override
 	{
-		if ( file.filename == "post.bin" ) co_return ImportOutcome { .record_id = 101 };
+		if ( file.filename == "post.bin" )
+		{
+			EXPECT_FALSE( file.source_time ) << "A Blob import without postedAt carried a time";
+			co_return ImportOutcome { .record_id = 101 };
+		}
+
+		if ( file.filename == "dated.bin" )
+		{
+			downloaded = std::move( file );
+			co_return ImportOutcome { .record_id = 102 };
+		}
 
 		throw std::runtime_error { "Unexpected import" };
 	}
@@ -157,6 +171,105 @@ TEST( Downloader, ReusesKnownUrlBeforeDownloading )
 	UrlImport job { .request = { .url = "https://fixture.test/file.png" }, .filename = "file.png", .metadata = {} };
 	folly::coro::blockingWait( importUrl( nullptr, host, std::move( job ), {} ) );
 	EXPECT_EQ( host->reused_url, "https://fixture.test/file.png" );
+}
+
+static constexpr std::chrono::sys_seconds fixture_last_modified { std::chrono::seconds { 1445412480 } };
+
+class DownloaderRemoteTime : public ::testing::Test
+{
+  protected:
+
+	js::tests::FetchHTTPFixture m_http {};
+
+	void SetUp() override
+	{
+		static const bool initialized {
+			[]
+			{
+				folly::SingletonVault::singleton()->registrationComplete();
+				IOUring::init();
+				return true;
+			}()
+		};
+		(void)initialized;
+		network::ctx()->setHostLanes(
+			js::tests::FetchHTTPFixture::loopbackLanes( network::HostLanePolicy { .concurrency = 4 } ) );
+	}
+
+	void TearDown() override { network::deinit(); }
+
+	std::optional< std::chrono::system_clock::time_point > download(
+		const std::string_view path,
+		const std::optional< std::chrono::sys_seconds > posted_at = std::nullopt )
+	{
+		Json::Value metadata { Json::objectValue };
+		if ( posted_at ) metadata[ "postedAt" ] = Json::Int64 { posted_at->time_since_epoch().count() };
+
+		const auto host { std::make_shared< RecordingHost >() };
+		UrlImport job { .request = { .url = m_http.origin() + std::string { path } },
+		                .filename = "dated.bin",
+		                .metadata = std::move( metadata ) };
+		folly::coro::blockingWait( importUrl( network::ctx(), host, std::move( job ), {} ) );
+
+		EXPECT_TRUE( host->downloaded ) << "The download was not imported";
+		if ( !host->downloaded ) return std::nullopt;
+
+		return host->downloaded->source_time;
+	}
+};
+
+TEST_F( DownloaderRemoteTime, ImportsTheLastModifiedTimeOfTheDownload )
+{
+	EXPECT_EQ( download( "/dated" ), fixture_last_modified );
+}
+
+TEST_F( DownloaderRemoteTime, ImportsNoTimeWithoutLastModified )
+{
+	EXPECT_EQ( download( "/small" ), std::nullopt );
+}
+
+TEST_F( DownloaderRemoteTime, KeepsTheDownloadTimeWhenItIsOlderThanThePostTime )
+{
+	const auto posted_at { fixture_last_modified + std::chrono::days { 1 } };
+	EXPECT_EQ( download( "/dated", posted_at ), fixture_last_modified );
+}
+
+TEST_F( DownloaderRemoteTime, UsesThePostTimeWhenItIsOlderThanTheDownloadTime )
+{
+	const auto posted_at { fixture_last_modified - std::chrono::days { 1 } };
+	EXPECT_EQ( download( "/dated", posted_at ), posted_at );
+}
+
+TEST_F( DownloaderRemoteTime, UsesThePostTimeWithoutLastModified )
+{
+	const auto posted_at { fixture_last_modified };
+	EXPECT_EQ( download( "/small", posted_at ), posted_at );
+}
+
+TEST_F( DownloaderRemoteTime, IgnoresAPostTimeNearTheEpoch )
+{
+	EXPECT_EQ( download( "/dated", std::chrono::sys_seconds {} ), fixture_last_modified );
+}
+
+TEST( DownloaderRemoteTimeChecks, DropsTimesNearTheEpoch )
+{
+	const std::chrono::sys_seconds epoch {};
+	const auto now { std::chrono::system_clock::now() };
+
+	EXPECT_EQ( sensibleFileTime( epoch, now ), std::nullopt );
+	EXPECT_EQ( sensibleFileTime( epoch + std::chrono::days { 7 }, now ), std::nullopt );
+
+	const auto first_sensible { epoch + std::chrono::days { 7 } + std::chrono::seconds { 1 } };
+	EXPECT_EQ( sensibleFileTime( first_sensible, now ), first_sensible );
+}
+
+TEST( DownloaderRemoteTimeChecks, ClampsFutureTimesIntoThePast )
+{
+	const auto now { std::chrono::system_clock::now() };
+	const auto future { now + std::chrono::hours { 1 } };
+
+	EXPECT_EQ( sensibleFileTime( future, now ), now - std::chrono::seconds { 30 } );
+	EXPECT_EQ( sensibleFileTime( std::nullopt, now ), std::nullopt );
 }
 
 TEST( Downloader, RunsRegisteredModuleAndAwaitsHostCallbacks )

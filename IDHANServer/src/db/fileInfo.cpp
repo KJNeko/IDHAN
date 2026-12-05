@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "idhan/db/DBContext.hpp"
+#include "idhan/db/DBTransaction.hpp"
 #include "notifications/MissingFiles.hpp"
 
 namespace idhan::db
@@ -199,6 +200,46 @@ runtime::Task< void > storeRecordFileInfo(
 	bindings.bind( filesystem::toMicroseconds( times.btime ) );
 	co_await db.query( query, std::move( bindings ) ).result();
 	if ( was_missing ) notifications::onFileFound( record_id );
+}
+
+template < typename Database >
+static runtime::Task< void > updateRecordFileTimesWith(
+	Database& db,
+	const RecordID record_id,
+	const filesystem::FileTimes times )
+{
+	DBBindings bindings {};
+	bindings.bind( filesystem::toMicroseconds( times.mtime ) );
+	bindings.bind( filesystem::toMicroseconds( times.btime ) );
+	bindings.bind( record_id );
+	co_await db
+		.query(
+			//language=postgresql
+			R"SQL(
+				UPDATE
+				    file_info
+				SET file_mtime = TIMESTAMP 'epoch' + $1::bigint * INTERVAL '1 microsecond',
+				    file_ctime = TIMESTAMP 'epoch' + $2::bigint * INTERVAL '1 microsecond'
+				WHERE record_id = $3
+			)SQL",
+			std::move( bindings ) )
+		.result();
+}
+
+runtime::Task< void > updateRecordFileTimes(
+	DBContext& db,
+	const RecordID record_id,
+	const filesystem::FileTimes times )
+{
+	co_await updateRecordFileTimesWith( db, record_id, times );
+}
+
+runtime::Task< void > updateRecordFileTimes(
+	DBTransaction& transaction,
+	const RecordID record_id,
+	const filesystem::FileTimes times )
+{
+	co_await updateRecordFileTimesWith( transaction, record_id, times );
 }
 
 runtime::Task< std::vector< ClusterRecordFile > > clusterRecordFiles(

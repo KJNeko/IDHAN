@@ -309,7 +309,7 @@ class ServerParserHost final : public ParserHost
 
 		auto& body { body_e.value() };
 		auto imported_e { co_await imports::importFile(
-			body.bytes(), body.descriptor(), body.hash(), std::move( file.filename ), false, m_db ) };
+			body.bytes(), body.descriptor(), body.hash(), std::move( file.filename ), false, file.source_time, m_db ) };
 		if ( !imported_e.has_value() ) throw std::runtime_error { imported_e.error().message };
 
 		const auto& imported { imported_e.value() };

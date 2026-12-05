@@ -13,6 +13,7 @@
 namespace idhan::db
 {
 class DBContext;
+class DBTransaction;
 
 struct UrlRecordLookup
 {
@@ -63,6 +64,16 @@ struct ClusterRecordFile
 	std::int64_t size,
 	std::optional< MimeID > mime_id,
 	std::string extension,
+	filesystem::FileTimes times );
+
+[[nodiscard]] runtime::Task< void > updateRecordFileTimes(
+	DBContext& db,
+	RecordID record_id,
+	filesystem::FileTimes times );
+
+[[nodiscard]] runtime::Task< void > updateRecordFileTimes(
+	DBTransaction& transaction,
+	RecordID record_id,
 	filesystem::FileTimes times );
 
 [[nodiscard]] runtime::Task< std::vector< ClusterRecordFile > > clusterRecordFiles(

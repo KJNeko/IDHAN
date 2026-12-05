@@ -26,6 +26,7 @@ struct ParserImport
 	std::string filename;
 	Json::Value metadata;
 	std::string source_url {};
+	std::optional< std::chrono::system_clock::time_point > source_time {};
 };
 
 struct ImportOutcome

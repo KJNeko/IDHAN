@@ -6,6 +6,8 @@
 #include <ada.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -130,8 +132,38 @@ folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	co_return co_await response.body->takeBlob( std::string {} );
 }
 
+std::optional< std::chrono::system_clock::time_point > sensibleFileTime(
+	const std::optional< std::chrono::system_clock::time_point > time,
+	const std::chrono::system_clock::time_point now )
+{
+	static constexpr std::chrono::days earliest_sensible { 7 };
+	static constexpr std::chrono::seconds newest_margin { 30 };
+
+	if ( !time ) return std::nullopt;
+
+	const std::chrono::sys_seconds epoch {};
+	if ( *time <= epoch + earliest_sensible ) return std::nullopt;
+
+	return std::min( *time, now - newest_margin );
+}
+
+static std::optional< std::chrono::system_clock::time_point > postTime( const Json::Value& description )
+{
+	if ( !description.isObject() ) return std::nullopt;
+
+	const auto& posted { description[ "postedAt" ] };
+	if ( !posted.isIntegral() ) return std::nullopt;
+
+	const std::chrono::sys_seconds posted_at { std::chrono::seconds { posted.asInt64() } };
+	return sensibleFileTime( posted_at, std::chrono::system_clock::now() );
+}
+
 folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > host, ParserImport file )
 {
+	const auto posted { postTime( file.metadata ) };
+	const bool post_is_older { posted && ( !file.source_time || *posted < *file.source_time ) };
+	if ( post_is_older ) file.source_time = posted;
+
 	auto outcome { co_await host->importFile( std::move( file ) ) };
 	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
@@ -149,13 +181,19 @@ folly::coro::Task<> importUrl(
 	auto source_url { job.request.url };
 	if ( co_await host->reuseUrlImport( source_url, job.metadata ) ) co_return;
 
+	const auto response { co_await folly::coro::co_withCancellation(
+		cancellation, receive( std::move( network ), std::move( job.request ), host->userAgent(), false ) ) };
 	auto blob { co_await folly::coro::co_withCancellation(
-		std::move( cancellation ),
-		downloadBlob( std::move( network ), std::move( job.request ), host->userAgent() ) ) };
+		std::move( cancellation ), response.body->takeBlob( std::string {} ) ) };
+
 	co_await importChecked(
 		std::move( host ),
 		ParserImport {
-			std::move( blob ), std::move( job.filename ), std::move( job.metadata ), std::move( source_url ) } );
+			.blob = std::move( blob ),
+			.filename = std::move( job.filename ),
+			.metadata = std::move( job.metadata ),
+			.source_url = std::move( source_url ),
+			.source_time = sensibleFileTime( response.body->remoteTime(), std::chrono::system_clock::now() ) } );
 }
 
 static std::string importFilename( const ada::url_aggregator& url )

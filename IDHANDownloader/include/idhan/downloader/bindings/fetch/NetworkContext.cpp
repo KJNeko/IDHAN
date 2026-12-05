@@ -551,6 +551,9 @@ CURLcode NetworkContext::configure( Transfer& transfer )
 	result = curl_easy_setopt( easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L );
 	if ( result != CURLE_OK ) return result;
 
+	result = curl_easy_setopt( easy, CURLOPT_FILETIME, 1L );
+	if ( result != CURLE_OK ) return result;
+
 	if ( ( curl_version_info( CURLVERSION_NOW )->features & CURL_VERSION_HTTP2 ) != 0 )
 	{
 		const long http_version { CURL_HTTP_VERSION_2TLS };
@@ -773,8 +776,18 @@ bool NetworkContext::start( const std::shared_ptr< Transfer >& transfer ) noexce
 
 void NetworkContext::finish( const std::shared_ptr< Transfer >& transfer, CURLcode result )
 {
+	curl_off_t filetime { -1 };
+	const bool has_filetime {
+		result == CURLE_OK && transfer->easy
+		&& curl_easy_getinfo( transfer->easy.get(), CURLINFO_FILETIME_T, &filetime ) == CURLE_OK && filetime >= 0
+	};
+
+	std::optional< std::chrono::system_clock::time_point > remote_time {};
+	if ( has_filetime ) remote_time = std::chrono::sys_seconds { std::chrono::seconds { filetime } };
+
 	transfer->easy.reset();
-	transfer->response.body->finish( result == CURLE_OK ? std::string_view {} : curl_easy_strerror( result ) );
+	transfer->response.body->finish(
+		result == CURLE_OK ? std::string_view {} : curl_easy_strerror( result ), remote_time );
 	if ( !transfer->headers_sent )
 	{
 		transfer->header_result = result == CURLE_OK ? CURLE_WEIRD_SERVER_REPLY : result;

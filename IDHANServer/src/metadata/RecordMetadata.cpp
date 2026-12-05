@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "MetadataInfo.hpp"
+#include "db/fileInfo.hpp"
 #include "db/records.hpp"
 #include "filesystem/PathHelpers.hpp"
 #include "filesystem/clusters/ClusterAccess.hpp"
@@ -27,29 +28,6 @@ namespace idhan::metadata
 	std::uint64_t value {};
 	for ( const auto byte : phash ) value = ( value << 8 ) | std::to_integer< std::uint64_t >( byte );
 	return std::bitset< 64 > { value };
-}
-
-static runtime::Task< void > updateRecordFileTimesForScan(
-	db::DBTransaction& db,
-	const RecordID record_id,
-	const std::filesystem::path& path )
-{
-	const auto times { filesystem::getFileTimes( path ) };
-	if ( !times ) co_return;
-
-	const std::int64_t mtime_us { filesystem::toMicroseconds( times->mtime ) };
-	const std::optional< std::int64_t > ctime_us { filesystem::toMicroseconds( times->btime ) };
-
-	static constexpr char query[] {
-#embed "sql/update_record_file_times.sql" suffix(, )
-		'\0'
-	};
-
-	db::DBBindings bindings {};
-	bindings.bind( mtime_us );
-	bindings.bind( ctime_us );
-	bindings.bind( record_id );
-	co_await db.query( query, std::move( bindings ) ).result();
 }
 
 [[nodiscard]] static runtime::Task< std::expected< void, MetadataError > > writeRecordMetadata(
@@ -383,7 +361,8 @@ runtime::Task< std::expected< void, MetadataError > > storeRecordMetadata(
 		co_return std::unexpected( MetadataError( 503, valid_before_commit.error() ) );
 	}
 
-	co_await updateRecordFileTimesForScan( transaction, record_id, path );
+	const auto times { filesystem::getFileTimes( path ) };
+	if ( times ) co_await db::updateRecordFileTimes( transaction, record_id, *times );
 	co_await transaction.commit();
 
 	co_return {};

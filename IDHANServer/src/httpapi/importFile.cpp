@@ -89,7 +89,7 @@ http::HTTPTask< http::JsonResult< ImportFileResponse > > importRecordFile(
 	if ( data.empty() ) co_return http::Response::error( 400, "No file data supplied in the request body" );
 
 	auto imported {
-		co_await imports::importFile( data, body->descriptor(), body->hash(), filename, force_import, db )
+		co_await imports::importFile( data, body->descriptor(), body->hash(), filename, force_import, std::nullopt, db )
 	};
 	if ( !imported ) co_return http::Response::error( imported.error().status, imported.error().message );
 
