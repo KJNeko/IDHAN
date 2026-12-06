@@ -17,11 +17,12 @@
 
 #include "HostLanes.hpp"
 #include "ResponseBody.hpp"
+#include "idhan/downloader/BrowserCookies.hpp"
 
 namespace idhan::network
 {
 
-class RequestDeferred : public std::runtime_error
+class RequestDeferred final : public std::runtime_error
 {
   public:
 
@@ -44,6 +45,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 		std::string method { "GET" };
 		std::vector< std::pair< std::string, std::string > > headers {};
 		std::vector< std::byte > body {};
+		std::shared_ptr< const downloader::BrowserCookies > browser_cookies {};
 
 		[[nodiscard]] bool hasHeader( std::string_view name ) const;
 	};

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "db/downloadSessions.hpp"
+#include "db/downloaderCookies.hpp"
 #include "db/downloaderSecrets.hpp"
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
@@ -22,6 +23,7 @@
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "import/ImportFile.hpp"
+#include "logging/log.hpp"
 #include "splitTag.hpp"
 #include "urls/UrlNormalization.hpp"
 
@@ -36,24 +38,26 @@ static runtime::Task<> associateUrls(
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
 	std::vector< std::string > urls;
-	const auto append = [ &urls ]( const Json::Value& value, const std::string_view field, const bool post = false )
+	const auto registry { helpers::urlClassRegistry() };
+	const auto canonicalize = [ &registry ]( const std::string_view value, const std::string_view field )
+	{
+		auto url { helpers::canonicalizeUrl( value, registry ) };
+		if ( !url ) throw std::invalid_argument { std::format( "Invalid URL in {}", field ) };
+
+		return std::move( *url );
+	};
+	const auto append = [ &urls, &canonicalize ]( const Json::Value& value, const std::string_view field )
 	{
 		if ( !value.isString() ) return;
 
-		const auto url { parseHttpUrl( value.asString(), nullptr, field ) };
-		urls.emplace_back( url.get_href() );
-		if ( post )
-		{
-			auto normalized { helpers::normalizeUrlSync( url.get_href() ) };
-			if ( normalized && *normalized != url.get_href() ) urls.push_back( std::move( *normalized ) );
-		}
+		urls.push_back( canonicalize( value.asString(), field ) );
 	};
 
 	const auto& associated { metadata[ "urls" ] };
 	if ( associated.isArray() )
 	{
 		for ( const auto& entry : associated )
-			if ( entry.isObject() ) append( entry[ "url" ], "metadata.urls[].url", entry[ "type" ] == "post" );
+			if ( entry.isObject() ) append( entry[ "url" ], "metadata.urls[].url" );
 	}
 
 	const auto& discovered { metadata[ "discoveredUrls" ] };
@@ -62,14 +66,19 @@ static runtime::Task<> associateUrls(
 		for ( const auto& entry : discovered ) append( entry, "metadata.discoveredUrls[]" );
 	}
 
-	if ( !direct_url.empty() ) urls.push_back( direct_url );
+	std::string canonical_direct;
+	if ( !direct_url.empty() )
+	{
+		canonical_direct = canonicalize( direct_url, "import URL" );
+		urls.push_back( canonical_direct );
+	}
 
 	co_await httpapi::mapRecordUrls( db, record, urls );
 
-	if ( direct_url.empty() ) co_return;
+	if ( canonical_direct.empty() ) co_return;
 
 	db::DBBindings bindings {};
-	bindings.bind( direct_url );
+	bindings.bind( canonical_direct );
 	bindings.bind( filesystem::toMicroseconds( source_time ) );
 	co_await db
 		.query(
@@ -147,19 +156,10 @@ struct UrlImportState
 	std::optional< RecordID > present_record;
 };
 
-static std::vector< std::string > urlSpellings( const std::string& url )
-{
-	std::vector< std::string > spellings { url };
-	if ( auto normalized { helpers::normalizeUrlSync( url ) }; normalized && *normalized != url )
-		spellings.push_back( std::move( *normalized ) );
-
-	return spellings;
-}
-
 static runtime::Task< UrlImportState > inspectUrlImport( db::DBContext& db, const std::string& url )
 {
 	UrlImportState state {};
-	for ( auto& spelling : urlSpellings( url ) )
+	for ( auto& spelling : helpers::urlSpellings( url ) )
 	{
 		const auto found { co_await db::recordsForUrl( db, std::move( spelling ) ) };
 		if ( !found.type ) continue;
@@ -231,30 +231,17 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task< bool > seenUrl( std::string url ) override
 	{
-		db::DBBindings bindings {};
-		bindings.bind( m_item );
-		bindings.bind( urlSpellings( url ) );
-		const auto rows {
-			co_await m_db
-				.query(
-					//language=postgresql
-					R"SQL(
-						SELECT EXISTS (
-						    SELECT 1
-						    FROM session_urls_status AS seen
-						    WHERE seen.session_id = (SELECT session_id FROM session_urls_status WHERE session_url_id = $1)
-						      AND md5(seen.url) = ANY (ARRAY(SELECT md5(spelling) FROM unnest($2::text[]) AS spelling))
-						)
-					)SQL",
-					std::move( bindings ) )
-				.rows< bool >()
-		};
-		co_return std::get< 0 >( rows.row( 0 ) );
+		co_return co_await db::downloadSessionSeenUrl( m_db, m_item, helpers::urlSpellings( url ) );
 	}
 
 	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
 	{
 		return db::findDownloaderSecrets( m_db, std::move( hostname ) );
+	}
+
+	folly::coro::Task< std::vector< BrowserCookie > > browserCookies( std::string hostname ) override
+	{
+		return db::downloaderCookies( m_db, std::move( hostname ) );
 	}
 
 	Json::Value options( std::string_view ) override { return Json::Value { Json::objectValue }; }
@@ -297,7 +284,7 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
 	{
-		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, urlSpellings( url ) ) ) co_return;
+		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( url ) ) ) co_return;
 
 		co_await m_follow( std::move( url ), std::move( tags ), Json::Value {} );
 	}
@@ -315,7 +302,7 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task< bool > queueUrlImport( const UrlImport& job ) override
 	{
-		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, urlSpellings( job.request.url ) ) )
+		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( job.request.url ) ) )
 		{
 			if ( co_await reuseUrlImport( job.request.url, job.metadata, importPostTime( job.metadata ) ) )
 				co_return true;
@@ -351,6 +338,8 @@ class ServerParserHost final : public ParserHost
 		};
 		if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
+		log::debug(
+			"Skipping download for session URL {}: record {} already exists on disk", m_item, *state.present_record );
 		co_return true;
 	}
 

@@ -1,9 +1,7 @@
 #include <folly/coro/Sleep.h>
 
-#include <algorithm>
 #include <chrono>
 #include <format>
-#include <ranges>
 #include <stdexcept>
 #include <utility>
 
@@ -14,19 +12,13 @@
 namespace idhan::downloader
 {
 
-static Json::Value readSubscriptionObject( const std::string& text )
-{
-	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
-	Json::Value value;
-	if ( !reader->parse( text.data(), text.data() + text.size(), &value, nullptr ) || !value.isObject() )
-		throw std::invalid_argument { "Subscription generator data must be a JSON object" };
-
-	return value;
-}
-
 static GeneratorParameters subscriptionParameters( const std::string& text )
 {
-	const auto values { readSubscriptionObject( text ) };
+	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
+	Json::Value values;
+	if ( !reader->parse( text.data(), text.data() + text.size(), &values, nullptr ) || !values.isObject() )
+		throw std::invalid_argument { "Subscription generator data must be a JSON object" };
+
 	GeneratorParameters parameters;
 	for ( auto value = values.begin(); value != values.end(); ++value )
 	{
@@ -44,10 +36,7 @@ static GeneratorParameters subscriptionParameters( const std::string& text )
 
 runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t limit )
 {
-	const auto active { std::ranges::count_if(
-		m_active | std::views::values,
-		[]( const ActiveSession& session ) { return session.subscription.has_value(); } ) };
-	for ( auto count = static_cast< std::size_t >( active ); !m_stopping && count < limit; ++count )
+	for ( auto count { runningSubscriptionsOnExecutor().size() }; !m_stopping && count < limit; ++count )
 	{
 		auto transaction { co_await m_db.transaction() };
 		const auto due { co_await db::nextSubscription( transaction, runningSubscriptionsOnExecutor() ) };

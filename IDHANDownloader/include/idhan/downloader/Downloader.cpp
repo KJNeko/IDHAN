@@ -4,7 +4,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -16,52 +15,42 @@
 #include "session/ParserDispatcher.hpp"
 #include "session/ParserHost.hpp"
 #include "session/SessionRequests.hpp"
+#include "url/Url.hpp"
 
 namespace idhan::downloader
 {
 
 struct DownloaderState
 {
-	ParserRegistry registry;
-	std::mutex registry_mutex;
+	std::shared_ptr< ParserRegistry > registry;
 	js::JSExecutors executors;
 	std::vector< std::shared_ptr< const RegisteredParser > > discoveries;
 
-	DownloaderState( std::filesystem::path parser_dir, js::JSExecutors configured ) :
-	  registry( std::move( parser_dir ) ),
-	  executors( std::move( configured ) ),
-	  discoveries( registry.discoveryParsers() )
+	DownloaderState( std::shared_ptr< ParserRegistry > registered, js::JSExecutors configured ) :
+	  registry( std::move( registered ) ),
+	  executors( std::move( configured ) )
 	{
+		if ( !registry ) throw std::invalid_argument { "Downloader requires a parser registry" };
 		if ( !executors.js || !executors.work )
 			throw std::invalid_argument { "Downloader requires JS and work executors" };
 
+		discoveries = registry->discoveryParsers();
 		if ( !executors.network ) executors.network = network::ctx();
 
-		executors.network->addHostLanes( registry.hostLanes() );
+		executors.network->addHostLanes( registry->hostLanes() );
 	}
 
 	RoutedURL route( std::string_view url )
 	{
 		auto parsed { parseHttpUrl( url ) };
-		const std::lock_guard lock { registry_mutex };
-		auto parser { registry.tryParseUrl( parsed ) };
+		auto parser { registry->tryParseUrl( parsed ) };
 		return { std::move( parsed ), std::move( parser ) };
-	}
-
-	std::optional< URLMatch > matchClass( const ada::url_aggregator& url, std::string_view url_class )
-	{
-		const std::lock_guard lock { registry_mutex };
-		return registry.matchClass( url, url_class );
 	}
 
 	bool learnHost( std::string_view parser, std::string_view origin, std::string_view url_class )
 	{
 		const auto parsed { parseHttpUrl( origin ) };
-		std::optional< network::HostLanes > lanes;
-		{
-			const std::lock_guard lock { registry_mutex };
-			lanes = registry.learnHost( parser, parsed, url_class );
-		}
+		auto lanes { registry->learnHost( parser, parsed, url_class ) };
 
 		if ( !lanes ) return false;
 
@@ -136,7 +125,7 @@ folly::coro::Task< bool > DownloaderState::dispatch(
 		co_await folly::coro::co_withExecutor(
 			executors.work, host->learnHost( parser_id, discovered->origin, discovered->url_class ) );
 		domain = parseHttpUrl( discovered->origin );
-		match = matchClass( url, discovered->url_class );
+		match = registry->matchClass( url, discovered->url_class );
 		if ( !match ) co_return false;
 	}
 
@@ -196,6 +185,8 @@ folly::coro::Task< bool > DownloaderState::runNext(
 	auto& match { routed.parser };
 	if ( match )
 	{
+		if ( !match->match.generator ) co_return true;
+
 		const auto normalized { parseHttpUrl( match->match.identity.normalized ) };
 		if ( !match->registered )
 		{
@@ -242,7 +233,11 @@ folly::coro::Task< bool > DownloaderState::run(
 }
 
 Downloader::Downloader( std::filesystem::path parser_dir, js::JSExecutors executors ) :
-  m_state( std::make_shared< DownloaderState >( std::move( parser_dir ), std::move( executors ) ) )
+  Downloader( std::make_shared< ParserRegistry >( std::move( parser_dir ) ), std::move( executors ) )
+{}
+
+Downloader::Downloader( std::shared_ptr< ParserRegistry > registry, js::JSExecutors executors ) :
+  m_state( std::make_shared< DownloaderState >( std::move( registry ), std::move( executors ) ) )
 {}
 
 folly::coro::Task< bool > Downloader::runOnExecutor(
@@ -265,8 +260,7 @@ RoutedURL Downloader::route( const std::string_view url ) const
 RoutedURL Downloader::route( GeneratorInvocation invocation ) const
 {
 	auto origin { parseHttpUrl( invocation.origin ) };
-	const std::lock_guard lock { m_state->registry_mutex };
-	auto registered { m_state->registry.requireParser( invocation.parser ) };
+	auto registered { m_state->registry->requireParser( invocation.parser ) };
 	return {
 		.url = std::move( origin ), .generator_parser = std::move( registered ), .generator = std::move( invocation )
 	};
@@ -274,8 +268,7 @@ RoutedURL Downloader::route( GeneratorInvocation invocation ) const
 
 std::vector< GeneratorInfo > Downloader::generators() const
 {
-	const std::lock_guard lock { m_state->registry_mutex };
-	return m_state->registry.generators();
+	return m_state->registry->generators();
 }
 
 GeneratorInvocation Downloader::resolveGenerator( GeneratorRequest request ) const
@@ -293,10 +286,8 @@ GeneratorInvocation Downloader::resolveGenerator(
 	GeneratorParameters parameters,
 	std::optional< std::string > origin ) const
 {
-	std::unique_lock lock { m_state->registry_mutex };
-	const auto [ parser, handler ] { m_state->registry.requireGenerator( key ) };
-	const auto sites { m_state->registry.sitesFor( parser.id, handler.m_id ) };
-	lock.unlock();
+	const auto [ parser, handler ] { m_state->registry->requireGenerator( key ) };
+	const auto sites { m_state->registry->sitesFor( parser.id, handler.m_id ) };
 	if ( sites.empty() ) throw std::invalid_argument { "No sites are available for generator: " + handler.m_id };
 
 	if ( !origin && sites.size() == 1 ) origin = sites.front();
@@ -377,12 +368,7 @@ bool Downloader::learnHost(
 
 URLIdentity Downloader::identify( const std::string_view url ) const
 {
-	auto routed { route( url ) };
-	if ( routed.parser ) return std::move( routed.parser->match.identity );
-
-	const auto normalized { normalizeQuery( std::move( routed.url ), true ) };
-	const std::string href { normalized.get_href() };
-	return { .normalized = href, .comparison_key = href };
+	return m_state->registry->identify( parseHttpUrl( url ) );
 }
 
 folly::coro::Task< bool > Downloader::run(

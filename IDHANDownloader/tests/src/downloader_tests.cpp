@@ -39,12 +39,20 @@ class RecordingHost final : public ParserHost
 	bool reuse_import {};
 	std::size_t learned_hosts {};
 	std::optional< ParserImport > downloaded {};
+	std::optional< std::string > queued_import_url {};
+	bool queue_import {};
 
 	std::string userAgent() const override { return "IDHANDownloaderTests"; }
 
 	folly::coro::Task< Json::Value > secrets( std::string ) override { co_return Json::Value { Json::objectValue }; }
 
 	std::optional< std::string > loadValue( const std::string&, const std::string& ) override { return std::nullopt; }
+
+	folly::coro::Task< bool > queueUrlImport( const UrlImport& job ) override
+	{
+		if ( queue_import ) queued_import_url = job.request.url;
+		co_return queue_import;
+	}
 
 	void storeValue( const std::string&, const std::string&, std::string, std::chrono::seconds ) override {}
 
@@ -152,6 +160,7 @@ export default class Fixture {
         handlers: [{id: "search", method: "search", parameters: {}}]};
     async search(input, session) {
         await session.queueFollow(input.domain + "/result");
+        await session.import("https://CDN.discordapp.com:443/attachments/1/2/a.png?hm=signature&ex=expiry", {});
     }
 }
 )js";
@@ -164,6 +173,7 @@ export default class Fixture {
 	auto invocation { downloader.resolveGenerator( "fixture:search", {} ) };
 
 	const auto host { std::make_shared< RecordingHost >() };
+	host->queue_import = true;
 	Session session { downloader };
 	bool completed {};
 	folly::coro::blockingWait( session.enqueue(
@@ -177,6 +187,23 @@ export default class Fixture {
 	folly::coro::blockingWait( session.drain() );
 	EXPECT_TRUE( completed );
 	EXPECT_EQ( host->followed, ( std::vector< std::string > { "https://fixture.test/result" } ) );
+	EXPECT_EQ( host->queued_import_url, "https://CDN.discordapp.com:443/attachments/1/2/a.png?hm=signature&ex=expiry" );
+}
+
+TEST( Downloader, SkipsRecognizedUrlsWithoutAGenerator )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	folly::CPUThreadPoolExecutor pool { 2 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const Downloader downloader {
+		IDHAN_TEST_PARSER_DIR, js::JSExecutors { folly::SerialExecutor::create( work ), work }
+	};
+	const auto host { std::make_shared< RecordingHost >() };
+	host->reuse_import = true;
+	EXPECT_TRUE(
+		folly::coro::blockingWait( downloader.run(
+			"https://e621.net/posts?md5=052c18dfb96e6115a05a973b71f0527d", host, UnmatchedURL::import_directly ) ) );
+	EXPECT_TRUE( host->reused_url.empty() );
 }
 
 TEST( Downloader, ReusesKnownUrlBeforeDownloading )

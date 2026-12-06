@@ -13,6 +13,7 @@
 #include "ParserScript.hpp"
 #include "SensitiveQuery.hpp"
 #include "URLHostname.hpp"
+#include "url/Url.hpp"
 
 static constexpr idhan::network::HostLaneRate unrated_class_rate {
 	.requests = 1,
@@ -154,6 +155,7 @@ std::vector< GeneratorInfo > ParserRegistry::generators() const
 std::vector< std::string > ParserRegistry::sitesFor( const std::string_view parser, const std::string_view generator )
 	const
 {
+	const std::lock_guard lock { m_url_mutex };
 	std::set< std::string > sites;
 	for ( const auto& url_class : m_url_classes )
 	{
@@ -211,6 +213,8 @@ std::vector< URLClass >::iterator ParserRegistry::findUrlClass( const std::strin
 
 void ParserRegistry::addUrlClass( URLClass url_class )
 {
+	idhan::downloader::addSensitiveQueryParameters( url_class.m_ephemeral_query );
+
 	const auto existing { findUrlClass( url_class.m_id ) };
 	if ( existing == m_url_classes.end() )
 	{
@@ -243,6 +247,7 @@ std::optional< idhan::network::HostLanes > ParserRegistry::learnHost(
 	const ada::url_aggregator& origin,
 	const std::string_view class_id )
 {
+	const std::lock_guard lock { m_url_mutex };
 	const auto parser { findParser( parser_id ) };
 	if ( !parser || !parser->supports_discovery ) return std::nullopt;
 
@@ -270,11 +275,10 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const std::string& url 
 
 std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregator& url )
 {
-	const auto normalized { idhan::downloader::normalizeQuery( url, true ) };
+	const std::lock_guard lock { m_url_mutex };
 	for ( auto& url_class : m_url_classes )
 	{
-		const auto& candidate { url_class.m_sort_query ? normalized : url };
-		auto match { url_class.tryMatch( candidate ) };
+		auto match { url_class.tryMatch( url ) };
 		if ( !match ) continue;
 
 		std::shared_ptr< const RegisteredParser > parser;
@@ -290,8 +294,7 @@ std::optional< ParserInfo > ParserRegistry::tryParseUrl( const ada::url_aggregat
 	{
 		if ( !learned->second.contains( url_class.m_id ) ) continue;
 
-		const auto& candidate { url_class.m_sort_query ? normalized : url };
-		auto match { url_class.matchPatterns( candidate ) };
+		auto match { url_class.matchPatterns( url ) };
 		if ( !match ) continue;
 
 		auto parser { findParser( match->identity.parser ) };
@@ -316,10 +319,30 @@ std::vector< std::shared_ptr< const RegisteredParser > > ParserRegistry::discove
 
 std::optional< URLMatch > ParserRegistry::matchClass( const ada::url_aggregator& url, const std::string_view class_id )
 {
+	const std::lock_guard lock { m_url_mutex };
 	const auto url_class { findUrlClass( class_id ) };
 	if ( url_class == m_url_classes.end() ) return std::nullopt;
 
-	return url_class->matchPatterns( idhan::downloader::normalizeQuery( url, url_class->m_sort_query ) );
+	return url_class->matchPatterns( url );
+}
+
+idhan::downloader::URLIdentity ParserRegistry::identify( const ada::url_aggregator& url )
+{
+	if ( auto parsed { tryParseUrl( url ) } ) return std::move( parsed->match.identity );
+
+	for ( const auto& url_class : m_url_classes )
+	{
+		if ( !url_class.m_url_patterns.empty() || !url_class.matchesHost( url ) ) continue;
+
+		return url_class.identity(
+			url,
+			[ &url_class ]( const std::string_view name ) { return !url_class.dropsQueryParameter( name ); },
+			true );
+	}
+
+	const auto normalized { idhan::downloader::normalizeQuery( url ) };
+	const std::string href { normalized.get_href() };
+	return { .normalized = href, .canonical_url = href };
 }
 
 idhan::network::HostLanes ParserRegistry::hostLanes() const

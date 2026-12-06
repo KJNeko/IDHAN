@@ -373,8 +373,7 @@ async function importPosts(
 		const id = String(post.id);
 		const source = postUrl(site, id);
 		const file = new URL(post.file_url, site);
-		const sourceUrls = (post.source ?? "").split(SOURCE_SEPARATOR).filter(url => !/^file:/i.test(url));
-		const discoveredUrls = collectHttpUrls(sourceUrls);
+		const discoveredUrls = collectHttpUrls((post.source ?? "").split(SOURCE_SEPARATOR));
 
 		if (followSource) {
 			for (const url of discoveredUrls) {

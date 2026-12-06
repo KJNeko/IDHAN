@@ -32,7 +32,8 @@ void addHeader( Network::Request& request, std::string name, std::string value )
 
 	const bool invalid_value { std::ranges::any_of(
 		value,
-		[]( const unsigned char character ) { return ( character < 32 && character != '\t' ) || character == 127; } ) };
+		[]( const unsigned char character )
+		{ return network::isControlCharacter( character ) && character != '\t'; } ) };
 	if ( invalid_value ) throw std::invalid_argument { "Invalid HTTP header value" };
 
 	request.headers.emplace_back( std::move( name ), std::move( value ) );

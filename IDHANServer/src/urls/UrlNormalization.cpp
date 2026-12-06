@@ -2,13 +2,28 @@
 
 #include <ada.h>
 #include <algorithm>
-#include <format>
+#include <atomic>
 #include <utility>
 
-#include "idhan/downloader/URLIdentity.hpp"
+#include "idhan/downloader/ParserRegistry.hpp"
+#include "idhan/downloader/SensitiveQuery.hpp"
+#include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
+#include "idhan/downloader/url/Url.hpp"
 
 namespace idhan::helpers
 {
+
+static std::atomic< std::shared_ptr< ParserRegistry > > url_registry;
+
+void setUrlClassRegistry( std::shared_ptr< ParserRegistry > registry )
+{
+	url_registry.store( std::move( registry ) );
+}
+
+std::shared_ptr< ParserRegistry > urlClassRegistry()
+{
+	return url_registry.load();
+}
 
 static std::string withDefaultScheme( const std::string_view url )
 {
@@ -20,10 +35,10 @@ static std::string withDefaultScheme( const std::string_view url )
 	return "https://" + std::string { url };
 }
 
-std::expected< std::string, UrlNormalizationError > normalizeUrlSync( const std::string_view url )
+static std::optional< std::string > legacyNormalizedUrl( const std::string_view url )
 {
 	auto parsed { ada::parse< ada::url_aggregator >( withDefaultScheme( url ) ) };
-	if ( !parsed ) return std::unexpected( UrlNormalizationError { std::format( "Invalid URL: {}", url ) } );
+	if ( !parsed ) return std::nullopt;
 
 	if ( !parsed->has_opaque_path )
 	{
@@ -52,36 +67,86 @@ std::expected< std::string, UrlNormalizationError > normalizeUrlSync( const std:
 	return std::string { normalized.get_href() };
 }
 
-runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > normalizeUrls(
+static std::optional< ada::url_aggregator > parseStoredUrl( const std::string_view url )
+{
+	auto parsed { downloader::parseUrl( url ) };
+	if ( !parsed ) parsed = downloader::parseUrl( withDefaultScheme( url ) );
+
+	return parsed;
+}
+
+std::string logSafeUrlSpelling( const std::string_view url )
+{
+	const auto parsed { parseStoredUrl( url ) };
+	if ( !parsed ) return "<invalid URL>";
+
+	auto safe { downloader::logSafeUrl( *parsed, true ) };
+	const bool has_control_characters { std::ranges::any_of( url, network::isControlCharacter ) };
+	if ( !has_control_characters && safe == parsed->get_href() ) return std::string { url };
+
+	return safe;
+}
+
+std::expected< std::string, UrlNormalizationError > canonicalizeUrl(
+	const std::string_view url,
+	const std::shared_ptr< ParserRegistry >& registry )
+{
+	auto parsed { parseStoredUrl( url ) };
+	if ( !parsed ) return std::unexpected( UrlNormalizationError { "Invalid URL" } );
+
+	if ( registry ) return registry->identify( *parsed ).canonical_url;
+
+	return std::string { downloader::normalizeQuery( std::move( *parsed ) ).get_href() };
+}
+
+std::expected< std::string, UrlNormalizationError > canonicalizeUrl( const std::string_view url )
+{
+	const auto registry { urlClassRegistry() };
+	return canonicalizeUrl( url, registry );
+}
+
+runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > canonicalizeUrls(
 	std::vector< std::string > urls )
 {
+	const auto registry { urlClassRegistry() };
 	for ( auto& url : urls )
 	{
-		auto normalized_e { normalizeUrlSync( url ) };
-		if ( !normalized_e.has_value() ) co_return std::unexpected( std::move( normalized_e.error() ) );
-
-		auto& normalized { normalized_e.value() };
-		url = std::move( normalized );
+		auto canonical { canonicalizeUrl( url, registry ) };
+		if ( !canonical ) co_return std::unexpected( std::move( canonical.error() ) );
+		url = std::move( *canonical );
 	}
 	co_return urls;
 }
 
-runtime::Task< std::expected< std::string, UrlNormalizationError > > normalizeUrl( std::string url )
+static void appendUrlSpellings(
+	std::vector< std::string >& spellings,
+	const std::string_view url,
+	const std::shared_ptr< ParserRegistry >& registry )
 {
-	co_return normalizeUrlSync( url );
+	if ( auto canonical { canonicalizeUrl( url, registry ) }; canonical && *canonical != url )
+		spellings.push_back( std::move( *canonical ) );
+
+	auto legacy { legacyNormalizedUrl( url ) };
+	if ( legacy && !std::ranges::contains( spellings, *legacy ) ) spellings.push_back( std::move( *legacy ) );
+}
+
+std::vector< std::string > urlSpellings( const std::string_view url )
+{
+	const auto registry { urlClassRegistry() };
+	std::vector< std::string > spellings { std::string { url } };
+	appendUrlSpellings( spellings, url, registry );
+	return spellings;
 }
 
 runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > urlSpellings(
 	std::vector< std::string > urls )
 {
 	const auto original_count { urls.size() };
+	const auto registry { urlClassRegistry() };
 	for ( std::size_t index {}; index < original_count; ++index )
 	{
-		auto normalized_e { normalizeUrlSync( urls[ index ] ) };
-		if ( !normalized_e.has_value() ) continue;
-
-		auto& normalized { normalized_e.value() };
-		urls.emplace_back( std::move( normalized ) );
+		const auto original { urls[ index ] };
+		appendUrlSpellings( urls, original, registry );
 	}
 
 	std::ranges::sort( urls );

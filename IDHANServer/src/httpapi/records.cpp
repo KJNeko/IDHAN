@@ -585,7 +585,7 @@ http::HTTPTask< http::JsonResult< RecordUrlsAddedResponse > > addUrls( db::DBCon
 		submitted.emplace_back( url );
 	}
 
-	auto urls_e { co_await idhan::helpers::normalizeUrls( std::move( submitted ) ) };
+	auto urls_e { co_await idhan::helpers::canonicalizeUrls( std::move( submitted ) ) };
 	if ( !urls_e.has_value() )
 	{
 		const auto& error { urls_e.error() };

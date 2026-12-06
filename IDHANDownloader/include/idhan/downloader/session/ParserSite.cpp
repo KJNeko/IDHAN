@@ -33,12 +33,21 @@ void ParserSite::storeCookie( std::string name, std::string value )
 	m_cookies.insert_or_assign( std::move( name ), std::move( value ) );
 }
 
+void ParserSite::setBrowserCookies( std::vector< BrowserCookie > cookies )
+{
+	if ( !cookies.empty() )
+		m_browser_cookies = std::make_shared< BrowserCookies >( BrowserCookies {
+			m_origin.get_origin(), std::move( cookies ) } );
+}
+
 void ParserSite::authorize( network::NetworkContext::Request& request ) const
 {
 	const auto target_e { ada::parse< ada::url_aggregator >( request.url ) };
 	if ( !target_e.has_value() ) return;
 
 	if ( target_e->get_origin() != m_origin.get_origin() ) return;
+
+	request.browser_cookies = m_browser_cookies;
 
 	const bool authorizes { m_authorization && !request.hasHeader( "Authorization" ) };
 	if ( authorizes ) addHeader( request, "Authorization", *m_authorization );

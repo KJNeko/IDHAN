@@ -101,14 +101,22 @@ ParserSession::ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggre
   m_is_subscription( m_site->host()->isSubscription() )
 {}
 
+static std::string parserUrlSpelling(
+	const std::string_view url,
+	const ada::url_aggregator& base,
+	const std::string_view field )
+{
+	if ( tryParseHttpUrl( url ) ) return std::string { url };
+
+	return std::string { parseHttpUrl( url, &base, field ).get_href() };
+}
+
 network::NetworkContext::Request ParserSession::requestFor(
 	const std::string_view url,
 	std::optional< std::string > referer,
 	const js::JSValueHandle& headers ) const
 {
-	network::NetworkContext::Request request {
-		.url = std::string { parseHttpUrl( url, &m_url, "parser request URL" ).get_href() }
-	};
+	network::NetworkContext::Request request { .url = parserUrlSpelling( url, m_url, "parser request URL" ) };
 	if ( referer ) addHeader( request, "Referer", std::move( *referer ) );
 
 	js::requireJS( js::fetch::appendHeaders( request, headers ) );
@@ -198,9 +206,9 @@ js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 	if ( !url ) throw std::invalid_argument { "A follow requires a url" };
 
 	requireDomainTags( tags );
-	const auto target { parseHttpUrl( *url, &m_url, "queueFollow URL" ) };
+	auto target { parserUrlSpelling( *url, m_url, "queueFollow URL" ) };
 	const auto& host { m_site->host() };
-	auto task { host->follow( std::string { target.get_href() }, std::move( tags ) ) };
+	auto task { host->follow( std::move( target ), std::move( tags ) ) };
 	return js::startPromise( context, std::move( task ), host );
 }
 

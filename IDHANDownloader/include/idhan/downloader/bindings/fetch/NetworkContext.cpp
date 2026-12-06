@@ -1047,6 +1047,40 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	return request( Request { .url = std::move( url ) } );
 }
 
+static void appendBrowserCookies( NetworkContext::Request& request, const ada::url_aggregator& url )
+{
+	const auto& cookies { request.browser_cookies };
+	if ( !cookies || url.get_protocol() != "https:" || url.get_origin() != cookies->origin ) return;
+
+	const auto path { url.get_pathname() };
+	const auto now {
+		std::chrono::floor< std::chrono::seconds >( std::chrono::system_clock::now() ).time_since_epoch()
+	};
+	std::string value;
+	for ( const auto& cookie : cookies->entries )
+	{
+		if ( cookie.expires && *cookie.expires <= now.count() ) continue;
+		if ( !isHeaderToken( cookie.name ) || !isCookieValue( cookie.value ) ) continue;
+
+		if ( !cookie.path.starts_with( '/' ) || !path.starts_with( cookie.path ) ) continue;
+		if ( path.size() > cookie.path.size() && !cookie.path.ends_with( '/' ) && path[ cookie.path.size() ] != '/' )
+			continue;
+
+		if ( !value.empty() ) value += "; ";
+		value += cookie.name + "=" + cookie.value;
+	}
+	if ( value.empty() ) return;
+
+	auto header { std::ranges::find_if(
+		request.headers, []( const auto& field ) { return equalsIgnoreCase( field.first, "Cookie" ); } ) };
+	if ( header == request.headers.end() )
+		request.headers.emplace_back( "Cookie", std::move( value ) );
+	else if ( header->second.empty() )
+		header->second = std::move( value );
+	else
+		header->second += "; " + value;
+}
+
 folly::coro::Task< std::expected< NetworkContext::Response, std::string > > NetworkContext::request( Request request )
 {
 	const auto& token { co_await folly::coro::co_current_cancellation_token };
@@ -1058,6 +1092,8 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto& parsed { parsed_e.value() };
 	const auto hostname { downloader::normalizeHostname( parsed.get_hostname() ) };
 	if ( hostname.empty() ) co_return std::unexpected { std::string { "Request URL has no hostname" } };
+
+	appendBrowserCookies( request, parsed );
 
 	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
 	transfer->label = downloader::logSafeUrl( parsed );

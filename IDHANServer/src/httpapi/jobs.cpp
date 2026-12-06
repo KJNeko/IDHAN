@@ -4,6 +4,7 @@
 #include <folly/coro/Collect.h>
 #include <folly/io/IOBuf.h>
 #include <json/json.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <atomic>
@@ -21,12 +22,14 @@
 #include "fileMetadata.hpp"
 #include "idValidation.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/url/Url.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
 #include "jobs/JobContext.hpp"
 #include "jobs/JobTask.hpp"
 #include "jobs/UrlDeduplicationProgress.hpp"
 #include "jsonBody.hpp"
 #include "logging/log.hpp"
+#include "urls/UrlDomain.hpp"
 #include "urls/UrlNormalization.hpp"
 
 namespace idhan::httpapi
@@ -440,7 +443,10 @@ static runtime::Task<> mergeUrlInChunks(
 
 //! A concurrent importer may create the canonical spelling between batches. Check
 //! under a short write lock, merging that row too before claiming the sorted URL.
-static runtime::Task< std::optional< UrlID > > saveSortedUrl( db::DBContext& db, const UrlID survivor, std::string url )
+static runtime::Task< std::optional< UrlID > > saveCanonicalUrl(
+	db::DBContext& db,
+	const UrlID survivor,
+	const std::string& url )
 {
 	auto transaction { co_await db.transaction() };
 	co_await transaction
@@ -477,15 +483,23 @@ static runtime::Task< std::optional< UrlID > > saveSortedUrl( db::DBContext& db,
 	db::DBBindings update {};
 	update.bind( survivor );
 	update.bind( url );
+	update.bind( helpers::extractDomain( url ) );
 	co_await transaction
 			 .query(
 				 //language=postgresql
 				 R"SQL(
+				WITH domain AS (
+				    INSERT INTO url_domains (url_domain)
+				    VALUES ($3)
+				    ON CONFLICT (url_domain) DO SELECT
+				    RETURNING url_domain_id
+				)
 				UPDATE
 				    urls
-				SET url = $2
+				SET url = $2, url_domain_id = domain.url_domain_id
+				FROM domain
 				WHERE url_id = $1
-				    AND url <> $2
+				    AND (url <> $2 OR urls.url_domain_id <> domain.url_domain_id)
 			)SQL",
 				 std::move( update ) )
 			 .result();
@@ -497,6 +511,7 @@ static constexpr std::int64_t url_normalization_page_size { 1024 };
 
 static runtime::Task< Json::Value > deduplicateUrls(
 	db::DBContext& db,
+	std::shared_ptr< ParserRegistry > registry,
 	std::shared_ptr< jobs::UrlDeduplicationProgress > progress )
 {
 	static std::atomic_bool active {};
@@ -524,6 +539,7 @@ static runtime::Task< Json::Value > deduplicateUrls(
 	std::map< std::string, UrlDeduplicationGroup > groups {};
 	std::uint64_t total {};
 	std::uint64_t sorted {};
+	std::uint64_t domain_only {};
 	std::uint64_t invalid {};
 	std::uint64_t planned_merges {};
 	progress->setPhase(
@@ -542,8 +558,9 @@ static runtime::Task< Json::Value > deduplicateUrls(
 						SELECT
 						    url_id,
 						    url,
-						    url_type::text
-						FROM urls
+						    url_type::text,
+						    url_domain
+						FROM urls JOIN url_domains USING (url_domain_id)
 						WHERE url_id > $1
 						    AND url_id <= $2
 						ORDER BY
@@ -551,29 +568,36 @@ static runtime::Task< Json::Value > deduplicateUrls(
 						LIMIT $3
 					)SQL",
 					std::move( bindings ) )
-				.rows< UrlID, std::string, std::string >()
+				.rows< UrlID, std::string, std::string, std::string >()
 		};
 		if ( rows.empty() ) break;
 
-		for ( const auto& [ id, url, type ] : rows )
+		const downloader::ScopedUrlChangeLogSuppression suppress_helper_logs;
+		for ( const auto& [ id, url, type, domain ] : rows )
 		{
-			auto target_e { helpers::normalizeUrlSync( url ) };
+			auto target_e { helpers::canonicalizeUrl( url, registry ) };
 			cursor = id;
 			++total;
 			// Invalid legacy URLs stay as stored; new ones are rejected before reaching the table.
 			if ( !target_e.has_value() )
 			{
-				log::warn( "URL normalization: keeping url_id {} unchanged: {}", id, target_e.error().message );
+				log::warn( "URL canonicalization: keeping an invalid URL at url_id {} unchanged", id );
 				++invalid;
 				continue;
 			}
 
 			auto& target { target_e.value() };
-			// Already normalized rows cannot collide with each other (urls.url is UNIQUE).
-			// Find their canonical spelling by its URL index when processing changed rows.
-			if ( target == url ) continue;
+			const bool rewritten { target != url };
+			// Canonical spellings are unique, so unchanged rows can be found by URL during merging.
+			if ( !rewritten && helpers::extractDomain( target ) == domain ) continue;
+			if ( !rewritten ) ++domain_only;
 
-			log::debug( "URL normalization: url_id {} {} -> {}", id, url, target );
+			if ( rewritten && spdlog::should_log( spdlog::level::trace ) )
+				log::trace(
+					"URL canonicalization for url_id {} {} -> {}",
+					id,
+					helpers::logSafeUrlSpelling( url ),
+					helpers::logSafeUrlSpelling( target ) );
 			++sorted;
 			auto& group { groups[ target ] };
 			if ( !group.ids.empty() ) ++planned_merges;
@@ -587,18 +611,20 @@ static runtime::Task< Json::Value > deduplicateUrls(
 		}
 
 		progress->scanned( total, sorted );
-		log::debug(
-			"URL normalization: scanned {} URLs through url_id {}; {} changed, {} invalid",
+		log::trace(
+			"URL deduplication: scanned {} URLs through url_id {}; {} URL rewrites, {} domain-only corrections, {} invalid",
 			total,
 			cursor,
-			sorted,
+			sorted - domain_only,
+			domain_only,
 			invalid );
 	}
 
 	log::info(
-		"URL normalization: scanned {} URLs; {} changed, {} invalid, {} merges planned",
+		"URL deduplication: scanned {} URLs; {} URL rewrites, {} domain-only corrections, {} invalid, {} merges planned",
 		total,
-		sorted,
+		sorted - domain_only,
+		domain_only,
 		invalid,
 		planned_merges );
 	progress->planned( total, total - planned_merges, planned_merges );
@@ -607,8 +633,8 @@ static runtime::Task< Json::Value > deduplicateUrls(
 	{
 		if ( group.ids.size() == 1 )
 		{
-			progress->setPhase( "saving", "Saving sorted URLs in committed batches" );
-			const auto collision { co_await saveSortedUrl( db, group.ids.front(), url ) };
+			progress->setPhase( "saving", "Saving canonical URLs in committed batches" );
+			const auto collision { co_await saveCanonicalUrl( db, group.ids.front(), url ) };
 			if ( !collision.has_value() ) continue;
 		}
 
@@ -636,8 +662,8 @@ static runtime::Task< Json::Value > deduplicateUrls(
 
 		for ( ;; )
 		{
-			progress->setPhase( "saving", "Saving sorted URLs in committed batches" );
-			const auto added { co_await saveSortedUrl( db, survivor, url ) };
+			progress->setPhase( "saving", "Saving canonical URLs in committed batches" );
+			const auto added { co_await saveCanonicalUrl( db, survivor, url ) };
 			if ( !added.has_value() ) break;
 
 			if ( added.value() < survivor )
@@ -664,15 +690,14 @@ static runtime::Task< Json::Value > deduplicateUrls(
 	co_return result;
 }
 
-static JobTask deduplicateUrlsJob( db::DBContext& db )
+static JobTask deduplicateUrlsJob( db::DBContext& db, std::shared_ptr< ParserRegistry > registry )
 {
 	auto progress { std::make_shared< jobs::UrlDeduplicationProgress >() };
 	co_await setJobProgress( progress );
 	try
 	{
-		auto result {
-			co_await folly::coro::co_withExecutor( getJobRuntime().executor(), deduplicateUrls( db, progress ) )
-		};
+		auto result { co_await folly::coro::co_withExecutor(
+			getJobRuntime().executor(), deduplicateUrls( db, std::move( registry ), progress ) ) };
 		co_await setJobResponse( std::move( result ) );
 	}
 	catch ( ... )
@@ -686,7 +711,7 @@ http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueUrlDeduplication(
 	db::DBContext& db,
 	[[maybe_unused]] http::RequestContext context )
 {
-	const auto job { queueJob( deduplicateUrlsJob( db ), "Deduplicating URLs" ) };
+	const auto job { queueJob( deduplicateUrlsJob( db, helpers::urlClassRegistry() ), "Deduplicating URLs" ) };
 	co_return http::JsonResponse< QueuedJobResponse > { { job->id() } };
 }
 

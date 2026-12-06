@@ -134,7 +134,7 @@ class TesterHost final : public ParserHost, public std::enable_shared_from_this<
 		auto identity { m_downloader.identify( url ) };
 		{
 			const std::lock_guard lock { m_run->seen_mutex };
-			const bool inserted { m_run->seen.insert( std::move( identity.comparison_key ) ).second };
+			const bool inserted { m_run->seen.insert( std::move( identity.canonical_url ) ).second };
 			if ( !inserted ) co_return;
 		}
 

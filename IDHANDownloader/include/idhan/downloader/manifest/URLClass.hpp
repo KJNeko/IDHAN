@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <simdjson.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "RequestRate.hpp"
@@ -22,8 +24,14 @@ struct URLMatch
 
 struct URLClass
 {
+	[[nodiscard]] bool matchesHost( const ada::url_aggregator& url ) const;
 	std::optional< URLMatch > tryMatch( const ada::url_aggregator& url );
 	std::optional< URLMatch > matchPatterns( const ada::url_aggregator& url );
+	[[nodiscard]] bool dropsQueryParameter( std::string_view name ) const;
+	[[nodiscard]] idhan::downloader::URLIdentity identity(
+		const ada::url_aggregator& url,
+		const std::function< bool( std::string_view ) >& keep,
+		bool keep_fragment ) const;
 	explicit URLClass( simdjson::dom::element json );
 
 	std::string m_id;

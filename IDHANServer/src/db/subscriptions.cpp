@@ -39,7 +39,12 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 
 	auto [ id, generator, origin, parameters, session, initial_sync_complete ] { rows.row( 0 ) };
 	co_return DueSubscription {
-		id, std::move( generator ), std::move( origin ), std::move( parameters ), session, initial_sync_complete
+		.id = id,
+		.generator = std::move( generator ),
+		.origin = std::move( origin ),
+		.parameters = std::move( parameters ),
+		.session_id = session,
+		.initial_sync_complete = initial_sync_complete
 	};
 }
 
@@ -201,47 +206,81 @@ runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
 	co_return exists ? SubscriptionRunRequest::disabled : SubscriptionRunRequest::missing;
 }
 
-runtime::Task< std::vector< SubscriptionStatus > > subscriptionStatus( DBContext& db )
+runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBContext& db )
 {
 	const auto rows {
 		co_await db
 			.query( R"SQL(
-		SELECT s.subscription_id, g.name, g.generator, s.values::text, s.enabled AND g.enabled,
+		SELECT g.subscription_group_id, g.name, g.generator, g.enabled,
+		       s.subscription_id, s.values::text, s.enabled AND g.enabled,
 		       s.dead, s.run_requested, floor(extract(epoch FROM s.next_run_at))::bigint,
-		       s.session_id,
-		       floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error
-		FROM subscriptions AS s JOIN subscription_groups AS g USING (subscription_group_id)
-		ORDER BY s.subscription_id
+		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error,
+		       ARRAY(
+		           SELECT logged.record_id
+		           FROM subscriptions_log AS logged
+		           WHERE logged.subscription_id = s.subscription_id AND logged.record_id IS NOT NULL
+		           UNION
+		           SELECT linked.record_id
+		           FROM session_urls_status AS work
+		           JOIN session_url_records AS linked USING (session_url_id)
+		           WHERE work.session_id = s.session_id
+		           ORDER BY record_id
+		       )
+		FROM subscription_groups AS g LEFT JOIN subscriptions AS s USING (subscription_group_id)
+		ORDER BY g.subscription_group_id, s.subscription_id
 	)SQL" )
 			.rows<
-				SubscriptionID,
-				std::string,
+				SubscriptionGroupID,
 				std::string,
 				std::string,
 				bool,
-				bool,
-				bool,
-				std::int64_t,
+				std::optional< SubscriptionID >,
+				std::optional< std::string >,
+				std::optional< bool >,
+				std::optional< bool >,
+				std::optional< bool >,
+				std::optional< std::int64_t >,
 				std::optional< DownloadSessionID >,
 				std::optional< std::int64_t >,
-				std::optional< std::string > >()
+				std::optional< std::string >,
+				std::vector< RecordID > >()
 	};
-	std::vector< SubscriptionStatus > status;
-	status.reserve( rows.size() );
-	for ( auto [ id, group, generator, parameters, enabled, dead, requested, next, session, finished, error ] : rows )
-		status.push_back(
-			{ id,
-			  std::move( group ),
-			  std::move( generator ),
-			  std::move( parameters ),
-			  enabled,
-			  dead,
-			  requested,
-			  next,
-			  session,
-			  finished,
-			  std::move( error ) } );
-	co_return status;
+	std::vector< SubscriptionGroupStatus > groups;
+	for ( auto
+	      [ group_id,
+	        name,
+	        generator,
+	        group_enabled,
+	        id,
+	        parameters,
+	        enabled,
+	        dead,
+	        requested,
+	        next,
+	        session,
+	        finished,
+	        error,
+	        record_ids ] : rows )
+	{
+		if ( groups.empty() || groups.back().id != group_id )
+			groups.push_back( { group_id, std::move( name ), std::move( generator ), group_enabled, {} } );
+
+		if ( !id ) continue;
+
+		groups.back().items.push_back(
+			{ .id = *id,
+			  .parameters = std::move( *parameters ),
+			  .enabled = *enabled,
+			  .dead = *dead,
+			  .run_requested = *requested,
+			  .next_run_at = *next,
+			  .session_id = session,
+			  .last_finished_at = finished,
+			  .last_error = std::move( error ),
+			  .record_ids = std::move( record_ids ) } );
+	}
+
+	co_return groups;
 }
 
 runtime::Task< std::optional< std::vector< DownloadSessionError > > > subscriptionErrors(

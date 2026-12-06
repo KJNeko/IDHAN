@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "IDHANTypes.hpp"
+#include "idhan/downloader/BrowserCookies.hpp"
 #include "idhan/downloader/bindings/IDHANApi.hpp"
 
 namespace idhan::js
@@ -74,6 +75,11 @@ class ParserHost
 	[[nodiscard]] virtual folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) = 0;
 
 	[[nodiscard]] virtual bool isSubscription() const { return false; }
+
+	[[nodiscard]] virtual folly::coro::Task< std::vector< BrowserCookie > > browserCookies( std::string )
+	{
+		co_return std::vector< BrowserCookie > {};
+	}
 
 	[[nodiscard]] virtual folly::coro::Task< bool > seenUrl( std::string ) { co_return false; }
 

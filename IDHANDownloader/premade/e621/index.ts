@@ -38,6 +38,13 @@ export const urlClasses = [
 		parser: parserId,
 		url_patterns: [
 			{
+				name: "Post Hash",
+				patterns: [
+					{pathname: "/posts", query: {md5: ":md5"}},
+					{pathname: "/posts/", query: {md5: ":md5"}},
+				]
+			},
+			{
 				name: "Tag search",
 				generator: "search",
 				patterns: [
@@ -46,15 +53,6 @@ export const urlClasses = [
 						query: {
 							tags: ":tags"
 						}
-					}
-				]
-			},
-			{
-				name: "All posts",
-				generator: "search",
-				patterns: [
-					{
-						pathname: "/posts"
 					}
 				]
 			},

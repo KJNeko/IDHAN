@@ -1,6 +1,8 @@
 export interface URLClassPatternDefinition extends Readonly<URLPatternInit> {
 	/** Required query keys, with literal values or whole-value captures such as ':tags'. */
 	readonly query?: Readonly<Record<string, string>>;
+	/** Query keys preserved when present in a stored URL. They do not affect matching. */
+	readonly optionalQueryParameters?: readonly string[];
 }
 
 export interface ParameterDefinition {
@@ -75,6 +77,7 @@ export interface URLClassPolicy {
 	}[];
 	/** Sorts query parameters by name when URLs are normalized. Defaults to true. */
 	readonly sortQueryParameters?: boolean;
+	/** Set to false to omit the fragment from canonical URLs. Defaults to true. */
 	readonly compareFragment?: boolean;
 	/** Classes without a request rate are limited to one request every five seconds. */
 	readonly requestRate?: RequestRateDefinition | false;
@@ -90,7 +93,8 @@ export interface URLClassDefinition extends URLClassPolicy {
 	readonly parser: string;
 	readonly url_patterns: readonly {
 		readonly name: string;
-		readonly generator: string;
+		/** Omit to recognize and canonicalize the URL without running a generator. */
+		readonly generator?: string;
 		readonly patterns: readonly URLClassPatternDefinition[];
 		/** Query parameters deleted from URLs matching these patterns, e.g. "tags" on a booru post link. */
 		readonly removeQuery?: readonly string[];
@@ -101,6 +105,6 @@ export interface URLClassDefinition extends URLClassPolicy {
 export type BoundURLClass<Parameters extends Record<string, ParameterDefinitions>> =
 	Omit<URLClassDefinition, "url_patterns"> & {
 	readonly url_patterns: readonly (URLClassDefinition["url_patterns"][number] & {
-		readonly generator: keyof Parameters & string
+		readonly generator?: keyof Parameters & string
 	})[];
 };

@@ -5,7 +5,7 @@
 #include <set>
 #include <string_view>
 
-#include "URLIdentity.hpp"
+#include "url/Url.hpp"
 
 namespace idhan::downloader
 {
@@ -19,13 +19,23 @@ void addSensitiveQueryParameters( const std::span< const std::string > names )
 	sensitive_parameters.insert( names.begin(), names.end() );
 }
 
-std::string logSafeUrl( const ada::url_aggregator& url )
+std::string logSafeUrl( const ada::url_aggregator& url, const bool mark_redactions )
 {
 	const std::lock_guard lock { sensitive_mutex };
-	const auto redacted { normalizeQuery(
-		url, false, []( const std::string_view name ) { return !sensitive_parameters.contains( name ); } ) };
-	return std::string { redacted.get_origin() } + std::string { redacted.get_pathname() }
-	     + std::string { redacted.get_search() };
+	auto redacted { filterQueryParameters(
+		url, []( const std::string_view name ) { return !sensitive_parameters.contains( name ); } ) };
+	const bool query_redacted { redacted.get_search() != url.get_search() };
+	if ( redacted.has_credentials() )
+	{
+		redacted.set_password( "" );
+		redacted.set_username( "" );
+	}
+	redacted.set_hash( "" );
+
+	std::string label { redacted.get_href() };
+	if ( mark_redactions && url.has_hash() ) label += "#<redacted>";
+	if ( mark_redactions && query_redacted ) label += " [query redacted]";
+	return label;
 }
 
 } // namespace idhan::downloader

@@ -1,14 +1,18 @@
 #include "hydrus.hpp"
+#include "downloadSession.hpp"
 
 #include <folly/io/IOBuf.h>
 #include <json/json.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <memory>
 #include <optional>
 #include <random>
 #include <simdjson.h>
@@ -20,15 +24,20 @@
 #include "IDHANTypes.hpp"
 #include "apiAuth.hpp"
 #include "apiVersion.hpp"
+#include "db/downloaderCookies.hpp"
 #include "db/fileInfo.hpp"
-#include "downloadSession.hpp"
 #include "hyapi/constants/header-names.hpp"
 #include "hyapi/constants/hydrus_version.hpp"
 #include "hyapi/services/Services.hpp"
 #include "hydrus/ClientConstants_gen.hpp"
 #include "hydrus/ClientGUIPagesCore_gen.hpp"
+#include "hydrus/HydrusConstants_gen.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
+#include "idhan/downloader/ParserRegistry.hpp"
+#include "idhan/downloader/URLHostname.hpp"
+#include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "jsonBody.hpp"
 #include "recordFile.hpp"
 #include "records.hpp"
@@ -688,7 +697,7 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 	if ( urls_to_add.empty() && urls_to_delete.empty() )
 		co_return http::Response::error( 400, "Did not find any URLs to add or delete" );
 
-	auto normalized_add_e { co_await helpers::normalizeUrls( std::move( urls_to_add ) ) };
+	auto normalized_add_e { co_await helpers::canonicalizeUrls( std::move( urls_to_add ) ) };
 	if ( !normalized_add_e.has_value() )
 	{
 		const auto& error { normalized_add_e.error() };
@@ -748,6 +757,23 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 	co_return http::Response::json( 200, folly::IOBuf::copyBuffer( std::string_view { "{}" } ) );
 }
 
+static std::expected< std::string, http::Response > canonicalRequestUrl(
+	const std::string_view url,
+	const std::shared_ptr< ParserRegistry >& registry )
+{
+	if ( url.empty() || url.size() > 8192 )
+		return std::unexpected( http::Response::error( 400, "url must be 1 to 8192 characters" ) );
+
+	auto canonical { helpers::canonicalizeUrl( url, registry ) };
+	if ( !canonical )
+	{
+		const auto& error { canonical.error() };
+		return std::unexpected( http::Response::error( helpers::httpStatus( error ), error.message ) );
+	}
+
+	return std::move( *canonical );
+}
+
 static http::HTTPTask< http::JsonResult< HydrusUrlFilesResponse > > getUrlFiles(
 	db::DBContext& db,
 	http::Query< HydrusUrlInfoQuery > parameters )
@@ -755,28 +781,13 @@ static http::HTTPTask< http::JsonResult< HydrusUrlFilesResponse > > getUrlFiles(
 	if ( !parameters.value.url ) co_return http::Response::error( 400, "Must provide url parameter" );
 
 	const auto& url { *parameters.value.url };
-	if ( url.empty() || url.size() > 8192 ) co_return http::Response::error( 400, "url must be 1 to 8192 characters" );
+	auto canonical { canonicalRequestUrl( url, helpers::urlClassRegistry() ) };
+	if ( !canonical ) co_return std::move( canonical.error() );
 
-	auto normalized_e { co_await helpers::normalizeUrl( url ) };
-	if ( !normalized_e.has_value() )
-	{
-		const auto& error { normalized_e.error() };
-		co_return http::Response::error( helpers::httpStatus( error ), error.message );
-	}
-
-	auto& normalized { normalized_e.value() };
-	std::vector< std::string > spellings { normalized };
-	if ( url != normalized ) spellings.push_back( url );
-
-	if ( auto comparison_key { co_await downloadUrlComparisonKey( normalized ) };
-	     comparison_key && *comparison_key != normalized )
-	{
-		if ( *comparison_key != url ) spellings.push_back( *comparison_key );
-		normalized = std::move( *comparison_key );
-	}
-
-	const auto hashes { co_await db::storedRecordHashesForUrls( db, std::move( spellings ) ) };
-	HydrusUrlFilesResponse response { .normalised_url = std::move( normalized ), .url_file_statuses = {} };
+	const auto hashes {
+		co_await db::storedRecordHashesForUrls( db, helpers::urlSpellings( std::string_view { url } ) )
+	};
+	HydrusUrlFilesResponse response { .normalised_url = std::move( *canonical ), .url_file_statuses = {} };
 	for ( const auto& hash : hashes )
 	{
 		// Hydrus status 2 means the file is already imported.
@@ -870,6 +881,147 @@ static http::HTTPTask< http::Response > fileHashes(
 	co_return hyNotImplementedResponse( "get_files/file_hashes" );
 }
 
+static http::HTTPTask< http::JsonResult< HydrusAddedUrlResponse > > addUrl( http::JsonBody< HydrusAddUrlBody > body )
+{
+	auto canonical { canonicalRequestUrl( body.value.url, helpers::urlClassRegistry() ) };
+	if ( !canonical ) co_return std::move( canonical.error() );
+
+	if ( auto error { co_await submitDownloadUrl( std::move( body.value.url ) ) } ) co_return std::move( *error );
+
+	co_return http::JsonResponse< HydrusAddedUrlResponse > { { "URL queued for download", std::move( *canonical ) } };
+}
+
+static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQuery > parameters )
+{
+	if ( !parameters.value.url ) co_return http::Response::error( 400, "Must provide url parameter" );
+
+	const auto& url { *parameters.value.url };
+	const auto registry { helpers::urlClassRegistry() };
+	auto canonical { canonicalRequestUrl( url, registry ) };
+	if ( !canonical ) co_return std::move( canonical.error() );
+
+	std::optional< ParserInfo > match;
+	if ( registry )
+	{
+		match = registry->tryParseUrl( url );
+		if ( !match && *canonical != url ) match = registry->tryParseUrl( *canonical );
+	}
+
+	const bool can_parse { match && match->registered };
+	const std::string_view match_name { match ? std::string_view { match->match.url_class } : "unknown url" };
+	const std::string_view cannot_parse_reason {
+		match ? "no parser registered for this URL class" : "unknown url class"
+	};
+
+	simdjson::builder::string_builder builder;
+	builder.start_object();
+	builder.append_key_value( "request_url", url );
+	builder.append_comma();
+	builder.append_key_value( "normalised_url", *canonical );
+	builder.append_comma();
+	builder.append_key_value( "url_type", static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_UNKNOWN ) );
+	builder.append_comma();
+	builder.append_key_value( "url_type_string", "unknown url" );
+	builder.append_comma();
+	builder.append_key_value( "match_name", match_name );
+	builder.append_comma();
+	builder.append_key_value( "can_parse", can_parse );
+	builder.append_comma();
+	builder.append_key_value( "cannot_parse_reason", can_parse ? std::string_view {} : cannot_parse_reason );
+	co_return hyResponse( builder );
+}
+
+static std::optional< Json::Value > browserCookieUpdate( const Json::Value& row )
+{
+	if ( !row.isArray() || row.size() != 5 ) return std::nullopt;
+
+	const auto& name { row[ 0 ] };
+	const auto& value { row[ 1 ] };
+	const auto& domain { row[ 2 ] };
+	const auto& path { row[ 3 ] };
+	const auto& expires { row[ 4 ] };
+	if ( !name.isString() || ( !value.isNull() && !value.isString() ) || !domain.isString() || !path.isString() )
+		return std::nullopt;
+
+	const auto cookie_name { name.asString() };
+	const auto cookie_value { value.isNull() ? std::string {} : value.asString() };
+	const auto cookie_path { path.asString() };
+	const bool valid_cookie { network::isHeaderToken( cookie_name ) && network::isCookieValue( cookie_value ) };
+	const bool valid_path {
+		cookie_path.starts_with( '/' ) && std::ranges::none_of( cookie_path, network::isControlCharacter )
+	};
+	if ( !valid_cookie || !valid_path ) return std::nullopt;
+
+	const auto cookie_domain { domain.asString() };
+	std::string_view host { cookie_domain };
+	const bool host_only { !host.starts_with( '.' ) };
+	if ( !host_only ) host.remove_prefix( 1 );
+	const bool bracketed_address { host.starts_with( '[' ) && host.ends_with( ']' ) };
+	const bool malformed_dots {
+		host.empty() || host.starts_with( '.' ) || host.ends_with( '.' ) || host.contains( ".." )
+	};
+	const bool forbidden_characters {
+		host.find_first_of( "/\\?#@% " ) != std::string_view::npos
+		|| std::ranges::any_of( host, network::isControlCharacter )
+	};
+	const bool unbracketed_port { host.contains( ':' ) && !bracketed_address };
+	if ( malformed_dots || forbidden_characters || unbracketed_port ) return std::nullopt;
+
+	const auto parsed { downloader::tryParseHttpUrl( "https://" + std::string { host } ) };
+	if ( !parsed || parsed->get_hostname().empty() ) return std::nullopt;
+
+	const auto normalized_host { downloader::normalizeHostname( parsed->get_hostname() ) };
+	if ( !host_only && !normalized_host.contains( '.' ) ) return std::nullopt;
+
+	Json::Value update { Json::objectValue };
+	update[ "name" ] = name;
+	update[ "value" ] = value;
+	update[ "domain" ] = std::string { normalized_host };
+	update[ "path" ] = path;
+	update[ "host_only" ] = host_only;
+	if ( !expires.isNull() )
+	{
+		if ( !expires.isNumeric() ) return std::nullopt;
+
+		const auto seconds { expires.asDouble() };
+		if ( !std::isfinite( seconds ) || seconds > 253402300799.0 ) return std::nullopt;
+
+		update[ "expires" ] = std::max( 0.0, std::floor( seconds ) );
+	}
+
+	return update;
+}
+
+static http::HTTPTask< std::variant< http::EmptyResponse< 200 >, http::Response > > setCookies(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	auto text { readValidatedJsonBody( context ) };
+	if ( !text ) co_return std::move( text.error() );
+
+	Json::CharReaderBuilder builder;
+	builder[ "rejectDupKeys" ] = true;
+	const std::unique_ptr< Json::CharReader > reader { builder.newCharReader() };
+	Json::Value body;
+	if ( !reader->parse( text->data(), text->data() + text->size(), &body, nullptr ) || !body.isObject()
+	     || !body[ "cookies" ].isArray() )
+		co_return http::Response::error( 400, "Expected a cookies array" );
+
+	Json::Value updates { Json::arrayValue };
+	for ( const auto& row : body[ "cookies" ] )
+	{
+		auto update { browserCookieUpdate( row ) };
+		if ( !update )
+			co_return http::Response::error( 400, "Invalid cookie row. Expected [name, value, domain, path, expires]" );
+
+		updates.append( std::move( *update ) );
+	}
+
+	if ( !updates.empty() ) co_await db::updateDownloaderCookies( db, std::move( updates ) );
+
+	co_return http::EmptyResponse< 200 > {};
+}
+
 std::vector< http::RouteDefinition > hydrusRoutes( db::DBContext& db )
 {
 	std::vector< http::RouteDefinition > routes {};
@@ -907,8 +1059,12 @@ std::vector< http::RouteDefinition > hydrusRoutes( db::DBContext& db )
 	add.template operator()< &unsupported >( proxygen::HTTPMethod::GET, "/hyapi/get_files/file_path", true );
 	add.template operator()< &unsupported >( proxygen::HTTPMethod::GET, "/hyapi/get_files/thumbnail_path", true );
 
+	add.template operator()< &addUrl >( proxygen::HTTPMethod::POST, "/hyapi/add_urls/add_url", true );
+	add.template operator()< &getUrlInfo >( proxygen::HTTPMethod::GET, "/hyapi/add_urls/get_url_info", true );
 	add.template operator()< &getUrlFiles >( proxygen::HTTPMethod::GET, "/hyapi/add_urls/get_url_files", true );
 	add.template operator()< &associateUrl >( proxygen::HTTPMethod::POST, "/hyapi/add_urls/associate_url", true );
+
+	add.template operator()< &setCookies >( proxygen::HTTPMethod::POST, "/hyapi/manage_cookies/set_cookies", true );
 
 	add.template operator()< &searchTags >( proxygen::HTTPMethod::GET, "/hyapi/add_tags/search_tags", true );
 	add.template

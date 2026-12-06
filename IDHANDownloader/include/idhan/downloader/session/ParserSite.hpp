@@ -22,6 +22,7 @@ class ParserSite
 	ada::url_aggregator m_origin;
 	std::map< std::string, std::string > m_cookies {};
 	std::optional< std::string > m_authorization {};
+	std::shared_ptr< const BrowserCookies > m_browser_cookies {};
 
   public:
 
@@ -38,6 +39,7 @@ class ParserSite
 		std::string password );
 
 	void storeCookie( std::string name, std::string value );
+	void setBrowserCookies( std::vector< BrowserCookie > cookies );
 	void authorize( network::NetworkContext::Request& request ) const;
 
 	[[nodiscard]] const std::shared_ptr< ParserHost >& host() const noexcept { return m_host; }

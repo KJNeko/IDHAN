@@ -24,8 +24,6 @@ struct DueSubscription
 struct SubscriptionStatus
 {
 	SubscriptionID id;
-	std::string group;
-	std::string generator;
 	std::string parameters;
 	bool enabled;
 	bool dead;
@@ -34,6 +32,16 @@ struct SubscriptionStatus
 	std::optional< DownloadSessionID > session_id;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
+	std::vector< RecordID > record_ids;
+};
+
+struct SubscriptionGroupStatus
+{
+	SubscriptionGroupID id;
+	std::string name;
+	std::string generator;
+	bool enabled;
+	std::vector< SubscriptionStatus > items;
 };
 
 enum class SubscriptionRunRequest
@@ -60,7 +68,7 @@ enum class SubscriptionRunRequest
 	DBContext& db,
 	SubscriptionID id,
 	bool force_sync );
-[[nodiscard]] runtime::Task< std::vector< SubscriptionStatus > > subscriptionStatus( DBContext& db );
+[[nodiscard]] runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBContext& db );
 [[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionError > > > subscriptionErrors(
 	DBContext& db,
 	SubscriptionID id );

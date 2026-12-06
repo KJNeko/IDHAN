@@ -54,12 +54,14 @@
 #include "httpapi/version.hpp"
 #include "idhan/db/DBConfig.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/url/Url.hpp"
 #include "idhan/http/server/HTTPConfig.hpp"
 #include "idhan/http/server/HTTPServer.hpp"
 #include "idhan/http/routing/RouteRegistry.hpp"
 #include "httpapi/nativeRoutes.hpp"
 #include "logging/log.hpp"
 #include "spdlog/async.h"
+#include "urls/UrlNormalization.hpp"
 
 namespace idhan
 {
@@ -234,19 +236,37 @@ void ServerContext::startReplacementStack()
 	m_hash_maintenance = std::make_unique< maintenance::HashMaintenance >( *m_db_context, db_executor );
 	m_tag_count_maintenance = std::make_unique< maintenance::TagCountMaintenance >( *m_db_context, db_executor );
 
-	if ( config::getSilentDefault< bool >( "downloader", "enabled", true ) )
+	const bool downloader_enabled { config::getSilentDefault< bool >( "downloader", "enabled", true ) };
+	const auto parser_dir {
+		config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
+	};
+	auto url_registry {
+		downloader_enabled || std::filesystem::is_directory( parser_dir ) ?
+			std::make_shared< ParserRegistry >( parser_dir ) :
+			std::make_shared< ParserRegistry >()
+	};
+	helpers::setUrlClassRegistry( url_registry );
+	if ( downloader_enabled )
 	{
 		m_postgresql_management->acquireDownloaderLock( args.schema );
-		const auto parser_dir {
-			config::getSilentDefault< std::string >( "downloader", "parser_path", IDHAN_DOWNLOADER_PARSER_DIR )
-		};
 		m_download_executor = std::make_unique< folly::CPUThreadPoolExecutor >( 4 );
 		const auto work { folly::getKeepAliveToken( *m_download_executor ) };
 		const auto js_executor { folly::SerialExecutor::create( work ) };
 		m_downloads = std::make_unique< downloader::ServerDownloadSessions >(
-			*m_db_context, parser_dir, js::JSExecutors { js_executor, work } );
+			*m_db_context, std::move( url_registry ), js::JSExecutors { js_executor, work } );
 		m_downloads->restoreSync();
 		m_downloads->startSubscriptions( config::subscriptionMaxRunning() );
+	}
+	else
+	{
+		const auto learned {
+			folly::coro::co_withExecutor( db_executor, db::learnedDownloadHosts( *m_db_context ) ).start().get()
+		};
+		for ( const auto& [ parser, origin, url_class ] : learned )
+		{
+			if ( const auto parsed { downloader::parseUrl( origin ) } )
+				(void)url_registry->learnHost( parser, *parsed, url_class );
+		}
 	}
 
 	http::HTTPConfig http_config { http::HTTPConfig::defaults() };
@@ -352,6 +372,7 @@ ServerContext::~ServerContext()
 	server::events().shutdown();
 	if ( m_http_server != nullptr ) m_http_server->stop();
 	httpapi::setDownloadSessionService( nullptr );
+	helpers::setUrlClassRegistry( nullptr );
 	m_downloads.reset();
 	m_download_executor.reset();
 

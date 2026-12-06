@@ -19,11 +19,11 @@ namespace idhan::downloader
 
 ServerDownloadSessions::ServerDownloadSessions(
 	db::DBContext& db,
-	std::filesystem::path parser_dir,
+	std::shared_ptr< ParserRegistry > registry,
 	js::JSExecutors executors ) :
   m_db( db ),
   m_executor( executors.js ),
-  m_downloader( std::move( parser_dir ), std::move( executors ) ),
+  m_downloader( std::move( registry ), std::move( executors ) ),
   m_values( createServerParserValues() )
 {}
 
@@ -88,6 +88,22 @@ runtime::Task< std::optional< DownloadSessionID > > ServerDownloadSessions::crea
 	co_return co_await db::createDownloadSession( m_db, std::move( name ) );
 }
 
+runtime::Task< bool > ServerDownloadSessions::submitUrl( std::string url )
+{
+	co_return co_await folly::coro::co_withExecutor( m_executor, submitUrlOnExecutor( std::move( url ) ) );
+}
+
+runtime::Task< bool > ServerDownloadSessions::submitUrlOnExecutor( std::string url )
+{
+	if ( m_stopping ) co_return false;
+
+	(void)parseHttpUrl( url );
+	db::DownloadSessionWork work { .urls = { std::move( url ) }, .generators = {} };
+	auto pending { co_await db::createDownloadSessionWithWork( m_db, std::move( work ) ) };
+	schedule( pending );
+	co_return true;
+}
+
 runtime::Task< std::expected< void, AddDownloadWorkError > > ServerDownloadSessions::addWork(
 	const DownloadSessionID id,
 	std::vector< std::string > urls,
@@ -106,11 +122,7 @@ runtime::Task< std::expected< void, AddDownloadWorkError > > ServerDownloadSessi
 
 	if ( urls.empty() && generators.empty() ) throw std::invalid_argument { "Supply at least one URL or generator" };
 
-	for ( auto& url : urls )
-	{
-		const auto parsed { parseHttpUrl( url ) };
-		url = parsed.get_href();
-	}
+	for ( const auto& url : urls ) (void)parseHttpUrl( url );
 
 	std::vector< GeneratorInvocation > invocations;
 	invocations.reserve( generators.size() );
@@ -174,14 +186,6 @@ runtime::Task< bool > ServerDownloadSessions::isActive( const DownloadSessionID 
 		{ co_return service.m_active.contains( session ); }( *this, id ) );
 }
 
-runtime::Task< std::vector< SubscriptionID > > ServerDownloadSessions::runningSubscriptions() const
-{
-	co_return co_await folly::coro::co_withExecutor(
-		m_executor,
-		[]( const ServerDownloadSessions& service ) -> runtime::Task< std::vector< SubscriptionID > >
-		{ co_return service.runningSubscriptionsOnExecutor(); }( *this ) );
-}
-
 std::vector< SubscriptionID > ServerDownloadSessions::runningSubscriptionsOnExecutor() const
 {
 	std::vector< SubscriptionID > running;
@@ -197,14 +201,6 @@ runtime::Task< std::vector< GeneratorInfo > > ServerDownloadSessions::generators
 		m_executor,
 		[]( const Downloader& downloader ) -> runtime::Task< std::vector< GeneratorInfo > >
 		{ co_return downloader.generators(); }( m_downloader ) );
-}
-
-runtime::Task< std::string > ServerDownloadSessions::urlComparisonKey( std::string url ) const
-{
-	co_return co_await folly::coro::co_withExecutor(
-		m_executor,
-		[]( const ServerDownloadSessions& service, std::string url ) -> runtime::Task< std::string >
-		{ co_return service.m_downloader.identify( url ).comparison_key; }( *this, std::move( url ) ) );
 }
 
 void ServerDownloadSessions::schedule(

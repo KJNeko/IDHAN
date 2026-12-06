@@ -225,8 +225,10 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 			const auto started { std::chrono::steady_clock::now() };
 			spdlog::debug( "Preparing parser {} for {}", m_manifest.m_id, domain.get_origin() );
 			const auto secrets { co_await m_host->secrets( std::string { domain.get_hostname() } ) };
+			auto cookies { co_await m_host->browserCookies( std::string { domain.get_hostname() } ) };
 			spdlog::debug( "Loaded {} secret field(s) for {}", secrets.size(), domain.get_hostname() );
 			construct( site, domain, options, secrets );
+			site.native->setBrowserCookies( std::move( cookies ) );
 			co_await configure( site );
 			spdlog::debug(
 				"Parser {} configured for {} in {} ms",
@@ -307,16 +309,17 @@ folly::coro::Task< bool > ParserDispatcher::run(
 	const ada::url_aggregator& domain,
 	Json::Value options )
 {
+	if ( !match.generator ) co_return true;
+
 	m_parser->runtime()->enter();
-	const ParserHandler* handler {};
-	if ( match.generator ) handler = m_manifest.findHandler( *match.generator );
+	const auto* handler { m_manifest.findHandler( *match.generator ) };
 
 	if ( !handler )
 	{
 		spdlog::warn(
 			"Parser {} does not provide generator {} for URL class {}",
 			m_manifest.m_id,
-			match.generator.value_or( match.pattern ),
+			*match.generator,
 			match.url_class );
 		co_return false;
 	}

@@ -18,6 +18,17 @@ inline bool isHeaderToken( const std::string_view text )
 	return !text.empty() && text.find_first_not_of( token_characters ) == std::string_view::npos;
 }
 
+inline bool isControlCharacter( const unsigned char character )
+{
+	return character < 32 || character == 127;
+}
+
+inline bool isCookieValue( const std::string_view text )
+{
+	return std::ranges::none_of(
+		text, []( const unsigned char character ) { return isControlCharacter( character ) || character == ';'; } );
+}
+
 inline bool equalsIgnoreCase( const std::string_view left, const std::string_view right )
 {
 	return std::ranges::equal( left, right, folly::AsciiCaseInsensitive {} );

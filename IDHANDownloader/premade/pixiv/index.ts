@@ -77,6 +77,9 @@ export const urlClasses = [
 					{
 						pathname: "/:locale([a-z]{2})/users/:id/illustrations"
 					},
+					{
+						pathname: "/:locale([a-z]{2})/users/:id/artworks"
+					},
 				]
 			},
 		],

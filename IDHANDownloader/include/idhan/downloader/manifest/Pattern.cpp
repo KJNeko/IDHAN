@@ -104,7 +104,8 @@ static SearchPattern initSearchPattern( const element json )
 
 Pattern::Pattern( const element json ) :
   m_ada_pattern( initAdaPattern( json ) ),
-  m_search_pattern( initSearchPattern( json ) )
+  m_search_pattern( initSearchPattern( json ) ),
+  m_optional_query( list< std::string >( json, "optionalQueryParameters" ) )
 {}
 
 std::optional< URLCaptures > SearchPattern::tryMatch( const std::string_view search ) const

@@ -143,7 +143,10 @@ runtime::Task< std::vector< PendingDownloadWork > > insertDownloadSessionWork(
 	co_return pending;
 }
 
-runtime::Task< DownloadSessionID > createDownloadSession( DBContext& db, std::optional< std::string > name )
+template < typename Connection >
+static runtime::Task< DownloadSessionID > insertDownloadSession(
+	Connection& db,
+	const std::optional< std::string >& name )
 {
 	DBBindings bindings;
 	bindings.bind( name );
@@ -157,10 +160,26 @@ runtime::Task< DownloadSessionID > createDownloadSession( DBContext& db, std::op
 				RETURNING session_id
 			)SQL",
 				std::move( bindings ) )
-			.rows< DownloadSessionID >()
+			.template rows< DownloadSessionID >()
 	};
 	const auto [ id ] { sessions.row( 0 ) };
 	co_return id;
+}
+
+runtime::Task< DownloadSessionID > createDownloadSession( DBContext& db, std::optional< std::string > name )
+{
+	co_return co_await insertDownloadSession( db, name );
+}
+
+runtime::Task< std::vector< PendingDownloadWork > > createDownloadSessionWithWork(
+	DBContext& db,
+	DownloadSessionWork work )
+{
+	auto transaction { co_await db.transaction() };
+	const auto id { co_await insertDownloadSession( transaction, std::nullopt ) };
+	auto pending { co_await insertDownloadSessionWork( transaction, id, std::move( work ) ) };
+	co_await transaction.commit();
+	co_return std::move( pending );
 }
 
 runtime::Task< std::optional< std::vector< PendingDownloadWork > > > addDownloadSessionWork(
@@ -746,6 +765,44 @@ runtime::Task< bool > downloadSessionHasLinkedUrl(
 				               WHERE urls.url_type = 'file' AND urls.url = ANY ($2::text[])
 				                 AND url_mappings.record_id = result.record_id
 				           ))
+				)
+				)SQL",
+				std::move( bindings ) )
+			.rows< bool >()
+	};
+	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task< bool > downloadSessionSeenUrl(
+	DBContext& db,
+	const SessionUrlID item,
+	std::vector< std::string > spellings )
+{
+	DBBindings bindings;
+	bindings.bind( item );
+	bindings.bind( std::move( spellings ) );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+				WITH item_session AS (
+				    SELECT session_id FROM session_urls_status WHERE session_url_id = $1
+				)
+				SELECT EXISTS (
+				    SELECT 1
+				    FROM session_urls_status AS seen
+				    WHERE seen.session_id = (SELECT session_id FROM item_session)
+				      AND md5(seen.url) = ANY (ARRAY(SELECT md5(spelling) FROM unnest($2::text[]) AS spelling))
+				) OR EXISTS (
+				    SELECT 1
+				    FROM urls
+				    JOIN url_mappings USING (url_id)
+				    JOIN session_url_records AS result USING (record_id)
+				    JOIN session_urls_status AS work ON work.session_url_id = result.session_url_id
+				    WHERE urls.url_type = 'file'
+				      AND urls.url = ANY ($2::text[])
+				      AND work.session_id = (SELECT session_id FROM item_session)
 				)
 				)SQL",
 				std::move( bindings ) )

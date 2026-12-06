@@ -2,11 +2,14 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "idhan/runtime/Task.hpp"
+
+class ParserRegistry;
 
 namespace idhan::helpers
 {
@@ -21,16 +24,20 @@ struct UrlNormalizationError
 	return 400;
 }
 
-[[nodiscard]] std::expected< std::string, UrlNormalizationError > normalizeUrlSync( std::string_view url );
+void setUrlClassRegistry( std::shared_ptr< ParserRegistry > registry );
+[[nodiscard]] std::shared_ptr< ParserRegistry > urlClassRegistry();
+[[nodiscard]] std::expected< std::string, UrlNormalizationError > canonicalizeUrl(
+	std::string_view url,
+	const std::shared_ptr< ParserRegistry >& registry );
+[[nodiscard]] std::expected< std::string, UrlNormalizationError > canonicalizeUrl( std::string_view url );
+[[nodiscard]] std::string logSafeUrlSpelling( std::string_view url );
 
 //! URLs stored or looked up in the urls table must come from here.
-[[nodiscard]] runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > normalizeUrls(
+[[nodiscard]] runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > canonicalizeUrls(
 	std::vector< std::string > urls );
 
-[[nodiscard]] runtime::Task< std::expected< std::string, UrlNormalizationError > > normalizeUrl( std::string url );
-
-//! Each URL as submitted plus its normalized form, for removing rows stored before they were normalized.
-//! Invalid URLs are kept as submitted instead of failing.
+//! Include the submitted, canonical, and legacy normalized forms for pre-existing rows.
+[[nodiscard]] std::vector< std::string > urlSpellings( std::string_view url );
 [[nodiscard]] runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > urlSpellings(
 	std::vector< std::string > urls );
 

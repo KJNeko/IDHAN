@@ -110,6 +110,9 @@ struct LearnedDownloadHost
 [[nodiscard]] runtime::Task< DownloadSessionID > createDownloadSession(
 	DBContext& db,
 	std::optional< std::string > name );
+[[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > createDownloadSessionWithWork(
+	DBContext& db,
+	DownloadSessionWork work );
 [[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > insertDownloadSessionWork(
 	DBTransaction& transaction,
 	DownloadSessionID id,
@@ -160,6 +163,10 @@ struct LearnedDownloadHost
 	SessionUrlID item,
 	const SHA256& hash );
 [[nodiscard]] runtime::Task< bool > downloadSessionHasLinkedUrl(
+	DBContext& db,
+	SessionUrlID item,
+	std::vector< std::string > spellings );
+[[nodiscard]] runtime::Task< bool > downloadSessionSeenUrl(
 	DBContext& db,
 	SessionUrlID item,
 	std::vector< std::string > spellings );

@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -57,16 +58,18 @@ class ParserRegistry
 	std::map< std::string, GeneratorIndex, std::less<> > m_generators {};
 	std::vector< URLClass > m_url_classes {};
 	std::map< std::string, std::set< std::string > > m_learned_hosts;
+	mutable std::mutex m_url_mutex;
 
 	void addParser( RegisteredParser parser );
 	void addUrlClass( URLClass url_class );
+	[[nodiscard]] std::vector< URLClass >::iterator findUrlClass( std::string_view id );
 
   public:
 
+	ParserRegistry() = default;
 	explicit ParserRegistry( std::filesystem::path search_dir );
 
 	[[nodiscard]] std::shared_ptr< const RegisteredParser > findParser( std::string_view id ) const;
-	[[nodiscard]] std::vector< URLClass >::iterator findUrlClass( std::string_view id );
 	[[nodiscard]] std::shared_ptr< const RegisteredParser > requireParser( std::string_view id ) const;
 
 	[[nodiscard]] std::vector< GeneratorInfo > generators() const;
@@ -83,4 +86,5 @@ class ParserRegistry
 	std::optional< ParserInfo > tryParseUrl( const std::string& url );
 	std::optional< ParserInfo > tryParseUrl( const ada::url_aggregator& url );
 	std::optional< URLMatch > matchClass( const ada::url_aggregator& url, std::string_view class_id );
+	[[nodiscard]] idhan::downloader::URLIdentity identify( const ada::url_aggregator& url );
 };

@@ -5,7 +5,6 @@
 #include <json/json.h>
 
 #include <expected>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -88,10 +87,11 @@ class ServerDownloadSessions
 		folly::Try< bool > result );
 	runtime::Task<> stopAdmission();
 	runtime::Task< std::optional< DownloadSessionID > > createOnExecutor( std::optional< std::string > name );
+	runtime::Task< bool > submitUrlOnExecutor( std::string url );
 
   public:
 
-	ServerDownloadSessions( db::DBContext& db, std::filesystem::path parser_dir, js::JSExecutors executors );
+	ServerDownloadSessions( db::DBContext& db, std::shared_ptr< ParserRegistry > registry, js::JSExecutors executors );
 	~ServerDownloadSessions();
 
 	void restoreSync();
@@ -99,6 +99,7 @@ class ServerDownloadSessions
 	[[nodiscard]] runtime::Task< db::SubscriptionRunRequest > requestSubscription( SubscriptionID id, bool force_sync );
 	void stopAdmissionSync();
 	[[nodiscard]] runtime::Task< std::optional< DownloadSessionID > > create( std::optional< std::string > name );
+	[[nodiscard]] runtime::Task< bool > submitUrl( std::string url );
 	[[nodiscard]] runtime::Task< std::expected< void, AddDownloadWorkError > > addWork(
 		DownloadSessionID id,
 		std::vector< std::string > urls,
@@ -106,9 +107,7 @@ class ServerDownloadSessions
 	[[nodiscard]] runtime::Task< RetryDownloadWorkResult > retryWork( DownloadSessionID session, SessionUrlID id );
 	[[nodiscard]] runtime::Task< std::vector< DownloadSessionID > > activeSessions() const;
 	[[nodiscard]] runtime::Task< bool > isActive( DownloadSessionID id ) const;
-	[[nodiscard]] runtime::Task< std::vector< SubscriptionID > > runningSubscriptions() const;
 	[[nodiscard]] runtime::Task< std::vector< GeneratorInfo > > generators() const;
-	[[nodiscard]] runtime::Task< std::string > urlComparisonKey( std::string url ) const;
 };
 
 } // namespace idhan::downloader

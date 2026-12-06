@@ -20,42 +20,40 @@ void setDownloadSessionService( downloader::ServerDownloadSessions* service ) no
 	download_service = service;
 }
 
-http::HTTPTask< std::optional< std::string > > downloadUrlComparisonKey( std::string normalized_url )
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > listSubscriptions( db::DBContext& db )
 {
-	const auto* service { download_service.load() };
-	if ( !service || ( !normalized_url.starts_with( "http://" ) && !normalized_url.starts_with( "https://" ) ) )
-		co_return std::nullopt;
-
-	co_return co_await service->urlComparisonKey( std::move( normalized_url ) );
-}
-
-http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > listSubscriptions( db::DBContext& db )
-{
-	auto rows { co_await db::subscriptionStatus( db ) };
+	auto groups { co_await db::subscriptionStatus( db ) };
 
 	std::vector< DownloadSessionID > active;
 	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
 
-	std::vector< SubscriptionStatusResponse > result;
-	result.reserve( rows.size() );
-	for ( auto& row : rows )
+	std::vector< SubscriptionGroupResponse > result;
+	result.reserve( groups.size() );
+	for ( auto& group : groups )
 	{
+		std::vector< SubscriptionStatusResponse > items;
+		items.reserve( group.items.size() );
+		for ( auto& item : group.items )
+		{
+			items.push_back(
+				{ .id = item.id,
+				  .parameters = { std::move( item.parameters ) },
+				  .enabled = item.enabled,
+				  .dead = item.dead,
+				  .run_requested = item.run_requested,
+				  .next_run_at = item.next_run_at,
+				  .session_id = item.session_id,
+				  .active = item.session_id && std::ranges::binary_search( active, *item.session_id ),
+				  .last_finished_at = item.last_finished_at,
+				  .last_error = std::move( item.last_error ),
+				  .record_ids = std::move( item.record_ids ) } );
+		}
+
 		result.push_back(
-			{ .id = row.id,
-			  .group = std::move( row.group ),
-			  .generator = std::move( row.generator ),
-			  .parameters = { std::move( row.parameters ) },
-			  .enabled = row.enabled,
-			  .dead = row.dead,
-			  .run_requested = row.run_requested,
-			  .next_run_at = row.next_run_at,
-			  .session_id = row.session_id,
-			  .active = row.session_id && std::ranges::binary_search( active, *row.session_id ),
-			  .last_finished_at = row.last_finished_at,
-			  .last_error = std::move( row.last_error ) } );
+			{ group.id, std::move( group.name ), std::move( group.generator ), group.enabled, std::move( items ) } );
 	}
 
-	co_return http::JsonResponse< std::vector< SubscriptionStatusResponse > > { std::move( result ) };
+	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > { std::move( result ) };
 }
 
 http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > > listSubscriptionErrors(
@@ -89,6 +87,24 @@ http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > run
 			co_return http::Response::error( 503, "Downloader is shutting down" );
 	}
 	std::unreachable();
+}
+
+http::HTTPTask< std::optional< http::Response > > submitDownloadUrl( std::string url )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	try
+	{
+		if ( !co_await service->submitUrl( std::move( url ) ) )
+			co_return http::Response::error( 503, "Downloader is shutting down" );
+	}
+	catch ( const std::invalid_argument& error )
+	{
+		co_return http::Response::error( 400, error.what() );
+	}
+
+	co_return std::nullopt;
 }
 
 http::HTTPTask< http::JsonResult< CreatedDownloaderSessionResponse, 201 > > createDownloaderSession(

@@ -23,6 +23,8 @@ class ServerDownloadSessions;
 namespace idhan::httpapi
 {
 
+[[nodiscard]] http::HTTPTask< std::optional< http::Response > > submitDownloadUrl( std::string url );
+
 struct CreateDownloaderSessionRequest
 {
 	std::optional< std::string > name;
@@ -110,8 +112,6 @@ struct DownloaderGeneratorResponse
 struct SubscriptionStatusResponse
 {
 	SubscriptionID id;
-	std::string group;
-	std::string generator;
 	http::JsonDocument parameters;
 	bool enabled;
 	bool dead;
@@ -121,10 +121,19 @@ struct SubscriptionStatusResponse
 	bool active;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
+	std::vector< RecordID > record_ids;
+};
+
+struct SubscriptionGroupResponse
+{
+	SubscriptionGroupID id;
+	std::string name;
+	std::string generator;
+	bool enabled;
+	std::vector< SubscriptionStatusResponse > items;
 };
 
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept;
-[[nodiscard]] http::HTTPTask< std::optional< std::string > > downloadUrlComparisonKey( std::string normalized_url );
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/sessions/create"}]]
@@ -202,8 +211,8 @@ http::HTTPTask< http::JsonResult< std::vector< DownloaderGeneratorResponse > > >
 
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions"}]]
 [[= http::Group{"Subscriptions"}]]
-[[= http::Description{"Lists saved subscriptions and their download session and scheduling status. Timestamps are Unix seconds."}]]
-http::HTTPTask< http::JsonResult< std::vector< SubscriptionStatusResponse > > > listSubscriptions( db::DBContext& db );
+[[= http::Description{"Lists saved subscription groups by group ID. Each item includes download session status, scheduling status, and record IDs linked by the subscription. Timestamps are Unix seconds."}]]
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > listSubscriptions( db::DBContext& db );
 
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions/{subscription_id}/errors"}]]
 [[= http::Group{"Subscriptions"}]]

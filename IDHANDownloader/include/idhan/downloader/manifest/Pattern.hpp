@@ -42,6 +42,7 @@ struct Pattern
 	std::optional< URLCaptures > tryMatch( const ada::url_aggregator& url );
 	AdaPattern m_ada_pattern {};
 	SearchPattern m_search_pattern {};
+	std::vector< std::string > m_optional_query {};
 
   public:
 
