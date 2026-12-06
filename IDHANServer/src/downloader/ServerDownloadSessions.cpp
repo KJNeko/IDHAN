@@ -82,8 +82,7 @@ runtime::Task< std::optional< DownloadSessionID > > ServerDownloadSessions::crea
 {
 	if ( m_stopping ) co_return std::nullopt;
 
-	if ( name && name->find_first_not_of( " \t\r\n" ) == std::string::npos )
-		throw std::invalid_argument { "A download session needs a name" };
+	if ( name && isBlank( *name ) ) throw std::invalid_argument { "A download session needs a name" };
 
 	co_return co_await db::createDownloadSession( m_db, std::move( name ) );
 }
@@ -162,6 +161,18 @@ runtime::Task< RetryDownloadWorkResult > ServerDownloadSessions::retryWorkOnExec
 	auto& work { work_e.value() };
 	schedule( std::span { &work, 1 }, work.subscription, work.subscription_synced );
 	co_return RetryDownloadWorkResult::accepted;
+}
+
+runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSession( const DownloadSessionID id )
+{
+	co_return co_await folly::coro::co_withExecutor( m_executor, deleteSessionOnExecutor( id ) );
+}
+
+runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSessionOnExecutor( const DownloadSessionID id )
+{
+	if ( m_active.contains( id ) ) co_return db::DownloadRemoval::busy;
+
+	co_return co_await db::deleteDownloadSession( m_db, id );
 }
 
 runtime::Task< std::vector< DownloadSessionID > > ServerDownloadSessions::activeSessions() const

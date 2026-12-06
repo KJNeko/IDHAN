@@ -557,23 +557,81 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	};
 }
 
-runtime::Task< bool > lockIdleDownloadSession( DBTransaction& transaction, const DownloadSessionID session )
+static runtime::Task< bool > sessionsHaveNoPendingWork( DBTransaction& transaction, DBBindings sessions )
 {
-	DBBindings bindings;
-	bindings.bind( session );
-	co_await transaction
-		.query( "SELECT session_id FROM download_sessions WHERE session_id = $1 FOR NO KEY UPDATE", bindings )
-		.result();
-
 	const auto rows {
 		co_await transaction
 			.query(
-				"SELECT NOT EXISTS (SELECT 1 FROM session_urls_status WHERE session_id = $1 "
+				"SELECT NOT EXISTS (SELECT 1 FROM session_urls_status WHERE session_id = ANY ($1::integer[]) "
 				"AND status IN ('pending', 'active'))",
-				std::move( bindings ) )
+				std::move( sessions ) )
 			.rows< bool >()
 	};
 	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task< bool > lockIdleDownloadSession( DBTransaction& transaction, const DownloadSessionID session )
+{
+	DBBindings bindings;
+	bindings.bind( std::vector { session } );
+	co_await transaction
+		.query( "SELECT 1 FROM download_sessions WHERE session_id = ANY ($1::integer[]) FOR NO KEY UPDATE", bindings )
+		.result();
+
+	co_return co_await sessionsHaveNoPendingWork( transaction, std::move( bindings ) );
+}
+
+runtime::Task< bool > lockRemovableDownloadSessions(
+	DBTransaction& transaction,
+	std::vector< DownloadSessionID > sessions )
+{
+	if ( sessions.empty() ) co_return true;
+
+	DBBindings bindings;
+	bindings.bind( std::move( sessions ) );
+	co_await transaction
+		.query( "SELECT 1 FROM download_sessions WHERE session_id = ANY ($1::integer[]) FOR UPDATE", bindings )
+		.result();
+
+	co_return co_await sessionsHaveNoPendingWork( transaction, std::move( bindings ) );
+}
+
+runtime::Task< bool > renameDownloadSession( DBContext& db, const DownloadSessionID id, std::string name )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	bindings.bind( std::move( name ) );
+	const auto rows {
+		co_await db
+			.query(
+				"UPDATE download_sessions SET name = $2 WHERE session_id = $1 RETURNING session_id",
+				std::move( bindings ) )
+			.rows< DownloadSessionID >()
+	};
+	co_return !rows.empty();
+}
+
+runtime::Task< DownloadRemoval > deleteDownloadSession( DBContext& db, const DownloadSessionID id )
+{
+	auto transaction { co_await db.transaction() };
+
+	DBBindings bindings;
+	bindings.bind( id );
+
+	// The scheduler locks a subscription before its session, so take the locks in the same order.
+	co_await transaction.query( "SELECT 1 FROM subscriptions WHERE session_id = $1 FOR UPDATE", bindings ).result();
+
+	if ( !co_await lockRemovableDownloadSessions( transaction, { id } ) ) co_return DownloadRemoval::busy;
+
+	const auto deleted {
+		co_await transaction
+			.query( "DELETE FROM download_sessions WHERE session_id = $1 RETURNING session_id", std::move( bindings ) )
+			.rows< DownloadSessionID >()
+	};
+	if ( deleted.empty() ) co_return DownloadRemoval::missing;
+
+	co_await transaction.commit();
+	co_return DownloadRemoval::removed;
 }
 
 runtime::Task< std::expected< PendingDownloadWork, RetryDownloadWorkError > > retryDownloadWork(

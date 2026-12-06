@@ -4,6 +4,7 @@
 #include <atomic>
 #include <format>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "db/subscriptions.hpp"
@@ -41,6 +42,7 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 				  .enabled = item.enabled,
 				  .dead = item.dead,
 				  .run_requested = item.run_requested,
+				  .initial_sync_complete = item.initial_sync_complete,
 				  .next_run_at = item.next_run_at,
 				  .session_id = item.session_id,
 				  .active = item.session_id && std::ranges::binary_search( active, *item.session_id ),
@@ -50,7 +52,13 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 		}
 
 		result.push_back(
-			{ group.id, std::move( group.name ), std::move( group.generator ), group.enabled, std::move( items ) } );
+			{ .id = group.id,
+			  .name = std::move( group.name ),
+			  .generator = std::move( group.generator ),
+			  .site_id = group.origin.empty() ? std::nullopt : std::optional { std::move( group.origin ) },
+			  .interval_seconds = group.interval_seconds,
+			  .enabled = group.enabled,
+			  .items = std::move( items ) } );
 	}
 
 	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > { std::move( result ) };
@@ -87,6 +95,173 @@ http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > run
 			co_return http::Response::error( 503, "Downloader is shutting down" );
 	}
 	std::unreachable();
+}
+
+static http::Response removalError( const db::DownloadRemoval removal, const std::string_view subject )
+{
+	if ( removal == db::DownloadRemoval::missing )
+		return http::Response::error( 404, std::format( "{} not found", subject ) );
+
+	return http::Response::error( 409, std::format( "{} still has queued or running work", subject ) );
+}
+
+static bool isConstraint( const db::DBConstraintError& error, const std::string_view constraint )
+{
+	return error.diagnostics().constraint == constraint;
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > updateSubscription(
+	http::RequestContext context,
+	http::JsonBody< UpdateSubscriptionRequest > body )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto id { *context.parameters().scalar< SubscriptionID >( "subscription_id" ) };
+	try
+	{
+		const auto result {
+			co_await service->updateSubscription( id, std::move( body.value.parameters ), body.value.enabled )
+		};
+		if ( result == db::SubscriptionChange::missing )
+			co_return http::Response::error( 404, "Subscription not found" );
+
+		if ( result == db::SubscriptionChange::busy )
+			co_return http::Response::error(
+				409, "Subscription is running; wait for it to finish before changing its parameters" );
+
+		co_return http::EmptyResponse< 204 > {};
+	}
+	catch ( const std::invalid_argument& error )
+	{
+		co_return http::Response::error( 400, error.what() );
+	}
+	catch ( const db::DBConstraintError& error )
+	{
+		if ( !isConstraint( error, "subscriptions_group_parameters_idx" ) ) throw;
+
+		co_return http::Response::error( 409, "The group already has a subscription with these parameters" );
+	}
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > deleteSubscription(
+	http::RequestContext context )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto id { *context.parameters().scalar< SubscriptionID >( "subscription_id" ) };
+	const auto removal { co_await service->deleteSubscription( id ) };
+	if ( removal != db::DownloadRemoval::removed ) co_return removalError( removal, "Subscription" );
+
+	co_return http::EmptyResponse< 204 > {};
+}
+
+http::HTTPTask< http::JsonResult< CreatedSubscriptionGroupResponse, 201 > > createSubscriptionGroup(
+	http::JsonBody< CreateSubscriptionGroupRequest > body )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	auto& request { body.value };
+	db::NewSubscriptionGroup group {
+		.name = std::move( request.name ),
+		.generator = generatorKey( request.parser, request.generator ),
+		.origin = std::move( request.site_id ).value_or( "" ),
+		.interval_seconds = request.interval_seconds,
+		.enabled = request.enabled
+	};
+	try
+	{
+		const auto id { co_await service->createSubscriptionGroup( std::move( group ) ) };
+		co_return http::JsonResponse< CreatedSubscriptionGroupResponse, 201 > { { id } };
+	}
+	catch ( const std::invalid_argument& error )
+	{
+		co_return http::Response::error( 400, error.what() );
+	}
+	catch ( const db::DBConstraintError& error )
+	{
+		if ( !isConstraint( error, "subscription_groups_name_check" ) ) throw;
+
+		co_return http::Response::error( 400, "A subscription group name must be 1 to 200 characters" );
+	}
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > updateSubscriptionGroup(
+	http::RequestContext context,
+	http::JsonBody< UpdateSubscriptionGroupRequest > body )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto id { *context.parameters().scalar< SubscriptionGroupID >( "group_id" ) };
+	auto& request { body.value };
+	db::SubscriptionGroupChanges changes {
+		.name = std::move( request.name ),
+		.origin = std::move( request.site_id ),
+		.interval_seconds = request.interval_seconds,
+		.enabled = request.enabled
+	};
+	try
+	{
+		if ( !co_await service->updateSubscriptionGroup( id, std::move( changes ) ) )
+			co_return http::Response::error( 404, "Subscription group not found" );
+
+		co_return http::EmptyResponse< 204 > {};
+	}
+	catch ( const std::invalid_argument& error )
+	{
+		co_return http::Response::error( 400, error.what() );
+	}
+	catch ( const db::DBConstraintError& error )
+	{
+		if ( !isConstraint( error, "subscription_groups_name_check" ) ) throw;
+
+		co_return http::Response::error( 400, "A subscription group name must be 1 to 200 characters" );
+	}
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > deleteSubscriptionGroup(
+	http::RequestContext context )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto id { *context.parameters().scalar< SubscriptionGroupID >( "group_id" ) };
+	const auto removal { co_await service->deleteSubscriptionGroup( id ) };
+	if ( removal != db::DownloadRemoval::removed ) co_return removalError( removal, "Subscription group" );
+
+	co_return http::EmptyResponse< 204 > {};
+}
+
+http::HTTPTask< http::JsonResult< CreatedSubscriptionResponse, 201 > > addSubscription(
+	http::RequestContext context,
+	http::JsonBody< AddSubscriptionRequest > body )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto group { *context.parameters().scalar< SubscriptionGroupID >( "group_id" ) };
+	try
+	{
+		const auto id {
+			co_await service->addSubscription( group, std::move( body.value.parameters ), body.value.enabled )
+		};
+		if ( !id ) co_return http::Response::error( 404, "Subscription group not found" );
+
+		co_return http::JsonResponse< CreatedSubscriptionResponse, 201 > { { *id } };
+	}
+	catch ( const std::invalid_argument& error )
+	{
+		co_return http::Response::error( 400, error.what() );
+	}
+	catch ( const db::DBConstraintError& error )
+	{
+		if ( !isConstraint( error, "subscriptions_group_parameters_idx" ) ) throw;
+
+		co_return http::Response::error( 409, "The group already has a subscription with these parameters" );
+	}
 }
 
 http::HTTPTask< std::optional< http::Response > > submitDownloadUrl( std::string url )
@@ -126,10 +301,47 @@ http::HTTPTask< http::JsonResult< CreatedDownloaderSessionResponse, 201 > > crea
 	}
 	catch ( const db::DBConstraintError& error )
 	{
-		if ( error.diagnostics().constraint != "download_sessions_name_lower_idx" ) throw;
+		if ( !isConstraint( error, "download_sessions_name_lower_idx" ) ) throw;
 
 		co_return http::Response::error( 409, "A download session with that name already exists" );
 	}
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > renameDownloaderSession(
+	db::DBContext& db,
+	http::RequestContext context,
+	http::JsonBody< RenameDownloaderSessionRequest > body )
+{
+	const auto id { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	auto& name { body.value.name };
+	if ( downloader::isBlank( name ) ) co_return http::Response::error( 400, "A download session needs a name" );
+
+	try
+	{
+		if ( !co_await db::renameDownloadSession( db, id, std::move( name ) ) )
+			co_return http::Response::error( 404, "Download session not found" );
+
+		co_return http::EmptyResponse< 204 > {};
+	}
+	catch ( const db::DBConstraintError& error )
+	{
+		if ( !isConstraint( error, "download_sessions_name_lower_idx" ) ) throw;
+
+		co_return http::Response::error( 409, "A download session with that name already exists" );
+	}
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > deleteDownloaderSession(
+	http::RequestContext context )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto id { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	const auto removal { co_await service->deleteSession( id ) };
+	if ( removal != db::DownloadRemoval::removed ) co_return removalError( removal, "Download session" );
+
+	co_return http::EmptyResponse< 204 > {};
 }
 
 http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > addDownloaderSessionWork(
@@ -339,7 +551,13 @@ http::HTTPTask< http::JsonResult< std::vector< DownloaderGeneratorResponse > > >
 		for ( const auto& parameter : parameters )
 			schema.push_back( std::visit( []( const auto& value ) { return parameterSchema( value ); }, parameter ) );
 
-		result.push_back( { std::move( parser ), std::move( generator ), std::move( schema ), std::move( sites ) } );
+		auto key { generatorKey( parser, generator ) };
+		result.push_back(
+			{ std::move( key ),
+			  std::move( parser ),
+			  std::move( generator ),
+			  std::move( schema ),
+			  std::move( sites ) } );
 	}
 
 	co_return http::JsonResponse< std::vector< DownloaderGeneratorResponse > > { std::move( result ) };

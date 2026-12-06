@@ -22,6 +22,11 @@
 namespace idhan::downloader
 {
 
+[[nodiscard]] inline bool isBlank( const std::string_view text ) noexcept
+{
+	return text.find_first_not_of( " \t\r\n" ) == std::string_view::npos;
+}
+
 struct ServerParserValues;
 
 enum class AddDownloadWorkError
@@ -88,6 +93,25 @@ class ServerDownloadSessions
 	runtime::Task<> stopAdmission();
 	runtime::Task< std::optional< DownloadSessionID > > createOnExecutor( std::optional< std::string > name );
 	runtime::Task< bool > submitUrlOnExecutor( std::string url );
+	runtime::Task< db::DownloadRemoval > deleteSessionOnExecutor( DownloadSessionID id );
+	void requireSubscriptionOrigin( std::string_view generator, std::string_view origin ) const;
+	[[nodiscard]] std::string subscriptionParametersJson(
+		const db::SubscriptionTarget& target,
+		const GeneratorParameters& parameters ) const;
+	runtime::Task< SubscriptionGroupID > createSubscriptionGroupOnExecutor( db::NewSubscriptionGroup group );
+	runtime::Task< bool > updateSubscriptionGroupOnExecutor(
+		SubscriptionGroupID id,
+		db::SubscriptionGroupChanges changes );
+	runtime::Task< db::DownloadRemoval > deleteSubscriptionGroupOnExecutor( SubscriptionGroupID id );
+	runtime::Task< std::optional< SubscriptionID > > addSubscriptionOnExecutor(
+		SubscriptionGroupID group,
+		GeneratorParameters parameters,
+		bool enabled );
+	runtime::Task< db::SubscriptionChange > updateSubscriptionOnExecutor(
+		SubscriptionID id,
+		std::optional< GeneratorParameters > parameters,
+		std::optional< bool > enabled );
+	runtime::Task< db::DownloadRemoval > deleteSubscriptionOnExecutor( SubscriptionID id );
 
   public:
 
@@ -105,6 +129,21 @@ class ServerDownloadSessions
 		std::vector< std::string > urls,
 		std::vector< GeneratorRequest > generators );
 	[[nodiscard]] runtime::Task< RetryDownloadWorkResult > retryWork( DownloadSessionID session, SessionUrlID id );
+	[[nodiscard]] runtime::Task< db::DownloadRemoval > deleteSession( DownloadSessionID id );
+	[[nodiscard]] runtime::Task< SubscriptionGroupID > createSubscriptionGroup( db::NewSubscriptionGroup group );
+	[[nodiscard]] runtime::Task< bool > updateSubscriptionGroup(
+		SubscriptionGroupID id,
+		db::SubscriptionGroupChanges changes );
+	[[nodiscard]] runtime::Task< db::DownloadRemoval > deleteSubscriptionGroup( SubscriptionGroupID id );
+	[[nodiscard]] runtime::Task< std::optional< SubscriptionID > > addSubscription(
+		SubscriptionGroupID group,
+		GeneratorParameters parameters,
+		bool enabled );
+	[[nodiscard]] runtime::Task< db::SubscriptionChange > updateSubscription(
+		SubscriptionID id,
+		std::optional< GeneratorParameters > parameters,
+		std::optional< bool > enabled );
+	[[nodiscard]] runtime::Task< db::DownloadRemoval > deleteSubscription( SubscriptionID id );
 	[[nodiscard]] runtime::Task< std::vector< DownloadSessionID > > activeSessions() const;
 	[[nodiscard]] runtime::Task< bool > isActive( DownloadSessionID id ) const;
 	[[nodiscard]] runtime::Task< std::vector< GeneratorInfo > > generators() const;

@@ -45,6 +45,13 @@ enum class RetryDownloadWorkError
 	not_retryable
 };
 
+enum class DownloadRemoval
+{
+	removed,
+	missing,
+	busy
+};
+
 struct DownloadSessionStatus
 {
 	DownloadSessionID id;
@@ -118,6 +125,11 @@ struct LearnedDownloadHost
 	DownloadSessionID id,
 	DownloadSessionWork work );
 [[nodiscard]] runtime::Task< bool > lockIdleDownloadSession( DBTransaction& transaction, DownloadSessionID id );
+[[nodiscard]] runtime::Task< bool > lockRemovableDownloadSessions(
+	DBTransaction& transaction,
+	std::vector< DownloadSessionID > sessions );
+[[nodiscard]] runtime::Task< bool > renameDownloadSession( DBContext& db, DownloadSessionID id, std::string name );
+[[nodiscard]] runtime::Task< DownloadRemoval > deleteDownloadSession( DBContext& db, DownloadSessionID id );
 [[nodiscard]] runtime::Task< std::optional< std::vector< PendingDownloadWork > > > addDownloadSessionWork(
 	DBContext& db,
 	DownloadSessionID id,

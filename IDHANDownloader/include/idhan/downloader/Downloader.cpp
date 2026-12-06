@@ -281,13 +281,13 @@ GeneratorInvocation Downloader::resolveGenerator( GeneratorRequest request ) con
 	return invocation;
 }
 
-GeneratorInvocation Downloader::resolveGenerator(
-	const std::string_view key,
-	GeneratorParameters parameters,
-	std::optional< std::string > origin ) const
+static std::string chooseSite(
+	const ParserRegistry& registry,
+	const RegisteredParser& parser,
+	const ParserHandler& handler,
+	std::optional< std::string > origin )
 {
-	const auto [ parser, handler ] { m_state->registry->requireGenerator( key ) };
-	const auto sites { m_state->registry->sitesFor( parser.id, handler.m_id ) };
+	const auto sites { registry.sitesFor( parser.id, handler.m_id ) };
 	if ( sites.empty() ) throw std::invalid_argument { "No sites are available for generator: " + handler.m_id };
 
 	if ( !origin && sites.size() == 1 ) origin = sites.front();
@@ -296,6 +296,23 @@ GeneratorInvocation Downloader::resolveGenerator(
 
 	if ( !std::ranges::contains( sites, *origin ) )
 		throw std::invalid_argument { "Unknown site for generator: " + *origin };
+
+	return std::move( *origin );
+}
+
+std::string Downloader::resolveSite( const std::string_view key, std::optional< std::string > origin ) const
+{
+	const auto [ parser, handler ] { m_state->registry->requireGenerator( key ) };
+	return chooseSite( *m_state->registry, parser, handler, std::move( origin ) );
+}
+
+GeneratorInvocation Downloader::resolveGenerator(
+	const std::string_view key,
+	GeneratorParameters parameters,
+	std::optional< std::string > origin ) const
+{
+	const auto [ parser, handler ] { m_state->registry->requireGenerator( key ) };
+	auto site { chooseSite( *m_state->registry, parser, handler, std::move( origin ) ) };
 
 	URLCaptures params;
 	for ( auto& [ name, value ] : parameters )
@@ -326,7 +343,7 @@ GeneratorInvocation Downloader::resolveGenerator(
 	}
 
 	ParserDispatcher::validateParameters( handler, params );
-	return { parser.id, handler.m_id, std::move( *origin ), std::move( params ) };
+	return { parser.id, handler.m_id, std::move( site ), std::move( params ) };
 }
 
 std::shared_ptr< const RegisteredParser > Downloader::nextParser( const RoutedURL& routed ) const

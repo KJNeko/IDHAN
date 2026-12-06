@@ -1,5 +1,6 @@
 #include "subscriptions.hpp"
 
+#include <algorithm>
 #include <utility>
 
 #include "idhan/db/DBContext.hpp"
@@ -211,9 +212,9 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	const auto rows {
 		co_await db
 			.query( R"SQL(
-		SELECT g.subscription_group_id, g.name, g.generator, g.enabled,
+		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.enabled,
 		       s.subscription_id, s.values::text, s.enabled AND g.enabled,
-		       s.dead, s.run_requested, floor(extract(epoch FROM s.next_run_at))::bigint,
+		       s.dead, s.run_requested, s.initial_sync_complete, floor(extract(epoch FROM s.next_run_at))::bigint,
 		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error,
 		       ARRAY(
 		           SELECT logged.record_id
@@ -233,9 +234,12 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				SubscriptionGroupID,
 				std::string,
 				std::string,
+				std::string,
+				std::int64_t,
 				bool,
 				std::optional< SubscriptionID >,
 				std::optional< std::string >,
+				std::optional< bool >,
 				std::optional< bool >,
 				std::optional< bool >,
 				std::optional< bool >,
@@ -250,12 +254,15 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	      [ group_id,
 	        name,
 	        generator,
+	        origin,
+	        interval_seconds,
 	        group_enabled,
 	        id,
 	        parameters,
 	        enabled,
 	        dead,
 	        requested,
+	        synced,
 	        next,
 	        session,
 	        finished,
@@ -263,7 +270,14 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	        record_ids ] : rows )
 	{
 		if ( groups.empty() || groups.back().id != group_id )
-			groups.push_back( { group_id, std::move( name ), std::move( generator ), group_enabled, {} } );
+			groups.push_back(
+				{ .id = group_id,
+				  .name = std::move( name ),
+				  .generator = std::move( generator ),
+				  .origin = std::move( origin ),
+				  .interval_seconds = interval_seconds,
+				  .enabled = group_enabled,
+				  .items = {} } );
 
 		if ( !id ) continue;
 
@@ -273,6 +287,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 			  .enabled = *enabled,
 			  .dead = *dead,
 			  .run_requested = *requested,
+			  .initial_sync_complete = *synced,
 			  .next_run_at = *next,
 			  .session_id = session,
 			  .last_finished_at = finished,
@@ -300,6 +315,279 @@ runtime::Task< std::optional< std::vector< DownloadSessionError > > > subscripti
 
 	auto errors { co_await downloadSessionErrors( db, *session_id ) };
 	co_return std::move( errors ).value_or( std::vector< DownloadSessionError > {} );
+}
+
+static runtime::Task<> deleteDownloadSessions( DBTransaction& transaction, std::vector< DownloadSessionID > sessions )
+{
+	if ( sessions.empty() ) co_return;
+
+	DBBindings bindings;
+	bindings.bind( std::move( sessions ) );
+	co_await transaction
+		.query( "DELETE FROM download_sessions WHERE session_id = ANY ($1::integer[])", std::move( bindings ) )
+		.result();
+}
+
+runtime::Task< SubscriptionGroupID > createSubscriptionGroup( DBContext& db, NewSubscriptionGroup group )
+{
+	DBBindings bindings;
+	bindings.bind( std::move( group.name ) );
+	bindings.bind( std::move( group.generator ) );
+	bindings.bind( std::move( group.origin ) );
+	bindings.bind( group.interval_seconds );
+	bindings.bind( group.enabled );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING subscription_group_id
+	)SQL",
+				std::move( bindings ) )
+			.rows< SubscriptionGroupID >()
+	};
+	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task< bool > updateSubscriptionGroup(
+	DBContext& db,
+	const SubscriptionGroupID id,
+	SubscriptionGroupChanges changes )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	bindings.bind( std::move( changes.name ) );
+	bindings.bind( std::move( changes.origin ) );
+	bindings.bind( changes.interval_seconds );
+	bindings.bind( changes.enabled );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+		WITH changed AS (
+		    UPDATE subscription_groups
+		    SET name = COALESCE($2::text, name), origin = COALESCE($3::text, origin),
+		        interval_seconds = COALESCE($4::bigint, interval_seconds), enabled = COALESCE($5::boolean, enabled)
+		    WHERE subscription_group_id = $1
+		    RETURNING subscription_group_id, interval_seconds
+		), rescheduled AS (
+		    UPDATE subscriptions AS s
+		    SET next_run_at = s.last_finished_at + changed.interval_seconds * interval '1 second'
+		    FROM changed
+		    WHERE $4::bigint IS NOT NULL AND s.subscription_group_id = changed.subscription_group_id
+		      AND s.last_finished_at IS NOT NULL
+		)
+		SELECT subscription_group_id FROM changed
+	)SQL",
+				std::move( bindings ) )
+			.rows< SubscriptionGroupID >()
+	};
+	co_return !rows.empty();
+}
+
+runtime::Task< DownloadRemoval > deleteSubscriptionGroup(
+	DBContext& db,
+	const SubscriptionGroupID id,
+	std::vector< SubscriptionID > running )
+{
+	auto transaction { co_await db.transaction() };
+
+	DBBindings bindings;
+	bindings.bind( id );
+
+	// Holding the group row blocks new subscriptions from joining it until the delete commits.
+	const auto groups {
+		co_await transaction
+			.query(
+				"SELECT subscription_group_id FROM subscription_groups WHERE subscription_group_id = $1 FOR UPDATE",
+				bindings )
+			.rows< SubscriptionGroupID >()
+	};
+	if ( groups.empty() ) co_return DownloadRemoval::missing;
+
+	const auto rows {
+		co_await transaction
+			.query(
+				"SELECT subscription_id, session_id FROM subscriptions WHERE subscription_group_id = $1 FOR UPDATE",
+				bindings )
+			.rows< SubscriptionID, std::optional< DownloadSessionID > >()
+	};
+	std::vector< DownloadSessionID > sessions;
+	for ( const auto& [ subscription, session ] : rows )
+	{
+		if ( std::ranges::contains( running, subscription ) ) co_return DownloadRemoval::busy;
+
+		if ( session ) sessions.push_back( *session );
+	}
+
+	if ( !co_await lockRemovableDownloadSessions( transaction, sessions ) ) co_return DownloadRemoval::busy;
+
+	co_await transaction
+		.query( "DELETE FROM subscription_groups WHERE subscription_group_id = $1", std::move( bindings ) )
+		.result();
+	co_await deleteDownloadSessions( transaction, std::move( sessions ) );
+	co_await transaction.commit();
+	co_return DownloadRemoval::removed;
+}
+
+runtime::Task< std::optional< SubscriptionTarget > > subscriptionGroupTarget(
+	DBContext& db,
+	const SubscriptionGroupID id )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	const auto rows {
+		co_await db
+			.query(
+				"SELECT generator, origin FROM subscription_groups WHERE subscription_group_id = $1",
+				std::move( bindings ) )
+			.rows< std::string, std::string >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	auto [ generator, origin ] { rows.row( 0 ) };
+	co_return SubscriptionTarget { std::move( generator ), std::move( origin ) };
+}
+
+runtime::Task< std::optional< SubscriptionTarget > > subscriptionTarget( DBContext& db, const SubscriptionID id )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+		SELECT g.generator, g.origin
+		FROM subscriptions AS s
+		JOIN subscription_groups AS g USING (subscription_group_id)
+		WHERE s.subscription_id = $1
+	)SQL",
+				std::move( bindings ) )
+			.rows< std::string, std::string >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	auto [ generator, origin ] { rows.row( 0 ) };
+	co_return SubscriptionTarget { std::move( generator ), std::move( origin ) };
+}
+
+runtime::Task< std::optional< SubscriptionID > > createSubscription(
+	DBContext& db,
+	const SubscriptionGroupID group,
+	std::string parameters,
+	const bool enabled )
+{
+	DBBindings bindings;
+	bindings.bind( group );
+	bindings.bind( std::move( parameters ) );
+	bindings.bind( enabled );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+		INSERT INTO subscriptions (subscription_group_id, values, enabled)
+		SELECT subscription_group_id, $2::json, $3
+		FROM subscription_groups
+		WHERE subscription_group_id = $1
+		RETURNING subscription_id
+	)SQL",
+				std::move( bindings ) )
+			.rows< SubscriptionID >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task< SubscriptionChange > updateSubscription(
+	DBContext& db,
+	const SubscriptionID id,
+	SubscriptionChanges changes,
+	std::vector< SubscriptionID > running )
+{
+	auto transaction { co_await db.transaction() };
+
+	DBBindings lookup;
+	lookup.bind( id );
+	lookup.bind( changes.parameters );
+	const auto rows {
+		co_await transaction
+			.query(
+				R"SQL(
+		SELECT session_id, COALESCE($2::jsonb <> values::jsonb, false)
+		FROM subscriptions
+		WHERE subscription_id = $1
+		FOR UPDATE
+	)SQL",
+				std::move( lookup ) )
+			.rows< std::optional< DownloadSessionID >, bool >()
+	};
+	if ( rows.empty() ) co_return SubscriptionChange::missing;
+
+	const auto [ session, query_changed ] { rows.row( 0 ) };
+	if ( query_changed )
+	{
+		if ( std::ranges::contains( running, id ) ) co_return SubscriptionChange::busy;
+
+		std::vector< DownloadSessionID > sessions;
+		if ( session ) sessions.push_back( *session );
+		if ( !co_await lockRemovableDownloadSessions( transaction, std::move( sessions ) ) )
+			co_return SubscriptionChange::busy;
+	}
+
+	DBBindings bindings;
+	bindings.bind( id );
+	bindings.bind( std::move( changes.parameters ) );
+	bindings.bind( changes.enabled );
+	bindings.bind( query_changed );
+	co_await transaction
+		.query(
+			R"SQL(
+		UPDATE subscriptions
+		SET enabled = COALESCE($3::boolean, enabled),
+		    values = CASE WHEN $4::boolean THEN $2::json ELSE values END,
+		    initial_sync_complete = initial_sync_complete AND NOT $4::boolean,
+		    latest_post_at = CASE WHEN $4::boolean THEN NULL ELSE latest_post_at END,
+		    last_error = CASE WHEN $4::boolean THEN NULL ELSE last_error END,
+		    dead = dead AND NOT $4::boolean,
+		    next_run_at = CASE WHEN $4::boolean THEN now() ELSE next_run_at END
+		WHERE subscription_id = $1
+	)SQL",
+			std::move( bindings ) )
+		.result();
+	co_await transaction.commit();
+	co_return SubscriptionChange::applied;
+}
+
+runtime::Task< DownloadRemoval > deleteSubscription(
+	DBContext& db,
+	const SubscriptionID id,
+	std::vector< SubscriptionID > running )
+{
+	auto transaction { co_await db.transaction() };
+
+	DBBindings bindings;
+	bindings.bind( id );
+	const auto rows {
+		co_await transaction
+			.query( "SELECT session_id FROM subscriptions WHERE subscription_id = $1 FOR UPDATE", bindings )
+			.rows< std::optional< DownloadSessionID > >()
+	};
+	if ( rows.empty() ) co_return DownloadRemoval::missing;
+
+	if ( std::ranges::contains( running, id ) ) co_return DownloadRemoval::busy;
+
+	const auto [ session ] { rows.row( 0 ) };
+	std::vector< DownloadSessionID > sessions;
+	if ( session ) sessions.push_back( *session );
+	if ( !co_await lockRemovableDownloadSessions( transaction, sessions ) ) co_return DownloadRemoval::busy;
+
+	co_await transaction.query( "DELETE FROM subscriptions WHERE subscription_id = $1", std::move( bindings ) )
+		.result();
+	co_await deleteDownloadSessions( transaction, std::move( sessions ) );
+	co_await transaction.commit();
+	co_return DownloadRemoval::removed;
 }
 
 } // namespace idhan::db

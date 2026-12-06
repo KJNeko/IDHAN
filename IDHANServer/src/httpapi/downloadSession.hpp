@@ -35,6 +35,11 @@ struct CreatedDownloaderSessionResponse
 	DownloadSessionID id;
 };
 
+struct RenameDownloaderSessionRequest
+{
+	std::string name;
+};
+
 struct AddDownloaderSessionWorkRequest
 {
 	std::vector< std::string > urls {};
@@ -103,6 +108,8 @@ struct DownloaderGeneratorParameter
 
 struct DownloaderGeneratorResponse
 {
+	//! Matches the generator field of a subscription group.
+	std::string key;
 	std::string parser;
 	std::string generator;
 	std::vector< DownloaderGeneratorParameter > parameters;
@@ -116,6 +123,7 @@ struct SubscriptionStatusResponse
 	bool enabled;
 	bool dead;
 	bool run_requested;
+	bool initial_sync_complete;
 	std::int64_t next_run_at;
 	std::optional< DownloadSessionID > session_id;
 	bool active;
@@ -129,8 +137,51 @@ struct SubscriptionGroupResponse
 	SubscriptionGroupID id;
 	std::string name;
 	std::string generator;
+	std::optional< std::string > site_id;
+	std::int64_t interval_seconds;
 	bool enabled;
 	std::vector< SubscriptionStatusResponse > items;
+};
+
+struct CreateSubscriptionGroupRequest
+{
+	std::string name;
+	std::string parser;
+	std::string generator;
+	std::optional< std::string > site_id;
+	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::int64_t interval_seconds { 86400 };
+	bool enabled { true };
+};
+
+struct CreatedSubscriptionGroupResponse
+{
+	SubscriptionGroupID id;
+};
+
+struct UpdateSubscriptionGroupRequest
+{
+	std::optional< std::string > name;
+	//! An empty string lets a generator with one site choose it automatically.
+	std::optional< std::string > site_id;
+	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > interval_seconds;
+	std::optional< bool > enabled;
+};
+
+struct AddSubscriptionRequest
+{
+	downloader::GeneratorParameters parameters {};
+	bool enabled { true };
+};
+
+struct CreatedSubscriptionResponse
+{
+	SubscriptionID id;
+};
+
+struct UpdateSubscriptionRequest
+{
+	std::optional< downloader::GeneratorParameters > parameters;
+	std::optional< bool > enabled;
 };
 
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept;
@@ -163,6 +214,25 @@ addDownloaderSessionWork( http::RequestContext context, http::JsonBody< AddDownl
 [[= http::Output< http::ErrorResponse >{503}]]
 http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > >
 retryDownloaderSessionUrl( http::RequestContext context );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/session/{id}/rename"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > >
+renameDownloaderSession( db::DBContext& db, http::RequestContext context, http::JsonBody< RenameDownloaderSessionRequest > body );
+
+[[= http::Endpoint{proxygen::HTTPMethod::DELETE, "/downloader/session/{id}/delete"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Deletes an idle download session and its work items. Imported records are kept. A subscription that used the session starts a new one on its next check."}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > >
+deleteDownloaderSession( http::RequestContext context );
 
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/downloader/sessions"}]]
 [[= http::Group{"Downloader"}]]
@@ -231,6 +301,65 @@ listSubscriptionErrors( db::DBContext& db, http::RequestContext context );
 [[= http::Output< http::ErrorResponse >{503}]]
 http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > >
 runSubscription( http::RequestContext context, http::Query< RunSubscriptionQuery > query );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/subscriptions/{subscription_id}/update"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Enables, disables, or changes the generator parameters of a subscription. Changing the parameters restarts its first sync."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionID > >{"subscription_id"}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > >
+updateSubscription( http::RequestContext context, http::JsonBody< UpdateSubscriptionRequest > body );
+
+[[= http::Endpoint{proxygen::HTTPMethod::DELETE, "/subscriptions/{subscription_id}/delete"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Deletes an idle subscription and its download session. Imported records are kept."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionID > >{"subscription_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > >
+deleteSubscription( http::RequestContext context );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/subscriptions/groups/create"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Creates a subscription group for one generator. site_id is required when the generator supports more than one site."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< http::JsonResult< CreatedSubscriptionGroupResponse, 201 > >
+createSubscriptionGroup( http::JsonBody< CreateSubscriptionGroupRequest > body );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/subscriptions/groups/{group_id}/update"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionGroupID > >{"group_id"}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > >
+updateSubscriptionGroup( http::RequestContext context, http::JsonBody< UpdateSubscriptionGroupRequest > body );
+
+[[= http::Endpoint{proxygen::HTTPMethod::DELETE, "/subscriptions/groups/{group_id}/delete"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Deletes a subscription group, its subscriptions, and their download sessions. Imported records are kept. Fails while any of its subscriptions is running."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionGroupID > >{"group_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > >
+deleteSubscriptionGroup( http::RequestContext context );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/subscriptions/groups/{group_id}/add"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Adds a subscription to a group. The parameters are checked against the group's generator."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionGroupID > >{"group_id"}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< http::JsonResult< CreatedSubscriptionResponse, 201 > >
+addSubscription( http::RequestContext context, http::JsonBody< AddSubscriptionRequest > body );
 // clang-format on
 
 } // namespace idhan::httpapi

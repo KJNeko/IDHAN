@@ -74,6 +74,7 @@ class Downloader
 	bool learnHost( std::string_view parser, std::string_view origin, std::string_view url_class ) const;
 
 	[[nodiscard]] std::vector< GeneratorInfo > generators() const;
+	[[nodiscard]] std::string resolveSite( std::string_view key, std::optional< std::string > site_id ) const;
 	[[nodiscard]] GeneratorInvocation resolveGenerator( GeneratorRequest request ) const;
 	[[nodiscard]] GeneratorInvocation resolveGenerator(
 		std::string_view key,

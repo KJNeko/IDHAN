@@ -28,6 +28,7 @@ struct SubscriptionStatus
 	bool enabled;
 	bool dead;
 	bool run_requested;
+	bool initial_sync_complete;
 	std::int64_t next_run_at;
 	std::optional< DownloadSessionID > session_id;
 	std::optional< std::int64_t > last_finished_at;
@@ -40,8 +41,46 @@ struct SubscriptionGroupStatus
 	SubscriptionGroupID id;
 	std::string name;
 	std::string generator;
+	std::string origin;
+	std::int64_t interval_seconds;
 	bool enabled;
 	std::vector< SubscriptionStatus > items;
+};
+
+struct NewSubscriptionGroup
+{
+	std::string name;
+	std::string generator;
+	std::string origin;
+	std::int64_t interval_seconds;
+	bool enabled;
+};
+
+struct SubscriptionGroupChanges
+{
+	std::optional< std::string > name;
+	std::optional< std::string > origin;
+	std::optional< std::int64_t > interval_seconds;
+	std::optional< bool > enabled;
+};
+
+struct SubscriptionTarget
+{
+	std::string generator;
+	std::string origin;
+};
+
+struct SubscriptionChanges
+{
+	std::optional< std::string > parameters;
+	std::optional< bool > enabled;
+};
+
+enum class SubscriptionChange
+{
+	applied,
+	missing,
+	busy
 };
 
 enum class SubscriptionRunRequest
@@ -72,5 +111,35 @@ enum class SubscriptionRunRequest
 [[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionError > > > subscriptionErrors(
 	DBContext& db,
 	SubscriptionID id );
+
+[[nodiscard]] runtime::Task< SubscriptionGroupID > createSubscriptionGroup( DBContext& db, NewSubscriptionGroup group );
+[[nodiscard]] runtime::Task< bool > updateSubscriptionGroup(
+	DBContext& db,
+	SubscriptionGroupID id,
+	SubscriptionGroupChanges changes );
+[[nodiscard]] runtime::Task< DownloadRemoval > deleteSubscriptionGroup(
+	DBContext& db,
+	SubscriptionGroupID id,
+	std::vector< SubscriptionID > running );
+[[nodiscard]] runtime::Task< std::optional< SubscriptionTarget > > subscriptionGroupTarget(
+	DBContext& db,
+	SubscriptionGroupID id );
+[[nodiscard]] runtime::Task< std::optional< SubscriptionTarget > > subscriptionTarget(
+	DBContext& db,
+	SubscriptionID id );
+[[nodiscard]] runtime::Task< std::optional< SubscriptionID > > createSubscription(
+	DBContext& db,
+	SubscriptionGroupID group,
+	std::string parameters,
+	bool enabled );
+[[nodiscard]] runtime::Task< SubscriptionChange > updateSubscription(
+	DBContext& db,
+	SubscriptionID id,
+	SubscriptionChanges changes,
+	std::vector< SubscriptionID > running );
+[[nodiscard]] runtime::Task< DownloadRemoval > deleteSubscription(
+	DBContext& db,
+	SubscriptionID id,
+	std::vector< SubscriptionID > running );
 
 } // namespace idhan::db
