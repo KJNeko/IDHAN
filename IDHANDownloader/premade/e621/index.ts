@@ -72,32 +72,34 @@ export const urlClasses = [
 ] as const satisfies readonly BoundURLClass<typeof parameters>[];
 
 function decodeGallery(value: unknown, label: string): string[] {
-	const body = v.object(value, label);
-
 	return v.array(
-		body.posts,
+		value,
 		(entry, path) => v.id(v.object(entry, path).id, `${path}.id`),
-		`${label}.posts`
+		label
 	);
 }
 
 function decodePost(value: unknown, label: string) {
-	const post = v.object(v.object(value, label).post, `${label}.post`);
-	const file = v.object(post.file, `${label}.post.file`);
-	const relationships = v.object(post.relationships, `${label}.post.relationships`);
-	const score = post.score == null ? null : v.object(post.score, `${label}.post.score`);
+	const post = v.object(value, label);
+	const files = v.object(post.files, `${label}.files`);
+	const meta = v.object(files.meta, `${label}.files.meta`);
+	const original = v.object(files.original, `${label}.files.original`);
+	const relationships = v.object(post.relationships, `${label}.relationships`);
+	const flags = post.flags == null ? null : v.object(post.flags, `${label}.flags`);
+	const stats = post.stats == null ? null : v.object(post.stats, `${label}.stats`);
+	const score = stats?.score == null ? null : v.object(stats.score, `${label}.stats.score`);
 
 	return {
-		id: v.id(post.id, `${label}.post.id`),
+		id: v.id(post.id, `${label}.id`),
 		file: {
-			url: v.nullish(file.url, v.string, "file.url"),
-			md5: v.nullish(file.md5, v.string, "file.md5"),
-			ext: v.nullish(file.ext, v.string, "file.ext"),
-			width: v.nullish(file.width, v.number, "file.width"),
-			height: v.nullish(file.height, v.number, "file.height"),
-			size: v.nullish(file.size, v.number, "file.size"),
+			url: v.nullish(original.url, v.string, "files.original.url"),
+			md5: v.nullish(meta.md5, v.string, "files.meta.md5"),
+			ext: v.nullish(meta.ext, v.string, "files.meta.ext"),
+			width: v.nullish(original.width, v.number, "files.original.width"),
+			height: v.nullish(original.height, v.number, "files.original.height"),
+			size: v.nullish(meta.size, v.number, "files.meta.size"),
 		},
-		tags: v.stringMap(post.tags, `${label}.post.tags`),
+		tags: v.stringMap(post.tags, `${label}.tags`),
 		parent: relationships.parent_id === null ? null : v.id(relationships.parent_id, "parent_id"),
 		children: v.array(relationships.children, v.id, "children"),
 		sources: post.sources == null ? [] : v.array(post.sources, v.string, "sources"),
@@ -106,8 +108,9 @@ function decodePost(value: unknown, label: string) {
 		updated: v.nullish(post.updated_at, v.string, "updated_at"),
 		uploaderId: v.nullish(post.uploader_id, v.id, "uploader_id"),
 		uploaderName: v.nullish(post.uploader_name, v.string, "uploader_name"),
-		score: score === null ? null : v.number(score.total, "score.total"),
-		favorites: v.nullish(post.fav_count, v.number, "fav_count"),
+		score: score === null ? null : v.number(score.total, "stats.score.total"),
+		favorites: v.nullish(stats?.fav_count, v.number, "stats.fav_count"),
+		deleted: flags?.deleted === true,
 	};
 }
 
@@ -122,7 +125,13 @@ function tags(post: Post): string[] {
 
 	for (const [group, names] of Object.entries(post.tags)) {
 		for (const name of names) {
-			result.push(group === "general" ? name : `${group}:${name}`);
+
+			if (group === "general")
+				result.push(name)
+			else if (group === "artist")
+				result.push(`creator:${name}`)
+			else
+				result.push(`${group}:${name}`);
 		}
 	}
 
@@ -152,17 +161,11 @@ export default class E621 {
 	}
 
 	async configure(): Promise<void> {
-		const username = this.site.secrets.username;
-		const apiKey = this.site.secrets.apiKey;
-
-		if (username == null && apiKey == null) {
-			return;
-		}
-
 		v.requiredSecrets(this.site.secrets, ["username", "apiKey"]);
+
 		await this.site.setBasicAuth(
-			v.nonempty(username, "Secrets.username"),
-			v.nonempty(apiKey, "Secrets.apiKey")
+			v.nonempty(this.site.secrets.username, "Secrets.username"),
+			v.nonempty(this.site.secrets.apiKey, "Secrets.apiKey")
 		);
 	}
 
@@ -233,10 +236,15 @@ export default class E621 {
 		const id = v.decimalId(input.params.id, "Post ID");
 		const site = new URL(input.domain);
 		const source = postUrl(site, id);
+
+		// Extended mode keeps tags grouped by category.
+		const api = new URL(`/posts/${id}.json`, site);
+		api.searchParams.set("mode", "extended");
+
 		const found = await v.requestJson(
 			session,
 			{
-				url: new URL(`/posts/${id}.json`, site).href,
+				url: api.href,
 				responseType: "text",
 				referer: source.href,
 			},
@@ -249,8 +257,15 @@ export default class E621 {
 		}
 
 
+		if (!found.file.url && found.deleted) {
+			throw new Error(`e621 post ${id} was deleted`);
+		}
+
 		if (!found.file.url) {
-			throw new Error(`e621 post ${id} has no downloadable file`);
+			throw new Error(
+				`e621 withheld the file URL for post ${id}, which it only does for unauthenticated requests. ` +
+				`Check the username and apiKey secrets for e621.net.`
+			);
 		}
 
 		const file = new URL(found.file.url, site);
