@@ -46,6 +46,14 @@ def test_search_existing_tag(api_client, tag_pair, created_tag):
     assert response.json() == {"found": True, "tag_id": created_tag}
 
 
+def test_search_folds_input(api_client, tag_pair, created_tag):
+    response = api_client.get(
+        "/tags/search", params={"tag": f"{tag_pair['namespace'].upper()}:{tag_pair['subtag'].upper()}"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"found": True, "tag_id": created_tag}
+
+
 def test_search_missing_tag(api_client, tag_pair):
     response = api_client.get(
         "/tags/search", params={"tag": f"{tag_pair['namespace']}:{tag_pair['subtag']}"}
@@ -75,7 +83,18 @@ def test_autocomplete_rejects_excessive_limit(api_client):
     assert response.status_code == 400, response.text
 
 
-@pytest.mark.parametrize("first,second", [("Example", "example"), ("caf\u00e9", "cafe\u0301"), ("CAFÉ", "café")])
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("Example", "example"),
+        ("caf\u00e9", "cafe\u0301"),
+        ("CAFÉ", "café"),
+        ("stra\u00dfe", "STRASSE"),
+        ("\u03c3\u03bf\u03c6\u03bf\u03c2", "\u03a3\u039f\u03a6\u039f\u03a3"),
+        ("\u01f0", "J\u030c"),
+    ],
+    ids=["ascii", "nfd", "upper-accent", "sharp-s", "final-sigma", "fold-decomposes"],
+)
 def test_normalized_tags_share_id(api_client, first, second):
     namespace = f"pytest_{uuid4().hex}"
     response = api_client.post("/tags/create", json=[

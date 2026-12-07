@@ -243,7 +243,7 @@ runtime::Task< std::optional< NamespaceID > > findNamespace( std::string name, d
 					SELECT
 					    namespace_id
 					FROM tag_namespaces
-					WHERE namespace_text = $1
+					WHERE namespace_text = fold_tag_text ($1)
 				)SQL",
 					 std::move( bindings ) )
 				 .rows< NamespaceID >()
@@ -300,7 +300,7 @@ runtime::Task< std::optional< TagID > > findTag(
 					    tag_id
 					FROM tags
 					WHERE namespace_id = $1
-					    AND subtag_text = NORMALIZE (CASEFOLD (NORMALIZE ($2, NFC)), NFC)
+					    AND subtag_text = fold_tag_text ($2)
 				)SQL",
 				std::move( bindings ) )
 			.rows< TagID >()

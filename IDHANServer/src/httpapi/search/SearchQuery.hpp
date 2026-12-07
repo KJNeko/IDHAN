@@ -266,7 +266,7 @@ class SearchQuery
 			SELECT
 			    tag_id
 			FROM tags
-			WHERE tag_text LIKE CASEFOLD (normalize ($1, NFC))
+			WHERE tag_text LIKE fold_tag_text ($1)
 		)SQL"
 	};
 

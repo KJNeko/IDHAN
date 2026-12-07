@@ -888,9 +888,9 @@ runtime::Task< std::expected< std::unordered_map< std::string, TagID >, http::Re
 			    input.ord AS ord
 			FROM UNNEST($1::TEXT[], $2::TEXT[])
 			    WITH ORDINALITY AS input (namespace_text, subtag_text, ord)
-			    JOIN tag_namespaces ON tag_namespaces.namespace_text = input.namespace_text
+			    JOIN tag_namespaces ON tag_namespaces.namespace_text = fold_tag_text (input.namespace_text)
 			    JOIN tags ON tags.namespace_id = tag_namespaces.namespace_id
-			        AND tags.subtag_text = input.subtag_text
+			        AND tags.subtag_text = fold_tag_text (input.subtag_text)
 		)SQL"
 	};
 
@@ -964,14 +964,6 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 		namespaces.emplace_back( tag.substr( 0, namespace_end ) );
 	}
 
-	std::ranges::sort( namespaces );
-	{
-		const auto [ beg, end ] = std::ranges::unique( namespaces );
-		namespaces.erase( beg, end );
-	}
-
-	const auto requested_count { namespaces.size() };
-
 	db::DBBindings bindings {};
 	bindings.bind( namespaces );
 
@@ -981,24 +973,27 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    namespace_id,
-					    namespace_text
-					FROM tag_namespaces
-					WHERE namespace_text = ANY ($1)
+					    tag_namespaces.namespace_id,
+					    requested.namespace_text
+					FROM (
+					    SELECT DISTINCT
+					        fold_tag_text (input_text) AS namespace_text
+					    FROM UNNEST($1::TEXT[]) AS input_text
+					) AS requested
+					    LEFT JOIN tag_namespaces ON tag_namespaces.namespace_text = requested.namespace_text
 				)SQL",
 				std::move( bindings ) )
-			.rows< NamespaceID, std::string >()
+			.rows< std::optional< NamespaceID >, std::string >()
 	};
-
-	if ( namespace_search.size() != requested_count )
-		co_return notFound( "One or more namespaces in the search do not exist" );
 
 	std::vector< NamespaceID > resolved {};
 	resolved.reserve( namespace_search.size() );
 	for ( const auto& [ namespace_id, namespace_text ] : namespace_search )
 	{
-		resolved.emplace_back( namespace_id );
-		m_namespace_names.insert_or_assign( namespace_id, namespace_text );
+		if ( !namespace_id ) co_return notFound( "Namespace \'{}\' in the search does not exist", namespace_text );
+
+		resolved.emplace_back( *namespace_id );
+		m_namespace_names.insert_or_assign( *namespace_id, namespace_text );
 	}
 	addNamespaces( std::move( resolved ) );
 

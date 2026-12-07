@@ -236,7 +236,7 @@ http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags(
 					SELECT
 					    tag_id
 					FROM tags
-					WHERE tag_text = CASEFOLD (normalize ($1, NFC))
+					WHERE tag_text = fold_tag_text ($1)
 				)SQL",
 					 std::move( bindings ) )
 				 .rows< TagID >()
@@ -268,20 +268,20 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 			    SELECT
 			        tags.tag_text,
 			        tags.tag_id,
-			        similarity(tags.tag_text, CASEFOLD(normalize($2, NFC))) AS score,
+			        similarity(tags.tag_text, fold_tag_text($2)) AS score,
 			        COALESCE(MAX(CASE WHEN $5 THEN counts.storage_count ELSE counts.display_count END), 0)::bigint
 			            AS use_count
 			    FROM tags
 			    LEFT JOIN tag_counts AS counts ON counts.tag_id = tags.tag_id
 			        AND (cardinality($4::smallint[]) = 0 OR counts.tag_domain_id = ANY ($4::smallint[]))
-			    WHERE tags.tag_text LIKE CASEFOLD(normalize($1, NFC))
+			    WHERE tags.tag_text LIKE fold_tag_text($1)
 			    GROUP BY tags.tag_id
 			)
 			SELECT tag_text, tag_id, score::double precision AS similarity, use_count
 			FROM matches
 			WHERE $6 OR use_count > 0
 			ORDER BY
-			    (tag_text = CASEFOLD(normalize($2, NFC))) DESC,
+			    (tag_text = fold_tag_text($2)) DESC,
 			    (score * use_count) DESC,
 			    similarity DESC,
 			    tag_id
