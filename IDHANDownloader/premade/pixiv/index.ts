@@ -17,6 +17,7 @@ const localeParameter = {
 	type: "string",
 	pattern: "^[a-z]{2}$",
 	optional: true,
+	default: "en",
 } as const;
 
 export const parameters = {
@@ -307,6 +308,8 @@ export default class Pixiv {
 			`creator:${found.author.name}`
 		])];
 
+		const creator = new URL(`/users/${found.author.id}`, site);
+
 		const failures: unknown[] = [];
 		for (let page = 0; page < pageCount; ++page) {
 			const file = pageUrl(found.original, page);
@@ -316,7 +319,7 @@ export default class Pixiv {
 					{
 						filename: v.filename(file),
 						urls: v.postFileUrls(source, file),
-						discoveredUrls: [],
+						discoveredUrls: [creator.href],
 						tags: {
 							pixiv: tags
 						},
