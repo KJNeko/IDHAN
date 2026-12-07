@@ -1,7 +1,7 @@
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, MetadataValue, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
+import type {BoundURLClass, ParameterDefinitions, ParameterValues, URLClassPolicy} from "../packages/sdk/url-class.js";
 import * as v from "../packages/sdk/validation.js";
 
 const PAGE_SIZE = 50;
@@ -48,6 +48,7 @@ export const urlClasses = [
 		url_patterns: [
 			{
 				name: "Post",
+				type: "post",
 				generator: "post",
 				patterns: [
 					{
@@ -57,6 +58,7 @@ export const urlClasses = [
 			},
 			{
 				name: "Creator",
+				type: "gallery",
 				generator: "creator",
 				patterns: [
 					{
@@ -65,8 +67,8 @@ export const urlClasses = [
 				]
 			},
 		],
-	}
-] as const satisfies readonly BoundURLClass<typeof parameters>[];
+	},
+] as const satisfies readonly (BoundURLClass<typeof parameters> | URLClassPolicy)[];
 
 function decodeCreators(value: unknown, label: string): string[] {
 	return v.array(

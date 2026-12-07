@@ -35,6 +35,7 @@ export const urlClasses = [
 		url_patterns: [
 			{
 				name: "Gallery",
+				type: "gallery",
 				generator: "gallery",
 				patterns: [
 					{
@@ -44,11 +45,20 @@ export const urlClasses = [
 			},
 			{
 				name: "Post",
+				type: "post",
 				generator: "post",
 				patterns: [
 					{
 						pathname: "/view/:hash"
 					}
+				]
+			},
+			{
+				name: "File",
+				type: "file",
+				keepQuery: true,
+				patterns: [
+					{pathname: "/file/:hash([0-9a-f]{64})"}
 				]
 			},
 		],

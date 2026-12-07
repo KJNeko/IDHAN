@@ -1,7 +1,7 @@
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
+import type {BoundURLClass, ParameterDefinitions, ParameterValues, URLClassPolicy} from "../packages/sdk/url-class.js";
 import {collectHttpUrls} from "../packages/sdk/urls.js";
 import * as v from "../packages/sdk/validation.js";
 
@@ -39,6 +39,7 @@ export const urlClasses = [
 		url_patterns: [
 			{
 				name: "Post Hash",
+				type: "post",
 				patterns: [
 					{pathname: "/posts", query: {md5: ":md5"}},
 					{pathname: "/posts/", query: {md5: ":md5"}},
@@ -46,6 +47,7 @@ export const urlClasses = [
 			},
 			{
 				name: "Tag search",
+				type: "gallery",
 				generator: "search",
 				patterns: [
 					{
@@ -58,6 +60,7 @@ export const urlClasses = [
 			},
 			{
 				name: "Post",
+				type: "post",
 				generator: "post",
 				patterns: [
 					{
@@ -68,8 +71,25 @@ export const urlClasses = [
 				removeQuery: ["q"]
 			},
 		],
+	},
+	{
+		id: "e621-files",
+		version: 1,
+		hosts: ["static1.e621.net"],
+		sortQueryParameters: true,
+		requestRate: {requests: 1, seconds: 1},
+		url_patterns: [
+			{
+				name: "File",
+				type: "file",
+				keepQuery: true,
+				patterns: [
+					{pathname: "/data/:path*"}
+				]
+			},
+		],
 	}
-] as const satisfies readonly BoundURLClass<typeof parameters>[];
+] as const satisfies readonly (BoundURLClass<typeof parameters> | URLClassPolicy)[];
 
 function decodeGallery(value: unknown, label: string): string[] {
 	return v.array(

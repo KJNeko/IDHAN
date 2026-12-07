@@ -37,11 +37,11 @@ static runtime::Task<> associateUrls(
 	const std::string& direct_url,
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
-	std::vector< std::string > urls;
+	std::vector< helpers::CanonicalUrl > urls;
 	const auto registry { helpers::urlClassRegistry() };
 	const auto canonicalize = [ &registry ]( const std::string_view value, const std::string_view field )
 	{
-		auto url { helpers::canonicalizeUrl( value, registry ) };
+		auto url { helpers::identifyUrl( value, registry ) };
 		if ( !url ) throw std::invalid_argument { std::format( "Invalid URL in {}", field ) };
 
 		return std::move( *url );
@@ -69,8 +69,9 @@ static runtime::Task<> associateUrls(
 	std::string canonical_direct;
 	if ( !direct_url.empty() )
 	{
-		canonical_direct = canonicalize( direct_url, "import URL" );
-		urls.push_back( canonical_direct );
+		auto direct { canonicalize( direct_url, "import URL" ) };
+		canonical_direct = direct.url;
+		urls.push_back( std::move( direct ) );
 	}
 
 	co_await httpapi::mapRecordUrls( db, record, urls );

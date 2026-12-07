@@ -152,6 +152,15 @@ it. If there is more than one value, it will be treated as an array rather than 
 Finally, the most important part is `generator`. This uses the `parser` specified earlier, where we will look for
 `<parser>:<generator>`. See [Parser Annotations](#parser-annotations) below.
 
+#### Types
+
+`type` sets what a matched %URL is: `file`, `post`, or `gallery`. Use `file` only when the %URL itself returns the file,
+such as `i.pximg.net/img-original/...`. A post page that holds a file is a `post`, and a search or creator listing is a
+`gallery`.
+
+%IDHAN stores the type whenever it saves a matched %URL, and the %URL deduplication job applies it to existing %URLs.
+A pattern's type replaces whatever type the %URL had before. Omit `type` to leave matched %URLs as they are.
+
 ## Parser Annotations {#parser-annotations}
 
 A parser is written as a TypeScript class.

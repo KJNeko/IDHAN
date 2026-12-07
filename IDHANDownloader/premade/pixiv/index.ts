@@ -50,6 +50,7 @@ export const urlClasses = [
 		url_patterns: [
 			{
 				name: "Artwork",
+				type: "post",
 				generator: "post",
 				patterns: [
 					{
@@ -63,6 +64,7 @@ export const urlClasses = [
 			},
 			{
 				name: "Creator",
+				type: "gallery",
 				generator: "user",
 				patterns: [
 					{
@@ -95,11 +97,21 @@ export const urlClasses = [
 		url_patterns: [
 			{
 				name: "Original image",
+				type: "file",
 				generator: "image",
 				patterns: [
 					{
 						pathname: "/img-original/:path*"
 					}
+				]
+			},
+			{
+				name: "Image file",
+				type: "file",
+				keepQuery: true,
+				patterns: [
+					{pathname: "/img-master/:path*"},
+					{pathname: "/img-zip-ugoira/:path*"},
 				]
 			}
 		],

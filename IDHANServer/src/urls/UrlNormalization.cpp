@@ -73,16 +73,28 @@ static std::optional< ada::url_aggregator > parseStoredUrl( const std::string_vi
 	return parsed;
 }
 
-std::expected< std::string, UrlNormalizationError > canonicalizeUrl(
+std::expected< CanonicalUrl, UrlNormalizationError > identifyUrl(
 	const std::string_view url,
 	const std::shared_ptr< ParserRegistry >& registry )
 {
 	auto parsed { parseStoredUrl( url ) };
 	if ( !parsed ) return std::unexpected( UrlNormalizationError { "Invalid URL" } );
 
-	if ( registry ) return registry->identify( *parsed ).canonical_url;
+	if ( !registry )
+		return CanonicalUrl { .url = std::string { downloader::normalizeQuery( std::move( *parsed ) ).get_href() } };
 
-	return std::string { downloader::normalizeQuery( std::move( *parsed ) ).get_href() };
+	auto identity { registry->identify( *parsed ) };
+	return CanonicalUrl { .url = std::move( identity.canonical_url ), .type = identity.type };
+}
+
+std::expected< std::string, UrlNormalizationError > canonicalizeUrl(
+	const std::string_view url,
+	const std::shared_ptr< ParserRegistry >& registry )
+{
+	auto identified { identifyUrl( url, registry ) };
+	if ( !identified ) return std::unexpected( std::move( identified.error() ) );
+
+	return std::move( identified->url );
 }
 
 std::expected< std::string, UrlNormalizationError > canonicalizeUrl( const std::string_view url )
@@ -91,17 +103,21 @@ std::expected< std::string, UrlNormalizationError > canonicalizeUrl( const std::
 	return canonicalizeUrl( url, registry );
 }
 
-runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > canonicalizeUrls(
+runtime::Task< std::expected< std::vector< CanonicalUrl >, UrlNormalizationError > > identifyUrls(
 	std::vector< std::string > urls )
 {
 	const auto registry { urlClassRegistry() };
-	for ( auto& url : urls )
+	std::vector< CanonicalUrl > identified {};
+	identified.reserve( urls.size() );
+	for ( const auto& url : urls )
 	{
-		auto canonical { canonicalizeUrl( url, registry ) };
+		auto canonical { identifyUrl( url, registry ) };
 		if ( !canonical ) co_return std::unexpected( std::move( canonical.error() ) );
-		url = std::move( *canonical );
+
+		identified.push_back( std::move( *canonical ) );
 	}
-	co_return urls;
+
+	co_return identified;
 }
 
 static void appendUrlSpellings(

@@ -42,12 +42,14 @@ std::optional< URLMatch > URLClass::matchPatterns( const ada::url_aggregator& ur
 			{
 				if ( dropsQueryParameter( name ) ) return false;
 				if ( std::ranges::contains( route.m_remove_query, name ) ) return false;
+				if ( route.m_keep_query ) return true;
 
 				return std::ranges::contains( pattern.m_search_pattern.m_queries, name, &SearchParameter::m_key )
 			        || std::ranges::contains( pattern.m_optional_query, name );
 			},
 			m_compare_fragment ) };
 		identified.parser = m_parser.value_or( "" );
+		identified.type = route.m_type;
 
 		return URLMatch {
 			.url_class = m_id,

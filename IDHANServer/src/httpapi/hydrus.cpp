@@ -26,6 +26,7 @@
 #include "apiVersion.hpp"
 #include "db/downloaderCookies.hpp"
 #include "db/fileInfo.hpp"
+#include "db/urlTypes.hpp"
 #include "hyapi/constants/header-names.hpp"
 #include "hyapi/constants/hydrus_version.hpp"
 #include "hyapi/services/Services.hpp"
@@ -695,7 +696,7 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 	if ( urls_to_add.empty() && urls_to_delete.empty() )
 		co_return http::Response::error( 400, "Did not find any URLs to add or delete" );
 
-	auto normalized_add_e { co_await helpers::canonicalizeUrls( std::move( urls_to_add ) ) };
+	auto normalized_add_e { co_await helpers::identifyUrls( std::move( urls_to_add ) ) };
 	if ( !normalized_add_e.has_value() )
 	{
 		const auto& error { normalized_add_e.error() };
@@ -709,7 +710,8 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 		co_return http::Response::error( helpers::httpStatus( error ), error.message );
 	}
 
-	for ( const auto& url : normalized_add_e.value() )
+	const auto& normalized_add { normalized_add_e.value() };
+	for ( const auto& [ url, type ] : normalized_add )
 	{
 		auto url_id_e { co_await findOrCreateHydrusUrl( db, url ) };
 		if ( !url_id_e ) co_return std::move( url_id_e.error() );
@@ -732,6 +734,8 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 				.result();
 		}
 	}
+
+	co_await db::applyUrlTypes( db, normalized_add );
 
 	auto& delete_spellings { delete_spellings_e.value() };
 	if ( !delete_spellings.empty() )
@@ -905,6 +909,27 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 		if ( !match && *canonical != url ) match = registry->tryParseUrl( *canonical );
 	}
 
+	const auto type { match ? match->match.identity.type : downloader::URLType::unknown };
+	auto hydrus_type { static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_UNKNOWN ) };
+	std::string_view type_name { "unknown url" };
+	switch ( type )
+	{
+		case downloader::URLType::file:
+			hydrus_type = static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_FILE );
+			type_name = "file url";
+			break;
+		case downloader::URLType::post:
+			hydrus_type = static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_POST );
+			type_name = "post url";
+			break;
+		case downloader::URLType::gallery:
+			hydrus_type = static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_GALLERY );
+			type_name = "gallery url";
+			break;
+		case downloader::URLType::unknown:
+			break;
+	}
+
 	const bool can_parse { match && match->registered };
 	const std::string_view match_name { match ? std::string_view { match->match.url_class } : "unknown url" };
 	const std::string_view cannot_parse_reason {
@@ -917,9 +942,9 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 	builder.append_comma();
 	builder.append_key_value( "normalised_url", *canonical );
 	builder.append_comma();
-	builder.append_key_value( "url_type", static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_UNKNOWN ) );
+	builder.append_key_value( "url_type", hydrus_type );
 	builder.append_comma();
-	builder.append_key_value( "url_type_string", "unknown url" );
+	builder.append_key_value( "url_type_string", type_name );
 	builder.append_comma();
 	builder.append_key_value( "match_name", match_name );
 	builder.append_comma();

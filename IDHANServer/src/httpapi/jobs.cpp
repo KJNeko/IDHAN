@@ -13,7 +13,9 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <simdjson.h>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,7 @@
 #include "jobs/UrlDeduplicationProgress.hpp"
 #include "jsonBody.hpp"
 #include "logging/log.hpp"
+#include "db/urlTypes.hpp"
 #include "urls/UrlDomain.hpp"
 #include "urls/UrlNormalization.hpp"
 
@@ -537,6 +540,7 @@ static runtime::Task< Json::Value > deduplicateUrls(
 	const UrlID upper { last.empty() ? 0 : std::get< 0 >( last.row( 0 ) ) };
 	UrlID cursor {};
 	std::map< std::string, UrlDeduplicationGroup > groups {};
+	std::vector< helpers::CanonicalUrl > retypes {};
 	std::uint64_t total {};
 	std::uint64_t sorted {};
 	std::uint64_t domain_only {};
@@ -575,18 +579,21 @@ static runtime::Task< Json::Value > deduplicateUrls(
 		const downloader::ScopedUrlChangeLogSuppression suppress_helper_logs;
 		for ( const auto& [ id, url, type, domain ] : rows )
 		{
-			auto target_e { helpers::canonicalizeUrl( url, registry ) };
+			auto identified_e { helpers::identifyUrl( url, registry ) };
 			cursor = id;
 			++total;
 			// Invalid legacy URLs stay as stored; new ones are rejected before reaching the table.
-			if ( !target_e.has_value() )
+			if ( !identified_e.has_value() )
 			{
 				log::warn( "URL canonicalization: keeping an invalid URL at url_id {} unchanged", id );
 				++invalid;
 				continue;
 			}
 
-			auto& target { target_e.value() };
+			auto& [ target, class_type ] { identified_e.value() };
+			const bool typed { class_type != downloader::URLType::unknown };
+			if ( typed && downloader::toString( class_type ) != type ) retypes.push_back( identified_e.value() );
+
 			const bool rewritten { target != url };
 			// Canonical spellings are unique, so unchanged rows can be found by URL during merging.
 			if ( !rewritten && helpers::extractDomain( target ) == domain ) continue;
@@ -674,6 +681,13 @@ static runtime::Task< Json::Value > deduplicateUrls(
 		}
 	}
 
+	// Types go on after merging so they land on each canonical URL's survivor.
+	progress->setPhase( "typing", "Applying URL class types in committed batches" );
+	for ( const auto batch : retypes | std::views::chunk( 1000 ) )
+		co_await db::applyUrlTypes( db, std::span { batch.begin(), batch.end() } );
+
+	log::info( "URL normalization: applied URL class types to {} URLs", retypes.size() );
+
 	progress->committed( merged );
 	log::info( "URL normalization: merged {} duplicate URLs", merged );
 	Json::Value result;
@@ -683,6 +697,7 @@ static runtime::Task< Json::Value > deduplicateUrls(
 	result[ "merged_count" ] = static_cast< Json::UInt64 >( merged );
 	result[ "sorted_count" ] = static_cast< Json::UInt64 >( sorted );
 	result[ "invalid_count" ] = static_cast< Json::UInt64 >( invalid );
+	result[ "retyped_count" ] = static_cast< Json::UInt64 >( retypes.size() );
 	co_return result;
 }
 

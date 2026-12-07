@@ -12,6 +12,7 @@
 
 #include "apiAuth.hpp"
 #include "db/records.hpp"
+#include "db/urlTypes.hpp"
 #include "idhan/io/IOUring.hpp"
 #include "filesystem/recordFilePath.hpp"
 #include "helpers.hpp"
@@ -530,13 +531,22 @@ http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls(
 	co_return http::JsonResponse< std::vector< std::string > > { std::move( response ) };
 }
 
-runtime::Task<> mapRecordUrls( db::DBContext& db, const RecordID record_id, const std::vector< std::string >& urls )
+runtime::Task<> mapRecordUrls(
+	db::DBContext& db,
+	const RecordID record_id,
+	const std::vector< helpers::CanonicalUrl >& identified )
 {
-	if ( urls.empty() ) co_return;
+	if ( identified.empty() ) co_return;
 
+	std::vector< std::string > urls {};
 	std::vector< std::string > domains {};
-	domains.reserve( urls.size() );
-	for ( const auto& url : urls ) domains.push_back( idhan::helpers::extractDomain( url ) );
+	urls.reserve( identified.size() );
+	domains.reserve( identified.size() );
+	for ( const auto& [ url, type ] : identified )
+	{
+		urls.push_back( url );
+		domains.push_back( idhan::helpers::extractDomain( url ) );
+	}
 
 	static constexpr char query[] {
 #embed "sql/insert_record_urls.sql" suffix(, )
@@ -549,6 +559,8 @@ runtime::Task<> mapRecordUrls( db::DBContext& db, const RecordID record_id, cons
 	bindings.bind( domains );
 	bindings.bind( record_id );
 	co_await db.query( query, std::move( bindings ) ).result();
+
+	co_await db::applyUrlTypes( db, identified );
 }
 
 http::HTTPTask< http::JsonResult< RecordUrlsAddedResponse > > addUrls( db::DBContext& db, http::RequestContext context )
@@ -585,7 +597,7 @@ http::HTTPTask< http::JsonResult< RecordUrlsAddedResponse > > addUrls( db::DBCon
 		submitted.emplace_back( url );
 	}
 
-	auto urls_e { co_await idhan::helpers::canonicalizeUrls( std::move( submitted ) ) };
+	auto urls_e { co_await idhan::helpers::identifyUrls( std::move( submitted ) ) };
 	if ( !urls_e.has_value() )
 	{
 		const auto& error { urls_e.error() };

@@ -187,9 +187,14 @@ folly::coro::Task< bool > DownloaderState::runNext(
 	auto& match { routed.parser };
 	if ( match )
 	{
-		if ( !match->match.generator ) co_return true;
-
 		const auto normalized { parseHttpUrl( match->match.identity.normalized ) };
+		if ( !match->match.generator )
+		{
+			if ( match->match.identity.type == URLType::file ) co_await importDirect( host, normalized );
+
+			co_return true;
+		}
+
 		if ( !match->registered )
 		{
 			if ( !match->match.pattern.empty() )

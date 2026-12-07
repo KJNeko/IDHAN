@@ -93,6 +93,7 @@ export const urlClasses = [
 		url_patterns: [
 			{
 				name: "Tag search",
+				type: "gallery",
 				generator: "search",
 				patterns: [
 					{
@@ -107,6 +108,7 @@ export const urlClasses = [
 			},
 			{
 				name: "All posts",
+				type: "gallery",
 				generator: "search",
 				patterns: [
 					{
@@ -120,6 +122,7 @@ export const urlClasses = [
 			},
 			{
 				name: "Post",
+				type: "post",
 				generator: "post",
 				patterns: [
 					{
@@ -147,9 +150,19 @@ export const urlClasses = [
 			},
 			{host: "img3.gelbooru.com", pointsTo: "img4.gelbooru.com"},
 			{host: "img2.gelbooru.com", pointsTo: "img4.gelbooru.com"},
-			{host: "img1.gelbooru.com", pointsTo: "img4.gelbooru.com"}
+			{host: "img1.gelbooru.com", pointsTo: "img4.gelbooru.com"},
 		],
 		requestRate: {requests: 2, seconds: 1},
+		url_patterns: [
+			{
+				name: "Image",
+				type: "file",
+				keepQuery: true,
+				patterns: [
+					{pathname: "/images/:path*"}
+				]
+			}
+		],
 	}
 ] as const satisfies readonly (URLClassDefinition | URLClassPolicy)[];
 

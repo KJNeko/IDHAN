@@ -332,7 +332,7 @@ idhan::downloader::URLIdentity ParserRegistry::identify( const ada::url_aggregat
 
 	for ( const auto& url_class : m_url_classes )
 	{
-		if ( !url_class.m_url_patterns.empty() || !url_class.matchesHost( url ) ) continue;
+		if ( !url_class.matchesHost( url ) ) continue;
 
 		return url_class.identity(
 			url,

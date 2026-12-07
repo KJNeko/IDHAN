@@ -5,6 +5,9 @@ export interface URLClassPatternDefinition extends Readonly<URLPatternInit> {
 	readonly optionalQueryParameters?: readonly string[];
 }
 
+/** What a matched URL is. "file" is reserved for URLs that directly produce a file. */
+export type URLType = "file" | "post" | "gallery";
+
 export interface ParameterDefinition {
 	readonly name: string;
 	readonly type: "string" | "integer";
@@ -71,9 +74,13 @@ export interface URLClassPolicy {
 	/** Recognized page URLs; without a matching parser these must not be inspected as files. */
 	readonly url_patterns?: readonly {
 		readonly name: string;
+		/** Stored as the URL's type, replacing any earlier one. Omit to leave the type unknown. */
+		readonly type?: URLType;
 		readonly patterns: readonly URLClassPatternDefinition[];
 		/** Query parameters deleted from URLs matching these patterns, e.g. "tags" on a booru post link. */
 		readonly removeQuery?: readonly string[];
+		/** Keeps query parameters the patterns do not declare, e.g. "format" on a media URL. Defaults to false. */
+		readonly keepQuery?: boolean;
 	}[];
 	/** Sorts query parameters by name when URLs are normalized. Defaults to true. */
 	readonly sortQueryParameters?: boolean;
@@ -95,9 +102,13 @@ export interface URLClassDefinition extends URLClassPolicy {
 		readonly name: string;
 		/** Omit to recognize and canonicalize the URL without running a generator. */
 		readonly generator?: string;
+		/** Stored as the URL's type, replacing any earlier one. Omit to leave the type unknown. */
+		readonly type?: URLType;
 		readonly patterns: readonly URLClassPatternDefinition[];
 		/** Query parameters deleted from URLs matching these patterns, e.g. "tags" on a booru post link. */
 		readonly removeQuery?: readonly string[];
+		/** Keeps query parameters the patterns do not declare, e.g. "format" on a media URL. Defaults to false. */
+		readonly keepQuery?: boolean;
 	}[];
 }
 

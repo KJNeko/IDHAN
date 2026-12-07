@@ -12,6 +12,7 @@
 #include "idhan/http/routing/RouteSpec.hpp"
 #include "idhan/runtime/Task.hpp"
 #include "recordValidator.hpp"
+#include "urls/UrlNormalization.hpp"
 
 namespace idhan
 {
@@ -161,7 +162,7 @@ http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls( db::
 [[nodiscard]] runtime::Task<> mapRecordUrls(
 	db::DBContext& db,
 	RecordID record_id,
-	const std::vector< std::string >& urls );
+	const std::vector< helpers::CanonicalUrl >& urls );
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/{record_id}/urls/add"}]]
