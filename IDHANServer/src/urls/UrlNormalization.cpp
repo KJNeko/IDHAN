@@ -6,8 +6,6 @@
 #include <utility>
 
 #include "idhan/downloader/ParserRegistry.hpp"
-#include "idhan/downloader/SensitiveQuery.hpp"
-#include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "idhan/downloader/url/Url.hpp"
 
 namespace idhan::helpers
@@ -73,18 +71,6 @@ static std::optional< ada::url_aggregator > parseStoredUrl( const std::string_vi
 	if ( !parsed ) parsed = downloader::parseUrl( withDefaultScheme( url ) );
 
 	return parsed;
-}
-
-std::string logSafeUrlSpelling( const std::string_view url )
-{
-	const auto parsed { parseStoredUrl( url ) };
-	if ( !parsed ) return "<invalid URL>";
-
-	auto safe { downloader::logSafeUrl( *parsed, true ) };
-	const bool has_control_characters { std::ranges::any_of( url, network::isControlCharacter ) };
-	if ( !has_control_characters && safe == parsed->get_href() ) return std::string { url };
-
-	return safe;
 }
 
 std::expected< std::string, UrlNormalizationError > canonicalizeUrl(

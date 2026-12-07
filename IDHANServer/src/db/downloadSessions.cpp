@@ -7,6 +7,7 @@
 
 #include "filesystem/PathHelpers.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/SensitiveQuery.hpp"
 
 namespace idhan::db
 {
@@ -875,6 +876,8 @@ runtime::Task<> finishDownloadWork(
 	const SessionUrlID id,
 	std::optional< std::string > error )
 {
+	if ( auto redacted { error ? downloader::redactUrls( *error ) : std::nullopt } ) error = std::move( redacted );
+
 	DBBindings bindings;
 	bindings.bind( session );
 	bindings.bind( id );

@@ -4,6 +4,7 @@
 
 #include <utility>
 
+#include "ParserHost.hpp"
 #include "SessionRequests.hpp"
 #include "idhan/downloader/bindings/promise/completePromise.hpp"
 
@@ -36,8 +37,8 @@ void ParserSite::storeCookie( std::string name, std::string value )
 void ParserSite::setBrowserCookies( std::vector< BrowserCookie > cookies )
 {
 	if ( !cookies.empty() )
-		m_browser_cookies = std::make_shared< BrowserCookies >( BrowserCookies {
-			m_origin.get_origin(), std::move( cookies ) } );
+		m_browser_cookies =
+			std::make_shared< BrowserCookies >( std::string { m_origin.get_origin() }, std::move( cookies ), m_host );
 }
 
 void ParserSite::authorize( network::NetworkContext::Request& request ) const

@@ -2,7 +2,7 @@ file(GLOB_RECURSE IDHAN_DOWNLOADER_TEST_SOURCES CONFIGURE_DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
 add_executable(IDHANDownloaderTests ${IDHAN_DOWNLOADER_TEST_SOURCES})
-target_link_libraries(IDHANDownloaderTests PRIVATE IDHANDownloader IDHANRuntime GTest::gtest_main GTest::gmock Folly::folly_file fgl::flags)
+target_link_libraries(IDHANDownloaderTests PRIVATE IDHANDownloader IDHANRuntime GTest::gtest_main GTest::gmock Folly::folly_file fgl::flags spdlog::spdlog)
 target_compile_definitions(IDHANDownloaderTests PRIVATE
 		IDHAN_TEST_PARSER_DIR="${IDHAN_DOWNLOADER_PARSER_DIR}"
 		IDHAN_DOWNLOAD_BUFFER_BYTES=${IDHAN_DOWNLOAD_BUFFER_BYTES})

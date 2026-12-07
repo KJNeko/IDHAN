@@ -4,25 +4,37 @@
 #include <utility>
 
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/SensitiveQuery.hpp"
 
 namespace idhan::db
 {
 
 runtime::Task< std::optional< DueSubscription > > nextSubscription(
 	DBTransaction& transaction,
-	std::vector< SubscriptionID > running )
+	std::vector< SubscriptionID > running,
+	std::vector< SubscriptionID > skipped )
 {
 	DBBindings bindings;
 	bindings.bind( std::move( running ) );
+	bindings.bind( std::move( skipped ) );
 	auto rows {
 		co_await transaction
 			.query(
 				R"SQL(
+		WITH busy AS (
+		    SELECT subscription_group_id, count(*) AS running
+		    FROM subscriptions
+		    WHERE subscription_id = ANY ($1::integer[])
+		    GROUP BY subscription_group_id
+		)
 		SELECT s.subscription_id, g.generator, g.origin, s.values::text, s.session_id,
 		       s.initial_sync_complete AND NOT s.force_sync_requested
 		FROM subscriptions AS s
 		JOIN subscription_groups AS g USING (subscription_group_id)
-		WHERE NOT s.subscription_id = ANY ($1::integer[]) AND s.enabled AND g.enabled
+		LEFT JOIN busy USING (subscription_group_id)
+		WHERE NOT s.subscription_id = ANY ($1::integer[]) AND NOT s.subscription_id = ANY ($2::integer[])
+		  AND s.enabled AND g.enabled
+		  AND COALESCE(busy.running, 0) < g.max_running
 		  AND NOT EXISTS (
 		      SELECT 1 FROM session_urls_status AS work
 		      WHERE work.session_id = s.session_id AND work.status IN ('pending', 'active')
@@ -97,6 +109,8 @@ runtime::Task< std::vector< PendingDownloadWork > > startSubscriptionRun(
 
 runtime::Task<> failSubscriptionAdmission( DBTransaction& transaction, const SubscriptionID id, std::string error )
 {
+	if ( auto redacted { downloader::redactUrls( error ) } ) error = std::move( *redacted );
+
 	DBBindings bindings;
 	bindings.bind( id );
 	bindings.bind( error );
@@ -212,7 +226,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	const auto rows {
 		co_await db
 			.query( R"SQL(
-		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.enabled,
+		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.max_running, g.enabled,
 		       s.subscription_id, s.values::text, s.enabled AND g.enabled,
 		       s.dead, s.run_requested, s.initial_sync_complete, floor(extract(epoch FROM s.next_run_at))::bigint,
 		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error,
@@ -236,6 +250,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				std::string,
 				std::string,
 				std::int64_t,
+				std::int32_t,
 				bool,
 				std::optional< SubscriptionID >,
 				std::optional< std::string >,
@@ -256,6 +271,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	        generator,
 	        origin,
 	        interval_seconds,
+	        max_running,
 	        group_enabled,
 	        id,
 	        parameters,
@@ -276,6 +292,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				  .generator = std::move( generator ),
 				  .origin = std::move( origin ),
 				  .interval_seconds = interval_seconds,
+				  .max_running = max_running,
 				  .enabled = group_enabled,
 				  .items = {} } );
 
@@ -336,12 +353,13 @@ runtime::Task< SubscriptionGroupID > createSubscriptionGroup( DBContext& db, New
 	bindings.bind( std::move( group.origin ) );
 	bindings.bind( group.interval_seconds );
 	bindings.bind( group.enabled );
+	bindings.bind( group.max_running );
 	const auto rows {
 		co_await db
 			.query(
 				R"SQL(
-		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled, max_running)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING subscription_group_id
 	)SQL",
 				std::move( bindings ) )
@@ -361,6 +379,7 @@ runtime::Task< bool > updateSubscriptionGroup(
 	bindings.bind( std::move( changes.origin ) );
 	bindings.bind( changes.interval_seconds );
 	bindings.bind( changes.enabled );
+	bindings.bind( changes.max_running );
 	const auto rows {
 		co_await db
 			.query(
@@ -368,7 +387,8 @@ runtime::Task< bool > updateSubscriptionGroup(
 		WITH changed AS (
 		    UPDATE subscription_groups
 		    SET name = COALESCE($2::text, name), origin = COALESCE($3::text, origin),
-		        interval_seconds = COALESCE($4::bigint, interval_seconds), enabled = COALESCE($5::boolean, enabled)
+		        interval_seconds = COALESCE($4::bigint, interval_seconds), enabled = COALESCE($5::boolean, enabled),
+		        max_running = COALESCE($6::integer, max_running)
 		    WHERE subscription_group_id = $1
 		    RETURNING subscription_group_id, interval_seconds
 		), rescheduled AS (

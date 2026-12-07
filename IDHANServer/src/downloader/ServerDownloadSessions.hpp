@@ -62,8 +62,8 @@ class ServerDownloadSessions
 	folly::CancellationSource m_subscription_wake {};
 
 	runtime::Task<> restore();
-	runtime::Task<> checkSubscriptions( std::size_t limit );
-	runtime::Task<> runSubscriptions( std::size_t limit );
+	runtime::Task<> checkSubscriptions();
+	runtime::Task<> runSubscriptions();
 	runtime::Task< db::SubscriptionRunRequest > requestSubscriptionOnExecutor( SubscriptionID id, bool force_sync );
 	void schedule(
 		std::span< db::PendingDownloadWork > work,
@@ -119,7 +119,7 @@ class ServerDownloadSessions
 	~ServerDownloadSessions();
 
 	void restoreSync();
-	void startSubscriptions( std::size_t limit );
+	void startSubscriptions();
 	[[nodiscard]] runtime::Task< db::SubscriptionRunRequest > requestSubscription( SubscriptionID id, bool force_sync );
 	void stopAdmissionSync();
 	[[nodiscard]] runtime::Task< std::optional< DownloadSessionID > > create( std::optional< std::string > name );

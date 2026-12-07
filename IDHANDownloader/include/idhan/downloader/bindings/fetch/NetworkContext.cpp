@@ -23,7 +23,6 @@
 #include <utility>
 
 #include "HttpSyntax.hpp"
-#include "idhan/downloader/SensitiveQuery.hpp"
 #include "idhan/downloader/URLHostname.hpp"
 #include "idhan/millisecondsSince.hpp"
 
@@ -68,7 +67,7 @@ static void logResponseTiming(
 	CURL* easy,
 	const long status,
 	const std::string_view method,
-	const std::string_view label )
+	const std::string_view url )
 {
 	if ( !spdlog::should_log( spdlog::level::debug ) ) return;
 
@@ -79,7 +78,7 @@ static void logResponseTiming(
 		"Received HTTP {} for {} {} from {}: DNS done at {} ms, connected at {} ms, TLS done at {} ms, first byte at {} ms",
 		status,
 		method,
-		label,
+		url,
 		address ? address : "unknown address",
 		curlMilliseconds( easy, CURLINFO_NAMELOOKUP_TIME_T ),
 		curlMilliseconds( easy, CURLINFO_CONNECT_TIME_T ),
@@ -132,7 +131,6 @@ struct NetworkContext::Transfer
 	[[nodiscard]] bool retriesRateLimit() const { return response.status == too_many_requests && !headers_sent; }
 
 	std::string hostname;
-	std::string label {};
 	std::string method { "GET" };
 	std::vector< std::byte > body {};
 	Response response;
@@ -458,7 +456,7 @@ std::size_t NetworkContext::writeHeader( char* bytes, std::size_t size, std::siz
 
 		if ( transfer.response.status >= 200 || transfer.response.status == 101 )
 		{
-			logResponseTiming( transfer.easy.get(), transfer.response.status, transfer.method, transfer.label );
+			logResponseTiming( transfer.easy.get(), transfer.response.status, transfer.method, transfer.response.url );
 			transfer.headers_sent = true;
 			transfer.headers_ready.post();
 		}
@@ -598,7 +596,7 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 		spdlog::debug(
 			"Queued {} {} on host lane {} ({} waiting, {} active)",
 			transfer->method,
-			transfer->label,
+			transfer->response.url,
 			transfer->lane,
 			lane->waiting.size(),
 			lane->active );
@@ -663,7 +661,7 @@ void NetworkContext::advance( HostLane& lane ) noexcept
 		spdlog::debug(
 			"Started {} {} after {} ms queued",
 			transfer->method,
-			transfer->label,
+			transfer->response.url,
 			millisecondsSince( transfer->queued ) );
 	}
 
@@ -702,7 +700,7 @@ bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& 
 	spdlog::warn(
 		"Host lane {} was rate limited by {} (HTTP {}), pausing for {} ms",
 		lane.key,
-		transfer->label,
+		transfer->response.url,
 		transfer->response.status,
 		pause.count() );
 
@@ -715,7 +713,7 @@ bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& 
 			"exponential backoff {} ms",
 			lane.key,
 			transfer->method,
-			transfer->label,
+			transfer->response.url,
 			transfer->response.status,
 			pause.count(),
 			retry_after,
@@ -822,7 +820,7 @@ void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLco
 	spdlog::debug(
 		"Transfer {} {} ended ({}) after {} ms",
 		transfer->method,
-		transfer->label,
+		transfer->response.url,
 		curl_easy_strerror( result ),
 		millisecondsSince( transfer->started ) );
 	auto* easy { transfer->easy.get() };
@@ -1047,28 +1045,22 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	return request( Request { .url = std::move( url ) } );
 }
 
-static void appendBrowserCookies( NetworkContext::Request& request, const ada::url_aggregator& url )
+static std::int64_t unixSeconds()
+{
+	return std::chrono::floor< std::chrono::seconds >( std::chrono::system_clock::now() ).time_since_epoch().count();
+}
+
+static bool usesBrowserCookies( const NetworkContext::Request& request, const ada::url_aggregator& url )
 {
 	const auto& cookies { request.browser_cookies };
-	if ( !cookies || url.get_protocol() != "https:" || url.get_origin() != cookies->origin ) return;
+	return cookies && url.get_protocol() == "https:" && url.get_origin() == cookies->origin;
+}
 
-	const auto path { url.get_pathname() };
-	const auto now {
-		std::chrono::floor< std::chrono::seconds >( std::chrono::system_clock::now() ).time_since_epoch()
-	};
-	std::string value;
-	for ( const auto& cookie : cookies->entries )
-	{
-		if ( cookie.expires && *cookie.expires <= now.count() ) continue;
-		if ( !isHeaderToken( cookie.name ) || !isCookieValue( cookie.value ) ) continue;
+static void appendBrowserCookies( NetworkContext::Request& request, const ada::url_aggregator& url )
+{
+	if ( !usesBrowserCookies( request, url ) ) return;
 
-		if ( !cookie.path.starts_with( '/' ) || !path.starts_with( cookie.path ) ) continue;
-		if ( path.size() > cookie.path.size() && !cookie.path.ends_with( '/' ) && path[ cookie.path.size() ] != '/' )
-			continue;
-
-		if ( !value.empty() ) value += "; ";
-		value += cookie.name + "=" + cookie.value;
-	}
+	auto value { request.browser_cookies->header( url.get_pathname(), unixSeconds() ) };
 	if ( value.empty() ) return;
 
 	auto header { std::ranges::find_if(
@@ -1079,6 +1071,40 @@ static void appendBrowserCookies( NetworkContext::Request& request, const ada::u
 		header->second = std::move( value );
 	else
 		header->second += "; " + value;
+}
+
+static folly::coro::Task<> keepResponseCookies(
+	const NetworkContext::Request& request,
+	const ada::url_aggregator& url,
+	const std::vector< std::pair< std::string, std::string > >& headers )
+{
+	if ( !usesBrowserCookies( request, url ) ) co_return;
+
+	const auto now { unixSeconds() };
+	std::vector< downloader::BrowserCookieUpdate > updates;
+	for ( const auto& [ name, value ] : headers )
+	{
+		if ( !equalsIgnoreCase( name, "Set-Cookie" ) ) continue;
+
+		if ( auto update { downloader::parseSetCookie( value, url, now ) } ) updates.push_back( std::move( *update ) );
+	}
+	if ( updates.empty() ) co_return;
+
+	auto& cookies { *request.browser_cookies };
+	auto changed { cookies.apply( std::move( updates ) ) };
+	const auto store { cookies.store() };
+	if ( changed.empty() || !store ) co_return;
+
+	const auto count { changed.size() };
+	const auto stored { co_await folly::coro::co_awaitTry( store->storeBrowserCookies( std::move( changed ) ) ) };
+	if ( stored.hasException() )
+	{
+		spdlog::warn(
+			"Could not store {} refreshed cookie(s) for {}: {}", count, cookies.origin, stored.exception().what() );
+		co_return;
+	}
+
+	spdlog::debug( "Stored {} refreshed cookie(s) for {}", count, cookies.origin );
 }
 
 folly::coro::Task< std::expected< NetworkContext::Response, std::string > > NetworkContext::request( Request request )
@@ -1096,7 +1122,6 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	appendBrowserCookies( request, parsed );
 
 	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
-	transfer->label = downloader::logSafeUrl( parsed );
 	transfer->method = std::move( request.method );
 	transfer->body = std::move( request.body );
 	std::vector< std::string > header_lines {};
@@ -1155,6 +1180,8 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 		co_return std::unexpected { std::string { curl_easy_strerror( transfer->header_result ) } };
 
 	auto& response { transfer->response };
+	co_await keepResponseCookies( request, parsed, response.headers );
+
 	co_return Response {
 		.status = response.status,
 		.status_text = std::move( response.status_text ),

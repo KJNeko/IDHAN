@@ -139,6 +139,7 @@ struct SubscriptionGroupResponse
 	std::string generator;
 	std::optional< std::string > site_id;
 	std::int64_t interval_seconds;
+	std::int32_t max_running;
 	bool enabled;
 	std::vector< SubscriptionStatusResponse > items;
 };
@@ -150,6 +151,8 @@ struct CreateSubscriptionGroupRequest
 	std::string generator;
 	std::optional< std::string > site_id;
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::int64_t interval_seconds { 86400 };
+	//! How many subscriptions in the group may run at once.
+	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::int32_t max_running { 1 };
 	bool enabled { true };
 };
 
@@ -164,6 +167,7 @@ struct UpdateSubscriptionGroupRequest
 	//! An empty string lets a generator with one site choose it automatically.
 	std::optional< std::string > site_id;
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > interval_seconds;
+	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::optional< std::int32_t > max_running;
 	std::optional< bool > enabled;
 };
 

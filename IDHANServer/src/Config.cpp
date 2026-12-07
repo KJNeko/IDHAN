@@ -47,19 +47,6 @@ std::filesystem::path getLogPath()
 	return log_directory;
 }
 
-std::size_t subscriptionMaxRunning()
-{
-	constexpr std::int64_t default_max_running { 4 };
-	const auto max_running { get< std::int64_t >( "subscriptions", "max_running", default_max_running ) };
-	if ( max_running < 1 || max_running > 100 )
-	{
-		log::warn( "subscriptions.max_running must be between 1 and 100; using {}", default_max_running );
-		return default_max_running;
-	}
-
-	return static_cast< std::size_t >( max_running );
-}
-
 std::chrono::days subscriptionDeadAfter()
 {
 	constexpr std::int64_t default_dead_after_days { 365 };

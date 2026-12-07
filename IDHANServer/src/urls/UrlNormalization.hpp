@@ -30,7 +30,6 @@ void setUrlClassRegistry( std::shared_ptr< ParserRegistry > registry );
 	std::string_view url,
 	const std::shared_ptr< ParserRegistry >& registry );
 [[nodiscard]] std::expected< std::string, UrlNormalizationError > canonicalizeUrl( std::string_view url );
-[[nodiscard]] std::string logSafeUrlSpelling( std::string_view url );
 
 //! URLs stored or looked up in the urls table must come from here.
 [[nodiscard]] runtime::Task< std::expected< std::vector< std::string >, UrlNormalizationError > > canonicalizeUrls(

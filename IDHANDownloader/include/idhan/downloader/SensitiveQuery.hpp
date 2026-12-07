@@ -1,14 +1,17 @@
 #pragma once
 
-#include <ada.h>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace idhan::downloader
 {
 
 void addSensitiveQueryParameters( std::span< const std::string > names );
 
-std::string logSafeUrl( const ada::url_aggregator& url, bool mark_redactions = false );
+//! Rewrites every HTTP(S) URL in the text without credentials, fragments, or registered sensitive query parameters.
+//! Returns nothing when no URL in the text needed rewriting.
+[[nodiscard]] std::optional< std::string > redactUrls( std::string_view text );
 
 } // namespace idhan::downloader

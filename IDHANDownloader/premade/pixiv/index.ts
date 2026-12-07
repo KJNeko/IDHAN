@@ -305,10 +305,9 @@ export default class Pixiv {
 
 		const tags = [...new Set([
 			...found.tags,
-			`creator:${found.author.name}`
+			`creator:${found.author.name}`,
+			`pixiv id:${found.author.id}`
 		])];
-
-		const creator = new URL(`/users/${found.author.id}`, site);
 
 		const failures: unknown[] = [];
 		for (let page = 0; page < pageCount; ++page) {
@@ -319,7 +318,7 @@ export default class Pixiv {
 					{
 						filename: v.filename(file),
 						urls: v.postFileUrls(source, file),
-						discoveredUrls: [creator.href],
+						discoveredUrls: [],
 						tags: {
 							pixiv: tags
 						},

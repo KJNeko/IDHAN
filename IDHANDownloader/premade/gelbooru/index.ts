@@ -380,7 +380,7 @@ async function importPosts(
 				await context.queueFollow(
 					{
 						url,
-						tags: {[site.hostname]: creatorTags(post, types)}
+						tags: {[parserId]: creatorTags(post, types)}
 					}
 				);
 			}
@@ -393,7 +393,7 @@ async function importPosts(
 				urls: validation.postFileUrls(source, file),
 				discoveredUrls,
 				tags: {
-					[site.hostname]: namespacedTags(post, types)
+					[parserId]: namespacedTags(post, types)
 				},
 				metadata: {
 					site: "gelbooru",

@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "IDHANTypes.hpp"
 #include "idhan/downloader/BrowserCookies.hpp"
@@ -46,7 +47,7 @@ struct ImportOutcome
 
 struct UrlImport;
 
-class ParserHost
+class ParserHost : public BrowserCookieStore
 {
   public:
 
@@ -80,6 +81,8 @@ class ParserHost
 	{
 		co_return std::vector< BrowserCookie > {};
 	}
+
+	[[nodiscard]] folly::coro::Task<> storeBrowserCookies( std::vector< BrowserCookieUpdate > ) override { co_return; }
 
 	[[nodiscard]] virtual folly::coro::Task< bool > seenUrl( std::string ) { co_return false; }
 

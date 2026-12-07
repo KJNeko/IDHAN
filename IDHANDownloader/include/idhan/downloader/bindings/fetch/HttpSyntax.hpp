@@ -29,6 +29,11 @@ inline bool isCookieValue( const std::string_view text )
 		text, []( const unsigned char character ) { return isControlCharacter( character ) || character == ';'; } );
 }
 
+inline bool isCookiePath( const std::string_view text )
+{
+	return text.starts_with( '/' ) && std::ranges::none_of( text, isControlCharacter );
+}
+
 inline bool equalsIgnoreCase( const std::string_view left, const std::string_view right )
 {
 	return std::ranges::equal( left, right, folly::AsciiCaseInsensitive {} );

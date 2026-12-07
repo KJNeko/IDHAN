@@ -43,6 +43,7 @@ struct SubscriptionGroupStatus
 	std::string generator;
 	std::string origin;
 	std::int64_t interval_seconds;
+	std::int32_t max_running;
 	bool enabled;
 	std::vector< SubscriptionStatus > items;
 };
@@ -53,6 +54,7 @@ struct NewSubscriptionGroup
 	std::string generator;
 	std::string origin;
 	std::int64_t interval_seconds;
+	std::int32_t max_running;
 	bool enabled;
 };
 
@@ -61,6 +63,7 @@ struct SubscriptionGroupChanges
 	std::optional< std::string > name;
 	std::optional< std::string > origin;
 	std::optional< std::int64_t > interval_seconds;
+	std::optional< std::int32_t > max_running;
 	std::optional< bool > enabled;
 };
 
@@ -93,7 +96,8 @@ enum class SubscriptionRunRequest
 
 [[nodiscard]] runtime::Task< std::optional< DueSubscription > > nextSubscription(
 	DBTransaction& transaction,
-	std::vector< SubscriptionID > running );
+	std::vector< SubscriptionID > running,
+	std::vector< SubscriptionID > skipped );
 [[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > startSubscriptionRun(
 	DBTransaction& transaction,
 	const DueSubscription& subscription,

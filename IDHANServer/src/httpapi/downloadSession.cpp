@@ -57,6 +57,7 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 			  .generator = std::move( group.generator ),
 			  .site_id = group.origin.empty() ? std::nullopt : std::optional { std::move( group.origin ) },
 			  .interval_seconds = group.interval_seconds,
+			  .max_running = group.max_running,
 			  .enabled = group.enabled,
 			  .items = std::move( items ) } );
 	}
@@ -169,6 +170,7 @@ http::HTTPTask< http::JsonResult< CreatedSubscriptionGroupResponse, 201 > > crea
 		.generator = generatorKey( request.parser, request.generator ),
 		.origin = std::move( request.site_id ).value_or( "" ),
 		.interval_seconds = request.interval_seconds,
+		.max_running = request.max_running,
 		.enabled = request.enabled
 	};
 	try
@@ -201,6 +203,7 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > upd
 		.name = std::move( request.name ),
 		.origin = std::move( request.site_id ),
 		.interval_seconds = request.interval_seconds,
+		.max_running = request.max_running,
 		.enabled = request.enabled
 	};
 	try

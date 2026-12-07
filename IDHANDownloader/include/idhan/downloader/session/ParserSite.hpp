@@ -22,7 +22,7 @@ class ParserSite
 	ada::url_aggregator m_origin;
 	std::map< std::string, std::string > m_cookies {};
 	std::optional< std::string > m_authorization {};
-	std::shared_ptr< const BrowserCookies > m_browser_cookies {};
+	std::shared_ptr< BrowserCookies > m_browser_cookies {};
 
   public:
 

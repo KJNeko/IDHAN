@@ -34,9 +34,7 @@
 #include "hydrus/HydrusConstants_gen.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
-#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/ParserRegistry.hpp"
-#include "idhan/downloader/URLHostname.hpp"
 #include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "jsonBody.hpp"
 #include "recordFile.hpp"
@@ -931,7 +929,7 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 	co_return hyResponse( builder );
 }
 
-static std::optional< Json::Value > browserCookieUpdate( const Json::Value& row )
+static std::optional< downloader::BrowserCookieUpdate > browserCookieUpdate( const Json::Value& row )
 {
 	if ( !row.isArray() || row.size() != 5 ) return std::nullopt;
 
@@ -943,50 +941,40 @@ static std::optional< Json::Value > browserCookieUpdate( const Json::Value& row 
 	if ( !name.isString() || ( !value.isNull() && !value.isString() ) || !domain.isString() || !path.isString() )
 		return std::nullopt;
 
-	const auto cookie_name { name.asString() };
-	const auto cookie_value { value.isNull() ? std::string {} : value.asString() };
-	const auto cookie_path { path.asString() };
-	const bool valid_cookie { network::isHeaderToken( cookie_name ) && network::isCookieValue( cookie_value ) };
-	const bool valid_path {
-		cookie_path.starts_with( '/' ) && std::ranges::none_of( cookie_path, network::isControlCharacter )
+	downloader::BrowserCookieUpdate update {
+		.name = name.asString(),
+		.value = value.isNull() ? std::nullopt : std::optional { value.asString() },
+		.domain = {},
+		.path = path.asString(),
+		.host_only = {},
+		.expires = std::nullopt
 	};
-	if ( !valid_cookie || !valid_path ) return std::nullopt;
+	const bool valid_cookie {
+		network::isHeaderToken( update.name ) && network::isCookieValue( update.value.value_or( "" ) )
+	};
+	if ( !valid_cookie || !network::isCookiePath( update.path ) ) return std::nullopt;
 
 	const auto cookie_domain { domain.asString() };
 	std::string_view host { cookie_domain };
-	const bool host_only { !host.starts_with( '.' ) };
-	if ( !host_only ) host.remove_prefix( 1 );
-	const bool bracketed_address { host.starts_with( '[' ) && host.ends_with( ']' ) };
-	const bool malformed_dots {
-		host.empty() || host.starts_with( '.' ) || host.ends_with( '.' ) || host.contains( ".." )
-	};
-	const bool forbidden_characters {
-		host.find_first_of( "/\\?#@% " ) != std::string_view::npos
-		|| std::ranges::any_of( host, network::isControlCharacter )
-	};
-	const bool unbracketed_port { host.contains( ':' ) && !bracketed_address };
-	if ( malformed_dots || forbidden_characters || unbracketed_port ) return std::nullopt;
+	update.host_only = !host.starts_with( '.' );
+	if ( !update.host_only ) host.remove_prefix( 1 );
 
-	const auto parsed { downloader::tryParseHttpUrl( "https://" + std::string { host } ) };
-	if ( !parsed || parsed->get_hostname().empty() ) return std::nullopt;
+	auto normalized_host { downloader::normalizeCookieDomain( host ) };
+	if ( !normalized_host ) return std::nullopt;
+	if ( !update.host_only && !normalized_host->contains( '.' ) ) return std::nullopt;
 
-	const auto normalized_host { downloader::normalizeHostname( parsed->get_hostname() ) };
-	if ( !host_only && !normalized_host.contains( '.' ) ) return std::nullopt;
-
-	Json::Value update { Json::objectValue };
-	update[ "name" ] = name;
-	update[ "value" ] = value;
-	update[ "domain" ] = std::string { normalized_host };
-	update[ "path" ] = path;
-	update[ "host_only" ] = host_only;
+	update.domain = std::move( *normalized_host );
 	if ( !expires.isNull() )
 	{
 		if ( !expires.isNumeric() ) return std::nullopt;
 
 		const auto seconds { expires.asDouble() };
-		if ( !std::isfinite( seconds ) || seconds > 253402300799.0 ) return std::nullopt;
+		const bool representable {
+			std::isfinite( seconds ) && seconds <= static_cast< double >( downloader::latest_cookie_expiry )
+		};
+		if ( !representable ) return std::nullopt;
 
-		update[ "expires" ] = std::max( 0.0, std::floor( seconds ) );
+		update.expires = static_cast< std::int64_t >( std::max( 0.0, std::floor( seconds ) ) );
 	}
 
 	return update;
@@ -1007,14 +995,14 @@ static http::HTTPTask< std::variant< http::EmptyResponse< 200 >, http::Response 
 	     || !body[ "cookies" ].isArray() )
 		co_return http::Response::error( 400, "Expected a cookies array" );
 
-	Json::Value updates { Json::arrayValue };
+	std::vector< downloader::BrowserCookieUpdate > updates;
 	for ( const auto& row : body[ "cookies" ] )
 	{
 		auto update { browserCookieUpdate( row ) };
 		if ( !update )
 			co_return http::Response::error( 400, "Invalid cookie row. Expected [name, value, domain, path, expires]" );
 
-		updates.append( std::move( *update ) );
+		updates.push_back( std::move( *update ) );
 	}
 
 	if ( !updates.empty() ) co_await db::updateDownloaderCookies( db, std::move( updates ) );

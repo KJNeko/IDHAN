@@ -46,14 +46,6 @@ void addDefaultHeader( Network::Request& request, std::string name, std::string 
 	addHeader( request, std::move( name ), std::move( value ) );
 }
 
-static std::string requestTarget( const std::string_view url )
-{
-	const auto parsed { tryParseHttpUrl( url ) };
-	if ( !parsed ) return "invalid HTTP URL";
-
-	return parsed->get_origin() + std::string { parsed->get_pathname() };
-}
-
 static folly::coro::Task< Network::Response > sendFollowingRedirects(
 	std::shared_ptr< Network > network,
 	Network::Request request,
@@ -66,7 +58,7 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 		auto response_e { co_await network->request( request ) };
 		if ( !response_e.has_value() )
 			throw std::runtime_error {
-				std::format( "{} {} failed: {}", request.method, requestTarget( request.url ), response_e.error() )
+				std::format( "{} {} failed: {}", request.method, request.url, response_e.error() )
 			};
 
 		auto& response { response_e.value() };
@@ -78,8 +70,7 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 		if ( location == response.headers.end() ) co_return std::move( response );
 
 		response.body->cancel();
-		if ( redirects == max_redirects )
-			throw std::runtime_error { "Too many HTTP redirects at " + requestTarget( response.url ) };
+		if ( redirects == max_redirects ) throw std::runtime_error { "Too many HTTP redirects at " + response.url };
 
 		const auto current { parseHttpUrl( response.url ) };
 		const auto target { parseHttpUrl( location->second, &current, "HTTP redirect target" ) };
@@ -108,9 +99,7 @@ static folly::coro::Task< Network::Response > receive(
 	if ( successful || allow_errors ) co_return response;
 
 	response.body->cancel();
-	throw std::runtime_error {
-		std::format( "{} {} returned HTTP {}", method, requestTarget( response.url ), response.status )
-	};
+	throw std::runtime_error { std::format( "{} {} returned HTTP {}", method, response.url, response.status ) };
 }
 
 folly::coro::Task< TextResponse > requestText(

@@ -593,11 +593,7 @@ static runtime::Task< Json::Value > deduplicateUrls(
 			if ( !rewritten ) ++domain_only;
 
 			if ( rewritten && spdlog::should_log( spdlog::level::trace ) )
-				log::trace(
-					"URL canonicalization for url_id {} {} -> {}",
-					id,
-					helpers::logSafeUrlSpelling( url ),
-					helpers::logSafeUrlSpelling( target ) );
+				log::trace( "URL canonicalization for url_id {} {} -> {}", id, url, target );
 			++sorted;
 			auto& group { groups[ target ] };
 			if ( !group.ids.empty() ) ++planned_merges;

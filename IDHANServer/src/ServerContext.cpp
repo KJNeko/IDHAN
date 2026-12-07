@@ -54,6 +54,7 @@
 #include "httpapi/version.hpp"
 #include "idhan/db/DBConfig.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/RedactingLogger.hpp"
 #include "idhan/downloader/url/Url.hpp"
 #include "idhan/http/server/HTTPConfig.hpp"
 #include "idhan/http/server/HTTPServer.hpp"
@@ -122,7 +123,7 @@ std::shared_ptr< spdlog::logger > ServerContext::createLogger( const ConnectionA
 		stdout_logger->set_level( arguments.log_level );
 	}
 
-	auto logger { std::make_shared< spdlog::logger >( "default", sinks.begin(), sinks.end() ) };
+	auto logger { std::make_shared< downloader::RedactingLogger >( "default", sinks.begin(), sinks.end() ) };
 
 	logger->set_formatter( log::makeServerFormatter() );
 	logger->set_level( spdlog::level::trace );
@@ -255,7 +256,7 @@ void ServerContext::startReplacementStack()
 		m_downloads = std::make_unique< downloader::ServerDownloadSessions >(
 			*m_db_context, std::move( url_registry ), js::JSExecutors { js_executor, work } );
 		m_downloads->restoreSync();
-		m_downloads->startSubscriptions( config::subscriptionMaxRunning() );
+		m_downloads->startSubscriptions();
 	}
 	else
 	{

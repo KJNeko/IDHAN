@@ -195,6 +195,7 @@ class ServerParserHost final : public ParserHost
 {
 	db::DBContext& m_db;
 	std::shared_ptr< ServerParserValues > m_values;
+	DownloadSessionID m_session;
 	SessionUrlID m_item;
 	ServerParserFollow m_follow;
 	Json::Value m_inherited_tags;
@@ -213,12 +214,14 @@ class ServerParserHost final : public ParserHost
 	ServerParserHost(
 		db::DBContext& db,
 		std::shared_ptr< ServerParserValues > values,
+		const DownloadSessionID session,
 		const SessionUrlID item,
 		ServerParserFollow follow,
 		Json::Value inherited_tags,
 		const bool is_subscription ) :
 	  m_db( db ),
 	  m_values( std::move( values ) ),
+	  m_session( session ),
 	  m_item( item ),
 	  m_follow( std::move( follow ) ),
 	  m_inherited_tags( std::move( inherited_tags ) ),
@@ -242,6 +245,11 @@ class ServerParserHost final : public ParserHost
 	folly::coro::Task< std::vector< BrowserCookie > > browserCookies( std::string hostname ) override
 	{
 		return db::downloaderCookies( m_db, std::move( hostname ) );
+	}
+
+	folly::coro::Task<> storeBrowserCookies( std::vector< BrowserCookieUpdate > updates ) override
+	{
+		co_await db::updateDownloaderCookies( m_db, std::move( updates ) );
 	}
 
 	Json::Value options( std::string_view ) override { return Json::Value { Json::objectValue }; }
@@ -339,7 +347,7 @@ class ServerParserHost final : public ParserHost
 		if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
 		log::debug(
-			"Skipping download for session URL {}: record {} already exists on disk", m_item, *state.present_record );
+			"Skipping download {} for Session {}: Exists on disk as record {}", url, m_session, *state.present_record );
 		co_return true;
 	}
 
@@ -439,13 +447,14 @@ std::shared_ptr< ServerParserValues > createServerParserValues()
 std::shared_ptr< ParserHost > createServerParserHost(
 	db::DBContext& db,
 	std::shared_ptr< ServerParserValues > values,
+	const DownloadSessionID session,
 	const SessionUrlID item,
 	ServerParserFollow follow,
 	Json::Value inherited_tags,
 	const bool is_subscription )
 {
 	return std::make_shared< ServerParserHost >(
-		db, std::move( values ), item, std::move( follow ), std::move( inherited_tags ), is_subscription );
+		db, std::move( values ), session, item, std::move( follow ), std::move( inherited_tags ), is_subscription );
 }
 
 } // namespace idhan::downloader

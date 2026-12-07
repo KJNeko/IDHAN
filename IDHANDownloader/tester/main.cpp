@@ -5,6 +5,7 @@
 #include <folly/executors/SerialExecutor.h>
 #include <json/json.h>
 #include <spdlog/cfg/env.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
 #include <ada.h>
@@ -26,6 +27,7 @@
 #include "idhan/SHA256Hasher.hpp"
 #include "idhan/downloader/Downloader.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
+#include "idhan/downloader/RedactingLogger.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/URLHostname.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
@@ -311,6 +313,9 @@ static std::filesystem::path defaultSecretsPath( const char* executable )
 
 static int runMain( int argc, char** argv )
 {
+	spdlog::set_default_logger(
+		std::make_shared< idhan::downloader::RedactingLogger >(
+			"", std::make_shared< spdlog::sinks::stdout_color_sink_mt >() ) );
 	spdlog::set_level( spdlog::level::debug );
 	spdlog::cfg::load_env_levels();
 	auto run { std::make_shared< Run >() };
@@ -395,7 +400,7 @@ int main( int argc, char** argv )
 	}
 	catch ( const std::exception& error )
 	{
-		std::cerr << error.what() << '\n';
+		spdlog::critical( "{}", error.what() );
 		return EXIT_FAILURE;
 	}
 }

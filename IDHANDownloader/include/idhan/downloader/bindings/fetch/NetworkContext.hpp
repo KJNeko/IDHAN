@@ -45,7 +45,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 		std::string method { "GET" };
 		std::vector< std::pair< std::string, std::string > > headers {};
 		std::vector< std::byte > body {};
-		std::shared_ptr< const downloader::BrowserCookies > browser_cookies {};
+		std::shared_ptr< downloader::BrowserCookies > browser_cookies {};
 
 		[[nodiscard]] bool hasHeader( std::string_view name ) const;
 	};

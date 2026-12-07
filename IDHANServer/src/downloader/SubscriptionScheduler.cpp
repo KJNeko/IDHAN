@@ -4,6 +4,7 @@
 #include <format>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "ServerDownloadSessions.hpp"
 #include "idhan/db/DBContext.hpp"
@@ -34,12 +35,15 @@ static GeneratorParameters subscriptionParameters( const std::string& text )
 	return parameters;
 }
 
-runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t limit )
+runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 {
-	for ( auto count { runningSubscriptionsOnExecutor().size() }; !m_stopping && count < limit; ++count )
+	std::vector< SubscriptionID > skipped_subscriptions;
+	while ( !m_stopping )
 	{
 		auto transaction { co_await m_db.transaction() };
-		const auto due { co_await db::nextSubscription( transaction, runningSubscriptionsOnExecutor() ) };
+		const auto due {
+			co_await db::nextSubscription( transaction, runningSubscriptionsOnExecutor(), skipped_subscriptions )
+		};
 		if ( !due ) co_return;
 
 		std::optional< GeneratorInvocation > invocation;
@@ -65,22 +69,28 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions( const std::size_t li
 
 		auto work { co_await db::startSubscriptionRun( transaction, *due, std::move( *invocation ) ) };
 		co_await transaction.commit();
+		if ( work.empty() )
+		{
+			skipped_subscriptions.push_back( due->id );
+			continue;
+		}
+
 		schedule( work, due->id, due->initial_sync_complete );
 	}
 }
 
-void ServerDownloadSessions::startSubscriptions( const std::size_t limit )
+void ServerDownloadSessions::startSubscriptions()
 {
-	m_work.add( folly::coro::co_withExecutor( m_executor, runSubscriptions( limit ) ) );
+	m_work.add( folly::coro::co_withExecutor( m_executor, runSubscriptions() ) );
 }
 
-runtime::Task<> ServerDownloadSessions::runSubscriptions( const std::size_t limit )
+runtime::Task<> ServerDownloadSessions::runSubscriptions()
 {
 	while ( !m_stopping )
 	{
 		try
 		{
-			co_await checkSubscriptions( limit );
+			co_await checkSubscriptions();
 		}
 		catch ( const std::exception& error )
 		{

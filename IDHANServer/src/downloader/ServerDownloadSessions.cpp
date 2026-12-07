@@ -293,6 +293,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	auto host { createServerParserHost(
 		m_db,
 		m_values,
+		work.session,
 		work.id,
 		[ this, session = std::weak_ptr { session }, id = work.session, parent = work.id ](
 			std::string child, Json::Value tags, Json::Value import_request )

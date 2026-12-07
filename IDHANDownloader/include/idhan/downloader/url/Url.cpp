@@ -6,8 +6,6 @@
 #include <utility>
 #include <vector>
 
-#include "../SensitiveQuery.hpp"
-
 namespace idhan::downloader
 {
 
@@ -35,6 +33,30 @@ std::optional< ada::url_aggregator > parseUrl( const std::string_view url )
 	return std::move( *parsed );
 }
 
+std::vector< QueryField > queryFields( const std::string_view search )
+{
+	std::vector< QueryField > fields {};
+	for ( std::size_t start { 1 }; start <= search.size(); )
+	{
+		const auto end { std::min( search.find( '&', start ), search.size() ) };
+		const auto field { search.substr( start, end - start ) };
+		start = end + 1;
+
+		const auto raw_name { field.substr( 0, field.find( '=' ) ) };
+		std::string name { raw_name };
+		const bool encoded { raw_name.find_first_of( "%+" ) != std::string_view::npos };
+		if ( encoded )
+		{
+			ada::url_search_params decoded { "name=" + name };
+			name = decoded.get( "name" ).value_or( std::string_view {} );
+		}
+
+		fields.push_back( { std::move( name ), raw_name, field } );
+	}
+
+	return fields;
+}
+
 static ada::url_aggregator transformQuery(
 	ada::url_aggregator url,
 	const bool sort,
@@ -45,26 +67,15 @@ static ada::url_aggregator transformQuery(
 
 	if ( !sort && !keep ) return url;
 
-	std::vector< std::pair< std::string, std::string_view > > fields {};
-	for ( std::size_t start { 1 }; start <= search.size(); )
-	{
-		const auto end { std::min( search.find( '&', start ), search.size() ) };
-		const auto field { search.substr( start, end - start ) };
-		start = end + 1;
-		ada::url_search_params decoded { "name=" + std::string { field.substr( 0, field.find( '=' ) ) } };
-		const auto name { decoded.get( "name" ).value_or( std::string_view {} ) };
-		if ( keep && !keep( name ) ) continue;
-
-		fields.emplace_back( name, field );
-	}
-
-	if ( sort ) std::ranges::stable_sort( fields, {}, &std::pair< std::string, std::string_view >::first );
+	auto fields { queryFields( search ) };
+	if ( keep ) std::erase_if( fields, [ & ]( const QueryField& field ) { return !keep( field.name ); } );
+	if ( sort ) std::ranges::stable_sort( fields, {}, &QueryField::name );
 
 	std::string query;
-	for ( const auto& val : fields | std::views::values )
+	for ( const auto& field : fields )
 	{
 		query += query.empty() ? '?' : '&';
-		query += val;
+		query += field.field;
 	}
 
 	url.set_search( query );
@@ -78,9 +89,7 @@ static void logUrlChange(
 {
 	if ( !original || original->get_href() == result.get_href() ) return;
 
-	const auto before { logSafeUrl( *original, true ) };
-	const auto after { logSafeUrl( result, true ) };
-	if ( before != after ) spdlog::trace( "URL {} {} -> {}", operation, before, after );
+	spdlog::trace( "URL {} {} -> {}", operation, original->get_href(), result.get_href() );
 }
 
 ada::url_aggregator normalizeQuery( ada::url_aggregator url, const bool sort )
@@ -90,13 +99,6 @@ ada::url_aggregator normalizeQuery( ada::url_aggregator url, const bool sort )
 	logUrlChange( "normalization", original, normalized );
 
 	return normalized;
-}
-
-ada::url_aggregator filterQueryParameters(
-	ada::url_aggregator url,
-	const std::function< bool( std::string_view ) >& keep )
-{
-	return transformQuery( std::move( url ), false, keep );
 }
 
 ada::url_aggregator canonicalizeUrl(

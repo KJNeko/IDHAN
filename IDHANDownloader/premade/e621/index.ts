@@ -257,11 +257,11 @@ export default class E621 {
 		}
 
 
-		if (!found.file.url && found.deleted) {
-			throw new Error(`e621 post ${id} was deleted`);
-		}
-
 		if (!found.file.url) {
+			if (found.deleted) {
+				throw new Error(`e621 post ${id} was deleted`);
+			}
+
 			throw new Error(
 				`e621 withheld the file URL for post ${id}, which it only does for unauthenticated requests. ` +
 				`Check the username and apiKey secrets for e621.net.`

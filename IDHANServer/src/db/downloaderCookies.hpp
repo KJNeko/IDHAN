@@ -1,7 +1,5 @@
 #pragma once
 
-#include <json/json.h>
-
 #include <string>
 #include <vector>
 
@@ -13,7 +11,9 @@ namespace idhan::db
 
 class DBContext;
 
-[[nodiscard]] runtime::Task<> updateDownloaderCookies( DBContext& db, Json::Value updates );
+[[nodiscard]] runtime::Task<> updateDownloaderCookies(
+	DBContext& db,
+	std::vector< downloader::BrowserCookieUpdate > updates );
 [[nodiscard]] runtime::Task< std::vector< downloader::BrowserCookie > > downloaderCookies(
 	DBContext& db,
 	std::string hostname );

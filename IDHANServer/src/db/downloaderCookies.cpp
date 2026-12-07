@@ -1,5 +1,7 @@
 #include "downloaderCookies.hpp"
 
+#include <json/json.h>
+
 #include <utility>
 
 #include "idhan/db/DBContext.hpp"
@@ -8,10 +10,24 @@
 namespace idhan::db
 {
 
-runtime::Task<> updateDownloaderCookies( DBContext& db, Json::Value updates )
+runtime::Task<> updateDownloaderCookies( DBContext& db, std::vector< downloader::BrowserCookieUpdate > updates )
 {
+	Json::Value entries { Json::arrayValue };
+	for ( auto& update : updates )
+	{
+		Json::Value entry { Json::objectValue };
+		entry[ "name" ] = std::move( update.name );
+		entry[ "value" ] = update.value ? Json::Value { std::move( *update.value ) } : Json::Value {};
+		entry[ "domain" ] = std::move( update.domain );
+		entry[ "path" ] = std::move( update.path );
+		entry[ "host_only" ] = update.host_only;
+		if ( update.expires ) entry[ "expires" ] = static_cast< Json::Int64 >( *update.expires );
+
+		entries.append( std::move( entry ) );
+	}
+
 	DBBindings bindings;
-	bindings.bind( secret( Json::writeString( Json::StreamWriterBuilder {}, updates ) ) );
+	bindings.bind( secret( Json::writeString( Json::StreamWriterBuilder {}, entries ) ) );
 	co_await db
 		.query(
 			R"SQL(
