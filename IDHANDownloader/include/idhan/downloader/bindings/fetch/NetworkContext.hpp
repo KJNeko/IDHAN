@@ -18,6 +18,7 @@
 #include "HostLanes.hpp"
 #include "ResponseBody.hpp"
 #include "idhan/downloader/BrowserCookies.hpp"
+#include "idhan/downloader/ProgressObserver.hpp"
 
 namespace idhan::network
 {
@@ -46,6 +47,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 		std::vector< std::pair< std::string, std::string > > headers {};
 		std::vector< std::byte > body {};
 		std::shared_ptr< downloader::BrowserCookies > browser_cookies {};
+		downloader::ProgressObserver progress {};
+		bool file_download {};
 
 		[[nodiscard]] bool hasHeader( std::string_view name ) const;
 	};
@@ -69,6 +72,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	folly::coro::Task< std::expected< Response, std::string > > get( std::string url );
 	folly::coro::Task< std::expected< Response, std::string > > request( Request request );
 
+	void setStatsObserver( downloader::ProgressObserver observer );
 	void setHostLanes( HostLanes lanes );
 	void addHostLanes( HostLanes lanes );
 	void setDraining( bool draining );
@@ -97,6 +101,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	void enqueue( const std::shared_ptr< Transfer >& transfer ) noexcept;
 	void advance( HostLane& lane ) noexcept;
 	void refreshHostLanes();
+	void reportStats() const noexcept;
 	[[nodiscard]] bool record( HostLane& lane, const std::shared_ptr< Transfer >& transfer ) noexcept;
 	void abandon( HostLane& lane ) noexcept;
 	void cancel( const std::shared_ptr< Transfer >& transfer );
@@ -113,6 +118,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	std::unordered_map< CURL*, std::shared_ptr< Transfer > > m_active;
 	std::unordered_map< std::string, std::unique_ptr< HostLane > > m_lanes;
 	HostLanes m_host_lanes {};
+	ConnectionLimits m_connection_limits;
+	downloader::ProgressObserver m_stats {};
 	bool m_draining {};
 	folly::ScopedEventBaseThread m_event_base { "DownloaderCurl" };
 };

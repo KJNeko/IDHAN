@@ -10,6 +10,7 @@
 
 #include <ada.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -144,6 +145,75 @@ struct NetworkContext::Transfer
 	std::chrono::steady_clock::time_point queued {};
 	std::chrono::steady_clock::time_point started {};
 	bool retry_rate_limit {};
+	downloader::ProgressObserver progress {};
+	std::string request_id;
+	std::string request_url;
+	bool file_download {};
+	bool encoded_body {};
+	bool finished {};
+	Json::UInt64 received {};
+	Json::UInt64 sampled_bytes {};
+	std::chrono::steady_clock::time_point sampled {};
+
+	void report( const std::string_view event, const CURLcode result = CURLE_OK ) const noexcept
+	{
+		if ( !progress ) return;
+
+		try
+		{
+			Json::Value data { Json::objectValue };
+			data[ "request_id" ] = request_id;
+			if ( event == "item.request.started" )
+			{
+				data[ "method" ] = method;
+				data[ "url" ] = request_url;
+				data[ "file_download" ] = file_download;
+			}
+			if ( event == "item.request.responded" ) data[ "status" ] = static_cast< Json::Int64 >( response.status );
+
+			if ( event == "item.request.progress" )
+			{
+				data[ "bytes_received" ] = received;
+				curl_off_t length {};
+				if ( !encoded_body
+				     && curl_easy_getinfo( easy.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length ) == CURLE_OK
+				     && length >= 0 )
+					data[ "total_bytes" ] = static_cast< Json::UInt64 >( length );
+
+				if ( file_download )
+				{
+					const auto elapsed {
+						std::chrono::duration< double >( std::chrono::steady_clock::now() - sampled )
+					};
+					data[ "bytes_per_second" ] = static_cast< double >( received - sampled_bytes ) / elapsed.count();
+				}
+			}
+			if ( event == "item.request.finished" )
+			{
+				if ( response.status ) data[ "status" ] = static_cast< Json::Int64 >( response.status );
+				data[ "outcome" ] = result == CURLE_OK                  ? "completed" :
+				                    result == CURLE_ABORTED_BY_CALLBACK ? "canceled" :
+				                                                          "failed";
+			}
+			downloader::notifyProgress( progress, event, std::move( data ) );
+		}
+		catch ( ... )
+		{}
+	}
+
+	void reportBytes( const std::size_t length ) noexcept
+	{
+		if ( !progress ) return;
+
+		received += length;
+		const auto now { std::chrono::steady_clock::now() };
+		if ( now - sampled < std::chrono::seconds { 1 } ) return;
+
+		report( "item.request.progress" );
+		sampled = now;
+		sampled_bytes = received;
+	}
+
 	std::optional< std::chrono::seconds > retry_after {};
 };
 
@@ -276,7 +346,7 @@ struct NetworkContext::Timer final : folly::AsyncTimeout
 NetworkContext::NetworkContext() : NetworkContext( ConnectionLimits {} )
 {}
 
-NetworkContext::NetworkContext( ConnectionLimits limits ) : m_global( curlGlobal() ), m_sockets(), m_active(), m_lanes()
+NetworkContext::NetworkContext( ConnectionLimits limits ) : m_global( curlGlobal() ), m_connection_limits( limits )
 {
 	if ( limits.per_host < 0 ) throw std::invalid_argument { "Negative per-host connection limit" };
 
@@ -417,6 +487,7 @@ std::size_t NetworkContext::writeBody( char* bytes, std::size_t size, std::size_
 		switch ( transfer.response.body->push( chunk ) )
 		{
 			case ResponseBody::PushResult::accepted:
+				transfer.reportBytes( length );
 				return length;
 			case ResponseBody::PushResult::full:
 				return CURL_WRITEFUNC_PAUSE;
@@ -457,7 +528,13 @@ std::size_t NetworkContext::writeHeader( char* bytes, std::size_t size, std::siz
 		if ( transfer.response.status >= 200 || transfer.response.status == 101 )
 		{
 			logResponseTiming( transfer.easy.get(), transfer.response.status, transfer.method, transfer.response.url );
+			transfer.encoded_body =
+				transfer.progress
+			    && std::ranges::any_of(
+					transfer.response.headers,
+					[]( const auto& header ) { return equalsIgnoreCase( header.first, "Content-Encoding" ); } );
 			transfer.headers_sent = true;
+			transfer.report( "item.request.responded" );
 			transfer.headers_ready.post();
 		}
 		return line.size();
@@ -575,6 +652,65 @@ CURLcode NetworkContext::configure( Transfer& transfer )
 	return curl_easy_setopt( easy, CURLOPT_HEADERDATA, &transfer );
 }
 
+void NetworkContext::reportStats() const noexcept
+{
+	if ( !m_stats ) return;
+
+	try
+	{
+		using namespace std::chrono;
+		const auto now { HostLane::Clock::now() };
+		const auto timestamp { duration_cast< milliseconds >( system_clock::now().time_since_epoch() ) };
+		const auto wallTime = [ now, timestamp ]( const HostLane::Clock::time_point time )
+		{ return Json::Int64 { ( timestamp + ceil< milliseconds >( time - now ) ).count() }; };
+
+		Json::Value data;
+		data[ "active_requests" ] = Json::UInt64 { m_active.size() };
+		data[ "draining" ] = m_draining;
+		data[ "connection_limits" ][ "per_host" ] = Json::Int64 { m_connection_limits.per_host };
+		data[ "connection_limits" ][ "total" ] = Json::Int64 { m_connection_limits.total };
+		data[ "rate_limits" ] = m_host_lanes.rateLimits();
+		Json::Value lanes { Json::objectValue };
+		std::size_t queued {};
+		for ( const auto& [ key, lane ] : m_lanes )
+		{
+			Json::Value info { describeHostLanePolicy( lane->policy ) };
+			info[ "host" ] = lane->hostname;
+			info[ "queued" ] = Json::UInt64 { lane->waiting.size() };
+			info[ "active" ] = lane->active;
+			info[ "saturated" ] = lane->saturated();
+			info[ "backoff_ms" ] = Json::Int64 { duration_cast< milliseconds >( lane->backoff ).count() };
+			info[ "ready_at_ms" ] = wallTime( lane->readyAt( now ) );
+			if ( lane->paused_until > now ) info[ "paused_until_ms" ] = wallTime( lane->paused_until );
+			info[ "waiting_request_ids" ] = Json::Value { Json::arrayValue };
+			info[ "active_request_ids" ] = Json::Value { Json::arrayValue };
+			for ( const auto& request : lane->waiting ) info[ "waiting_request_ids" ].append( request->request_id );
+
+			queued += lane->waiting.size();
+			lanes[ key ] = std::move( info );
+		}
+		for ( const auto& [ easy, transfer ] : m_active )
+			if ( lanes.isMember( transfer->lane ) )
+				lanes[ transfer->lane ][ "active_request_ids" ].append( transfer->request_id );
+
+		data[ "queued_requests" ] = Json::UInt64 { queued };
+		data[ "host_lanes" ] = std::move( lanes );
+		downloader::notifyProgress( m_stats, "downloader.stats", std::move( data ) );
+	}
+	catch ( ... )
+	{}
+}
+
+void NetworkContext::setStatsObserver( downloader::ProgressObserver observer )
+{
+	runOnLoop(
+		[ this, observer = std::move( observer ) ]() mutable
+		{
+			m_stats = std::move( observer );
+			reportStats();
+		} );
+}
+
 void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noexcept
 {
 	if ( !m_multi )
@@ -593,6 +729,7 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 
 		transfer->queued = HostLane::Clock::now();
 		lane->waiting.push_back( transfer );
+		reportStats();
 		spdlog::debug(
 			"Queued {} {} on host lane {} ({} waiting, {} active)",
 			transfer->method,
@@ -601,6 +738,7 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 			lane->waiting.size(),
 			lane->active );
 		advance( *lane );
+		if ( !transfer->easy && !transfer->finished ) transfer->report( "item.request.waiting" );
 	}
 	catch ( ... )
 	{
@@ -617,6 +755,7 @@ void NetworkContext::advance( HostLane& lane ) noexcept
 		{
 			auto transfer { std::move( lane.waiting.front() ) };
 			lane.waiting.pop_front();
+			reportStats();
 			transfer->deferred = true;
 			finish( transfer, CURLE_ABORTED_BY_CALLBACK );
 		}
@@ -655,9 +794,16 @@ void NetworkContext::advance( HostLane& lane ) noexcept
 		lane.claim( now );
 		transfer->started = now;
 		transfer->retry_rate_limit = lane.retriesRateLimits();
-		if ( !start( transfer ) ) continue;
+		if ( !start( transfer ) )
+		{
+			reportStats();
+			continue;
+		}
 
 		++lane.active;
+		reportStats();
+		transfer->sampled = now;
+		transfer->report( "item.request.transfering" );
 		spdlog::debug(
 			"Started {} {} after {} ms queued",
 			transfer->method,
@@ -671,6 +817,7 @@ void NetworkContext::advance( HostLane& lane ) noexcept
 	if ( idle <= now )
 	{
 		m_lanes.erase( m_lanes.find( lane.key ) );
+		reportStats();
 		return;
 	}
 
@@ -682,6 +829,7 @@ void NetworkContext::abandon( HostLane& lane ) noexcept
 	for ( const auto& transfer : lane.waiting ) finish( transfer, CURLE_FAILED_INIT );
 
 	m_lanes.erase( m_lanes.find( lane.key ) );
+	reportStats();
 }
 
 bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& transfer ) noexcept
@@ -735,6 +883,7 @@ bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& 
 	transfer->retry_after.reset();
 	transfer->response.status = 0;
 	transfer->response.headers.clear();
+	transfer->report( "item.request.waiting" );
 	return true;
 }
 
@@ -754,6 +903,7 @@ void NetworkContext::cancel( const std::shared_ptr< Transfer >& transfer )
 	if ( queued == waiting.end() ) return;
 
 	waiting.erase( queued );
+	reportStats();
 	finish( transfer, CURLE_ABORTED_BY_CALLBACK );
 }
 
@@ -796,6 +946,9 @@ bool NetworkContext::start( const std::shared_ptr< Transfer >& transfer ) noexce
 
 void NetworkContext::finish( const std::shared_ptr< Transfer >& transfer, CURLcode result )
 {
+	if ( std::exchange( transfer->finished, true ) ) return;
+	transfer->report( "item.request.finished", result );
+
 	curl_off_t filetime { -1 };
 	const bool has_filetime {
 		result == CURLE_OK && transfer->easy
@@ -829,6 +982,7 @@ void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLco
 	const auto found { m_lanes.find( transfer->lane ) };
 	if ( found == m_lanes.end() )
 	{
+		reportStats();
 		finish( transfer, result );
 		return;
 	}
@@ -838,6 +992,7 @@ void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLco
 
 	lane.last_used = HostLane::Clock::now();
 	--lane.active;
+	reportStats();
 	advance( lane );
 }
 
@@ -875,6 +1030,7 @@ void NetworkContext::close( CURLcode result )
 	}
 
 	m_lanes.clear();
+	reportStats();
 
 	while ( !m_active.empty() )
 	{
@@ -911,6 +1067,7 @@ void NetworkContext::setHostLanes( HostLanes lanes )
 		{
 			m_host_lanes = std::move( lanes );
 			refreshHostLanes();
+			reportStats();
 		} );
 }
 
@@ -921,6 +1078,7 @@ void NetworkContext::addHostLanes( HostLanes lanes )
 		{
 			m_host_lanes.merge( std::move( lanes ) );
 			refreshHostLanes();
+			reportStats();
 		} );
 }
 
@@ -930,6 +1088,7 @@ void NetworkContext::setDraining( const bool draining )
 		[ this, draining ]
 		{
 			m_draining = draining;
+			reportStats();
 			if ( !draining ) return;
 
 			for ( auto lane = m_lanes.begin(); lane != m_lanes.end(); )
@@ -1032,6 +1191,7 @@ void NetworkContext::restoreHostLanes( const Json::Value& state )
 				const auto added { m_lanes.emplace( assignment.key, std::move( lane ) ).first };
 				advance( *added->second );
 			}
+			reportStats();
 		} );
 }
 
@@ -1167,6 +1327,16 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 
 		owner->loop()->runInEventBaseThreadAlwaysEnqueue( [ self = owner.get(), active ] { self->cancel( active ); } );
 	};
+
+	static std::atomic_uint64_t next_request_id {};
+	transfer->request_id = std::to_string( ++next_request_id );
+	if ( request.progress )
+	{
+		transfer->request_url = parsed.get_origin() + std::string { parsed.get_pathname() };
+		transfer->progress = std::move( request.progress );
+		transfer->file_download = request.file_download;
+		transfer->report( "item.request.started" );
+	}
 
 	loop()->runInEventBaseThreadAlwaysEnqueue( [ this, transfer ] { enqueue( transfer ); } );
 	const folly::CancellationCallback cancellation { token, [ body = transfer->response.body ] { body->cancel(); } };

@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "DownloadProgress.hpp"
 #include "ServerDownloadSessions.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "logging/log.hpp"
@@ -62,8 +63,18 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 
 		if ( !invocation )
 		{
-			co_await db::failSubscriptionAdmission( transaction, due->id, std::move( error ) );
+			const auto failure { co_await db::failSubscriptionAdmission( transaction, due->id, std::move( error ) ) };
 			co_await transaction.commit();
+			if ( failure )
+			{
+				Json::Value data;
+				describeSubscription( data, due->generator, due->parameters );
+				data[ "stage" ] = "preparing";
+				data[ "message" ] = failure->message;
+				data[ "next_run_at" ] = Json::Int64 { failure->next_run_at };
+				notifyProgress(
+					subscriptionProgress( due->id, due->session_id ), "subscription.error", std::move( data ) );
+			}
 			continue;
 		}
 
@@ -75,7 +86,60 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 			continue;
 		}
 
-		schedule( work, due->id, due->initial_sync_complete );
+		const auto& root { work.front() };
+		if ( !m_stopping )
+		{
+			Json::Value data;
+			describeSubscription( data, due->generator, due->parameters );
+			data[ "mode" ] = due->initial_sync_complete ? "check" : "sync";
+			data[ "discovered_count" ] = 0;
+			data[ "previous_download_count" ] = Json::Int64 { due->previous_download_count };
+			notifyProgress(
+				subscriptionProgress( due->id, root.session, root.id ), "subscription.started", std::move( data ) );
+		}
+		schedule(
+			work,
+			due->id,
+			due->initial_sync_complete,
+			db::SubscriptionRunCounts {
+				root.session, root.id, 0, due->previous_download_count, due->generator, due->parameters } );
+	}
+}
+
+runtime::Task<> ServerDownloadSessions::publishSubscriptionProgress()
+{
+	std::vector< SessionUrlID > roots;
+	for ( const auto& [ session, active ] : m_active )
+		if ( active.subscription_run ) roots.push_back( active.subscription_run->root_item );
+
+	const auto progress {
+		co_await folly::coro::co_awaitTry( db::subscriptionRunCounts( m_db, std::move( roots ), false ) )
+	};
+	if ( progress.hasException() )
+	{
+		log::warn( "Could not read subscription progress: {}", progress.exception().what().c_str() );
+		co_return;
+	}
+	for ( const auto& count : progress.value() )
+	{
+		const auto active { m_active.find( count.session ) };
+		if ( active == m_active.end() || !active->second.subscription || !active->second.subscription_run
+		     || active->second.subscription_run->root_item != count.root_item
+		     || active->second.subscription_run->discovered_count == count.discovered_count )
+			continue;
+
+		auto& run { *active->second.subscription_run };
+		run.discovered_count = count.discovered_count;
+		Json::Value data;
+		describeSubscription( data, run.generator, run.parameters );
+		data[ "mode" ] = active->second.subscription_check ? "check" : "sync";
+		data[ "discovered_count" ] = Json::Int64 { count.discovered_count };
+		if ( run.previous_download_count )
+			data[ "previous_download_count" ] = Json::Int64 { *run.previous_download_count };
+		notifyProgress(
+			subscriptionProgress( *active->second.subscription, count.session, count.root_item ),
+			"subscription.progress",
+			std::move( data ) );
 	}
 }
 
@@ -90,6 +154,7 @@ runtime::Task<> ServerDownloadSessions::runSubscriptions()
 	{
 		try
 		{
+			co_await publishSubscriptionProgress();
 			co_await checkSubscriptions();
 		}
 		catch ( const std::exception& error )

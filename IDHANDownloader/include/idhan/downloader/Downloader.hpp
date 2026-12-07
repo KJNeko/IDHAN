@@ -71,6 +71,8 @@ class Downloader
 	Downloader( std::filesystem::path parser_dir, js::JSExecutors executors );
 	Downloader( std::shared_ptr< ParserRegistry > registry, js::JSExecutors executors );
 
+	[[nodiscard]] std::shared_ptr< network::NetworkContext > networkContext() const;
+
 	bool learnHost( std::string_view parser, std::string_view origin, std::string_view url_class ) const;
 
 	[[nodiscard]] std::vector< GeneratorInfo > generators() const;

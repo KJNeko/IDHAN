@@ -121,6 +121,7 @@ network::NetworkContext::Request ParserSession::requestFor(
 
 	js::requireJS( js::fetch::appendHeaders( request, headers ) );
 	m_site->authorize( request );
+	request.progress = m_site->host()->progressObserver();
 	return request;
 }
 
@@ -235,6 +236,7 @@ js::JSValueHandle ParserSession::downloadFile(
 {
 	const auto& context { receiver.context() };
 	auto request { requestFor( url, std::move( referer ) ) };
+	request.file_download = true;
 	auto task { downloadToFile( networkOf( context ), std::move( request ), m_site->host()->userAgent() ) };
 	return js::startPromise( context, std::move( task ) );
 }

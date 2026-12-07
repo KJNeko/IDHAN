@@ -12,6 +12,7 @@
 
 #include "IDHANTypes.hpp"
 #include "idhan/downloader/BrowserCookies.hpp"
+#include "idhan/downloader/ProgressObserver.hpp"
 #include "idhan/downloader/bindings/IDHANApi.hpp"
 
 namespace idhan::js
@@ -76,6 +77,8 @@ class ParserHost : public BrowserCookieStore
 	[[nodiscard]] virtual folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) = 0;
 
 	[[nodiscard]] virtual bool isSubscription() const { return false; }
+
+	[[nodiscard]] virtual ProgressObserver progressObserver() const { return {}; }
 
 	[[nodiscard]] virtual folly::coro::Task< std::vector< BrowserCookie > > browserCookies( std::string )
 	{

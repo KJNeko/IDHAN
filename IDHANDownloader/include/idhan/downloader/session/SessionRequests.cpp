@@ -156,6 +156,7 @@ folly::coro::Task< ImportOutcome > importChecked( std::shared_ptr< ParserHost > 
 {
 	file.posted_at = importPostTime( file.metadata );
 
+	notifyProgress( host->progressObserver(), "item.importing" );
 	auto outcome { co_await host->importFile( std::move( file ) ) };
 	if ( !outcome.metadata_error.empty() ) throw std::runtime_error { outcome.metadata_error };
 
@@ -173,6 +174,8 @@ folly::coro::Task<> importUrl(
 	auto source_url { job.request.url };
 	if ( co_await host->reuseUrlImport( source_url, job.metadata, importPostTime( job.metadata ) ) ) co_return;
 
+	job.request.progress = host->progressObserver();
+	job.request.file_download = true;
 	const auto response { co_await folly::coro::co_withCancellation(
 		cancellation, receive( std::move( network ), std::move( job.request ), host->userAgent(), false ) ) };
 	auto blob { co_await folly::coro::co_withCancellation(

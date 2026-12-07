@@ -8,10 +8,12 @@
 
 #include <array>
 #include <format>
+#include <mutex>
 #include <stdexcept>
 #include <memory>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "FetchHTTPFixture.hpp"
 #include "FetchScript.hpp"
@@ -54,12 +56,13 @@ class DownloaderFetch : public ::testing::Test
 
 	void TearDown() override { network::deinit(); }
 
-	void run( std::string_view body )
+	void run( std::string_view body, downloader::ProgressObserver progress = {} )
 	{
 		folly::CPUThreadPoolExecutor pool { 2 };
 		auto work { folly::getKeepAliveToken( pool ) };
 		auto js { folly::SerialExecutor::create( work ) };
 		auto runtime { requireJS( installBindings( std::make_shared< IDHANJSRuntime >( JSExecutors { js, work } ) ) ) };
+		runtime->progress = std::move( progress );
 
 		const auto script { std::format(
 			R"JS(
@@ -81,6 +84,45 @@ const limit = {};
 		ASSERT_TRUE( outcome_e.has_value() ) << outcome_e.error();
 	}
 };
+
+TEST_F( DownloaderFetch, ReportsSeparateRequestLifecyclesFromOneParser )
+{
+	std::mutex mutex;
+	std::vector< std::pair< std::string, Json::Value > > events;
+	run(
+		R"JS(
+    await (await fetch(origin + "/small?token=fixture")).text();
+    await (await fetch(origin + "/json")).text();
+)JS",
+		[ & ]( const std::string_view type, Json::Value data )
+		{
+			if ( !type.starts_with( "item.request." ) ) return;
+			const std::lock_guard lock { mutex };
+			events.emplace_back( type, std::move( data ) );
+		} );
+
+	const std::lock_guard lock { mutex };
+	ASSERT_EQ( events.size(), 8 );
+	for ( const auto offset : { 0u, 4u } )
+	{
+		const auto& [ started, request ] { events[ offset ] };
+		const auto& [ transfering, transfer ] { events[ offset + 1 ] };
+		const auto& [ responded, response ] { events[ offset + 2 ] };
+		const auto& [ finished, result ] { events[ offset + 3 ] };
+		EXPECT_EQ( started, "item.request.started" );
+		EXPECT_EQ( transfering, "item.request.transfering" );
+		EXPECT_EQ( responded, "item.request.responded" );
+		EXPECT_EQ( finished, "item.request.finished" );
+		EXPECT_EQ( request[ "method" ].asString(), "GET" );
+		EXPECT_EQ( transfer[ "request_id" ], request[ "request_id" ] );
+		EXPECT_EQ( response[ "request_id" ], request[ "request_id" ] );
+		EXPECT_EQ( response[ "status" ], result[ "status" ] );
+		EXPECT_EQ( result[ "request_id" ], request[ "request_id" ] );
+		EXPECT_EQ( result[ "outcome" ].asString(), "completed" );
+	}
+	EXPECT_TRUE( events[ 0 ].second[ "url" ].asString().ends_with( "/small" ) );
+	EXPECT_NE( events[ 0 ].second[ "request_id" ], events[ 4 ].second[ "request_id" ] );
+}
 
 TEST_F( DownloaderFetch, ReadsSmallAndBoundaryBodies )
 {

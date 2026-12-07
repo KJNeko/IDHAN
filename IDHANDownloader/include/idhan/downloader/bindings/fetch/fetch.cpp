@@ -355,6 +355,7 @@ static folly::coro::Task< std::shared_ptr< Response > > sendRequest(
 JSValueHandle startFetch( const std::shared_ptr< JSContext >& context, network::NetworkContext::Request request )
 {
 	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
+	request.progress = runtime->progress;
 	auto task { sendRequest( runtime->networkContext(), std::move( request ) ) };
 	return startPromise( context, std::move( task ) );
 }

@@ -4,6 +4,7 @@
 #include <folly/executors/SerialExecutor.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -174,20 +175,62 @@ export default class Fixture {
 
 	const auto host { std::make_shared< RecordingHost >() };
 	host->queue_import = true;
-	Session session { downloader };
+	std::vector< Json::Value > stats;
+	Session session {
+		downloader,
+		UnmatchedURL::return_unhandled,
+		[ &stats ]( std::string_view type, Json::Value data )
+		{
+			EXPECT_EQ( type, "downloader.stats" );
+			stats.push_back( std::move( data ) );
+		}
+	};
 	bool completed {};
 	folly::coro::blockingWait( session.enqueue(
-		std::move( invocation ),
-		host,
-		[ &completed ]( folly::Try< bool > result ) -> folly::coro::Task<>
-		{
+		SessionEntry {
+			.url = {},
+			.host = host,
+			.complete = [ &completed ]( folly::Try< bool > result ) -> folly::coro::Task<>
+			{
 			completed = result.value();
 			co_return;
-		} ) );
+			},
+			.source = Session::Source::root,
+			.generator = std::move( invocation ),
+			.item_id = 41 } ) );
+	host->reuse_import = true;
+	folly::coro::blockingWait( session.enqueue(
+		SessionEntry {
+			.url = "https://fixture.test/file",
+			.host = host,
+			.complete = []( folly::Try< bool > result ) -> folly::coro::Task<>
+			{
+				EXPECT_TRUE( result.value() );
+				co_return;
+			},
+			.source = Session::Source::root,
+			.url_import = UrlImport { { .url = "https://fixture.test/file" }, {}, {} },
+			.item_id = 42 } ) );
 	folly::coro::blockingWait( session.drain() );
 	EXPECT_TRUE( completed );
 	EXPECT_EQ( host->followed, ( std::vector< std::string > { "https://fixture.test/result" } ) );
 	EXPECT_EQ( host->queued_import_url, "https://CDN.discordapp.com:443/attachments/1/2/a.png?hm=signature&ex=expiry" );
+	ASSERT_FALSE( stats.empty() );
+	EXPECT_EQ( stats.front()[ "incoming" ][ "item_ids" ][ 0 ].asInt(), 41 );
+	EXPECT_TRUE(
+		std::ranges::any_of(
+			stats,
+			[]( const auto& snapshot )
+			{
+				const auto& queue { snapshot[ "parser_queues" ][ 0 ] };
+				return queue[ "parser" ].asString() == "fixture" && queue[ "active_item_id" ].asInt() == 41;
+			} ) );
+	EXPECT_TRUE(
+		std::ranges::any_of(
+			stats,
+			[]( const auto& snapshot ) { return snapshot[ "import_queue" ][ "item_ids" ][ 0 ].asInt() == 42; } ) );
+	EXPECT_EQ( stats.back()[ "queued_items" ].asInt(), 0 );
+	EXPECT_EQ( stats.back()[ "active_items" ].asInt(), 0 );
 }
 
 TEST( Downloader, SkipsRecognizedUrlsWithoutAGenerator )

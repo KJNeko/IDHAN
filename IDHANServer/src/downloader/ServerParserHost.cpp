@@ -200,6 +200,7 @@ class ServerParserHost final : public ParserHost
 	ServerParserFollow m_follow;
 	Json::Value m_inherited_tags;
 	bool m_is_subscription;
+	ProgressObserver m_progress;
 
 	folly::coro::Task< ImportOutcome > finishImport(
 		RecordID record,
@@ -211,6 +212,8 @@ class ServerParserHost final : public ParserHost
 
   public:
 
+	ProgressObserver progressObserver() const override { return m_progress; }
+
 	ServerParserHost(
 		db::DBContext& db,
 		std::shared_ptr< ServerParserValues > values,
@@ -218,14 +221,16 @@ class ServerParserHost final : public ParserHost
 		const SessionUrlID item,
 		ServerParserFollow follow,
 		Json::Value inherited_tags,
-		const bool is_subscription ) :
+		const bool is_subscription,
+		ProgressObserver progress ) :
 	  m_db( db ),
 	  m_values( std::move( values ) ),
 	  m_session( session ),
 	  m_item( item ),
 	  m_follow( std::move( follow ) ),
 	  m_inherited_tags( std::move( inherited_tags ) ),
-	  m_is_subscription( is_subscription )
+	  m_is_subscription( is_subscription ),
+	  m_progress( std::move( progress ) )
 	{}
 
 	[[nodiscard]] std::string userAgent() const override { return "IDHANDownloader"; }
@@ -451,10 +456,18 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	const SessionUrlID item,
 	ServerParserFollow follow,
 	Json::Value inherited_tags,
-	const bool is_subscription )
+	const bool is_subscription,
+	ProgressObserver progress )
 {
 	return std::make_shared< ServerParserHost >(
-		db, std::move( values ), session, item, std::move( follow ), std::move( inherited_tags ), is_subscription );
+		db,
+		std::move( values ),
+		session,
+		item,
+		std::move( follow ),
+		std::move( inherited_tags ),
+		is_subscription,
+		std::move( progress ) );
 }
 
 } // namespace idhan::downloader

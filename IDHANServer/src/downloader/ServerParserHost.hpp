@@ -7,6 +7,7 @@
 #include <string>
 
 #include "IDHANTypes.hpp"
+#include "idhan/downloader/ProgressObserver.hpp"
 #include "idhan/runtime/Task.hpp"
 
 namespace idhan::db
@@ -30,6 +31,7 @@ using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Va
 	SessionUrlID item,
 	ServerParserFollow follow,
 	Json::Value inherited_tags,
-	bool is_subscription );
+	bool is_subscription,
+	ProgressObserver progress );
 
 } // namespace idhan::downloader

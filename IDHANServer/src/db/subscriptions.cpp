@@ -28,7 +28,8 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 		    GROUP BY subscription_group_id
 		)
 		SELECT s.subscription_id, g.generator, g.origin, s.values::text, s.session_id,
-		       s.initial_sync_complete AND NOT s.force_sync_requested
+		       s.initial_sync_complete AND NOT s.force_sync_requested,
+		       (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id)
 		FROM subscriptions AS s
 		JOIN subscription_groups AS g USING (subscription_group_id)
 		LEFT JOIN busy USING (subscription_group_id)
@@ -46,18 +47,26 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 		FOR UPDATE OF s SKIP LOCKED
 	)SQL",
 				std::move( bindings ) )
-			.rows< SubscriptionID, std::string, std::string, std::string, std::optional< DownloadSessionID >, bool >()
+			.rows<
+				SubscriptionID,
+				std::string,
+				std::string,
+				std::string,
+				std::optional< DownloadSessionID >,
+				bool,
+				std::int64_t >()
 	};
 	if ( rows.empty() ) co_return std::nullopt;
 
-	auto [ id, generator, origin, parameters, session, initial_sync_complete ] { rows.row( 0 ) };
+	auto [ id, generator, origin, parameters, session, initial_sync_complete, previous_downloads ] { rows.row( 0 ) };
 	co_return DueSubscription {
 		.id = id,
 		.generator = std::move( generator ),
 		.origin = std::move( origin ),
 		.parameters = std::move( parameters ),
 		.session_id = session,
-		.initial_sync_complete = initial_sync_complete
+		.initial_sync_complete = initial_sync_complete,
+		.previous_download_count = previous_downloads
 	};
 }
 
@@ -107,36 +116,103 @@ runtime::Task< std::vector< PendingDownloadWork > > startSubscriptionRun(
 	co_return pending;
 }
 
-runtime::Task<> failSubscriptionAdmission( DBTransaction& transaction, const SubscriptionID id, std::string error )
+runtime::Task< std::optional< SubscriptionAdmissionError > > failSubscriptionAdmission(
+	DBTransaction& transaction,
+	const SubscriptionID id,
+	std::string error )
 {
 	if ( auto redacted { downloader::redactUrls( error ) } ) error = std::move( *redacted );
 
 	DBBindings bindings;
 	bindings.bind( id );
 	bindings.bind( error );
-	co_await transaction
-		.query(
-			R"SQL(
+	auto rows {
+		co_await transaction
+			.query(
+				R"SQL(
 		UPDATE subscriptions AS s
 		SET last_error = $2, last_finished_at = now(), run_requested = false,
 		    next_run_at = now() + g.interval_seconds * interval '1 second'
 		FROM subscription_groups AS g
 		WHERE s.subscription_id = $1 AND g.subscription_group_id = s.subscription_group_id
+		RETURNING floor(extract(epoch FROM s.next_run_at))::bigint, s.last_error
 	)SQL",
-			std::move( bindings ) )
-		.result();
+				std::move( bindings ) )
+			.rows< std::int64_t, std::string >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	auto [ next_run_at, message ] { rows.row( 0 ) };
+	co_return SubscriptionAdmissionError { next_run_at, std::move( message ) };
 }
 
-runtime::Task<> finishSubscriptionRun( DBContext& db, const SubscriptionID id, const std::chrono::days dead_after )
+runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
+	DBContext& db,
+	std::vector< SessionUrlID > roots,
+	const bool include_previous_downloads )
+{
+	if ( roots.empty() ) co_return std::vector< SubscriptionRunCounts > {};
+
+	DBBindings bindings;
+	bindings.bind( std::move( roots ) );
+	bindings.bind( include_previous_downloads );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+		SELECT root.session_id, root.session_url_id, discovered.count,
+		       CASE WHEN $2::boolean THEN (
+		           SELECT count(DISTINCT log.record_id)
+		           FROM subscriptions_log AS log
+		           WHERE log.subscription_id = s.subscription_id
+		       ) END,
+		       CASE WHEN $2::boolean THEN g.generator ELSE '' END,
+		       CASE WHEN $2::boolean THEN s.values::text ELSE '' END
+		FROM session_urls_status AS root
+		JOIN subscriptions AS s ON s.session_id = root.session_id
+		JOIN subscription_groups AS g ON g.subscription_group_id = s.subscription_group_id
+		CROSS JOIN LATERAL (
+		    SELECT count(*) AS count
+		    FROM session_urls_status AS work
+		    WHERE work.session_id = root.session_id AND work.session_url_id > root.session_url_id
+		      AND work.parent_id IS NOT NULL
+		) AS discovered
+		WHERE root.session_url_id = ANY ($1::integer[])
+	)SQL",
+				std::move( bindings ) )
+			.rows<
+				DownloadSessionID,
+				SessionUrlID,
+				std::int64_t,
+				std::optional< std::int64_t >,
+				std::string,
+				std::string >()
+	};
+	std::vector< SubscriptionRunCounts > result;
+	result.reserve( rows.size() );
+	for ( auto [ session, root, discovered, previous, generator, parameters ] : rows )
+		result.push_back( { session, root, discovered, previous, std::move( generator ), std::move( parameters ) } );
+
+	co_return result;
+}
+
+runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
+	DBContext& db,
+	const SubscriptionID id,
+	const std::chrono::days dead_after )
 {
 	DBBindings bindings;
 	bindings.bind( id );
 	bindings.bind( static_cast< std::int64_t >( dead_after.count() ) );
-	co_await db
-		.query(
-			R"SQL(
+	auto rows {
+		co_await db
+			.query(
+				R"SQL(
 		WITH finished AS (
 		    SELECT s.subscription_id, s.session_id, check_root.root_id, summary.error,
+		           summary.discovered_count,
+		           (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id)
+		               AS previous_download_count,
 		           GREATEST(s.latest_post_at, posts.latest_post_at) AS latest_post_at
 		    FROM subscriptions AS s
 		    CROSS JOIN LATERAL (
@@ -154,6 +230,7 @@ runtime::Task<> finishSubscriptionRun( DBContext& db, const SubscriptionID id, c
 		    ) AS posts
 		    CROSS JOIN LATERAL (
 		        SELECT count(*) FILTER (WHERE status IN ('pending', 'active')) AS remaining,
+			               count(*) FILTER (WHERE parent_id IS NOT NULL) AS discovered_count,
 		               min(COALESCE(error_message, 'Subscription download work failed'))
 		                   FILTER (WHERE status <> 'completed') AS error
 		        FROM session_urls_status
@@ -186,9 +263,40 @@ runtime::Task<> finishSubscriptionRun( DBContext& db, const SubscriptionID id, c
 		                       ELSE now() + g.interval_seconds * interval '1 second' END
 		FROM finished, subscription_groups AS g
 		WHERE s.subscription_id = finished.subscription_id AND g.subscription_group_id = s.subscription_group_id
+		RETURNING s.session_id, finished.root_id, floor(extract(epoch FROM s.next_run_at))::bigint,
+		          s.initial_sync_complete, s.dead, s.last_error, finished.discovered_count, finished.previous_download_count,
+		          g.generator, s.values::text
 	)SQL",
-			std::move( bindings ) )
-		.result();
+				std::move( bindings ) )
+			.rows<
+				DownloadSessionID,
+				SessionUrlID,
+				std::int64_t,
+				bool,
+				bool,
+				std::optional< std::string >,
+				std::int64_t,
+				std::int64_t,
+				std::string,
+				std::string >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	auto [ session, root, next_run_at, synced, dead, error, discovered, previous, generator, parameters ] {
+		rows.row( 0 )
+	};
+	co_return FinishedSubscriptionRun {
+		session,
+		root,
+		next_run_at,
+		synced,
+		dead,
+		std::move( error ),
+		discovered,
+		previous,
+		std::move( generator ),
+		std::move( parameters )
+	};
 }
 
 runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(

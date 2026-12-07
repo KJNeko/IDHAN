@@ -1,7 +1,9 @@
 #include "events.hpp"
 
+#include <algorithm>
 #include <format>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,24 +31,29 @@ static std::vector< std::string > splitTypes( const std::string_view text )
 	return types;
 }
 
-http::HTTPTask< http::EncodedResult< std::string, "text/event-stream" > > events(
-	http::Query< EventsQuery > query )
+http::HTTPTask< http::EncodedResult< std::string, "text/event-stream" > > events( http::Query< EventsQuery > query )
 {
 	auto streams {
 		query.value.filter.has_value() ? splitTypes( query.value.filter.value() ) : std::vector< std::string > {}
 	};
 	for ( const auto& stream : streams )
 	{
-		if ( stream == "job" ) continue;
+		if ( stream == "job" || stream == "item" || stream == "subscription" || stream == "downloader" ) continue;
 
 		co_return http::Response::error( 400, std::format( "Unknown event stream '{}'", stream ) );
 	}
 
 	// Subscribe before reading any baseline so changes made while it is read stay queued behind it.
-	auto subscription { server::events().subscribeEvents( std::move( streams ), {}, false ) };
-	std::vector< http::SSEInitialEvent > jobs;
-	jobs.push_back( getJobRuntime().eventSnapshot() );
-	subscription.prependSnapshots( std::move( jobs ), subscription.checkpoint() );
+	const bool include_jobs {
+		streams.empty() || std::ranges::find( streams, std::string_view { "job" } ) != streams.end()
+	};
+	auto subscription { server::events().subscribeEvents( std::move( streams ) ) };
+	if ( include_jobs )
+	{
+		std::vector< http::SSEInitialEvent > jobs;
+		jobs.push_back( getJobRuntime().eventSnapshot() );
+		subscription.prependSnapshots( std::move( jobs ), subscription.checkpoint() );
+	}
 
 	http::Response response {};
 	response.body = proxygen::coro::HTTPSourceHolder { new http::SSEBodySource {

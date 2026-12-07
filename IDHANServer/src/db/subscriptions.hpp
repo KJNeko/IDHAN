@@ -19,6 +19,37 @@ struct DueSubscription
 	std::string parameters;
 	std::optional< DownloadSessionID > session_id;
 	bool initial_sync_complete;
+	std::int64_t previous_download_count;
+};
+
+struct SubscriptionRunCounts
+{
+	DownloadSessionID session;
+	SessionUrlID root_item;
+	std::int64_t discovered_count;
+	std::optional< std::int64_t > previous_download_count;
+	std::string generator;
+	std::string parameters;
+};
+
+struct SubscriptionAdmissionError
+{
+	std::int64_t next_run_at;
+	std::string message;
+};
+
+struct FinishedSubscriptionRun
+{
+	DownloadSessionID session;
+	SessionUrlID root_item;
+	std::int64_t next_run_at;
+	bool initial_sync_complete;
+	bool dead;
+	std::optional< std::string > error;
+	std::int64_t discovered_count;
+	std::int64_t previous_download_count;
+	std::string generator;
+	std::string parameters;
 };
 
 struct SubscriptionStatus
@@ -102,11 +133,18 @@ enum class SubscriptionRunRequest
 	DBTransaction& transaction,
 	const DueSubscription& subscription,
 	downloader::GeneratorInvocation invocation );
-[[nodiscard]] runtime::Task<> failSubscriptionAdmission(
+[[nodiscard]] runtime::Task< std::optional< SubscriptionAdmissionError > > failSubscriptionAdmission(
 	DBTransaction& transaction,
 	SubscriptionID id,
 	std::string error );
-[[nodiscard]] runtime::Task<> finishSubscriptionRun( DBContext& db, SubscriptionID id, std::chrono::days dead_after );
+[[nodiscard]] runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
+	DBContext& db,
+	std::vector< SessionUrlID > roots,
+	bool include_previous_downloads );
+[[nodiscard]] runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
+	DBContext& db,
+	SubscriptionID id,
+	std::chrono::days dead_after );
 [[nodiscard]] runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
 	DBContext& db,
 	SubscriptionID id,

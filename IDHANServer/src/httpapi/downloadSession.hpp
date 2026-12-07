@@ -152,7 +152,7 @@ struct CreateSubscriptionGroupRequest
 	std::optional< std::string > site_id;
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::int64_t interval_seconds { 86400 };
 	//! How many subscriptions in the group may run at once.
-	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::int32_t max_running { 1 };
+	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::int32_t max_running { 2 };
 	bool enabled { true };
 };
 

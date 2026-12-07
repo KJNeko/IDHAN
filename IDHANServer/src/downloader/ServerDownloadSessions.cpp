@@ -2,12 +2,16 @@
 
 #include <folly/OperationCancelled.h>
 
+#include <atomic>
+#include <chrono>
 #include <format>
+#include <mutex>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
 
 #include "Config.hpp"
+#include "DownloadProgress.hpp"
 #include "ServerParserHost.hpp"
 #include "db/downloadSessions.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
@@ -17,6 +21,68 @@
 namespace idhan::downloader
 {
 
+class DownloaderStats
+{
+	std::mutex m_mutex;
+	std::map< DownloadSessionID, Json::Value > m_sessions;
+	Json::Value m_network { Json::objectValue };
+
+	void publish()
+	{
+		using namespace std::chrono;
+		Json::UInt64 queued {};
+		Json::UInt64 active {};
+		Json::Value sessions { Json::arrayValue };
+		for ( const auto& [ id, session ] : m_sessions )
+		{
+			queued += session[ "queued_items" ].asUInt64();
+			active += session[ "active_items" ].asUInt64();
+			sessions.append( session );
+		}
+
+		Json::Value data;
+		data[ "observed_at_ms" ] = Json::Int64 {
+			duration_cast< milliseconds >( system_clock::now().time_since_epoch() ).count()
+		};
+		auto& runtime { data[ "runtime" ] };
+		runtime[ "active_sessions" ] = Json::UInt64 { m_sessions.size() };
+		runtime[ "queued_items" ] = queued;
+		runtime[ "active_items" ] = active;
+		runtime[ "queued_requests" ] = m_network.get( "queued_requests", 0 );
+		runtime[ "active_requests" ] = m_network.get( "active_requests", 0 );
+		data[ "sessions" ] = std::move( sessions );
+		data[ "network" ] = m_network;
+		publishDownloadProgress( "downloader.stats", "", std::move( data ), std::nullopt );
+	}
+
+  public:
+
+	void updateSession( const DownloadSessionID id, Json::Value data ) noexcept
+	try
+	{
+		const std::lock_guard lock { m_mutex };
+		if ( data.isNull() )
+		{
+			m_sessions.erase( id );
+		}
+		else
+		{
+			data[ "session_id" ] = id;
+			m_sessions.insert_or_assign( id, std::move( data ) );
+		}
+		publish();
+	}
+	catch ( ... )
+	{}
+
+	void updateNetwork( Json::Value data )
+	{
+		const std::lock_guard lock { m_mutex };
+		m_network = std::move( data );
+		publish();
+	}
+};
+
 ServerDownloadSessions::ServerDownloadSessions(
 	db::DBContext& db,
 	std::shared_ptr< ParserRegistry > registry,
@@ -24,8 +90,15 @@ ServerDownloadSessions::ServerDownloadSessions(
   m_db( db ),
   m_executor( executors.js ),
   m_downloader( std::move( registry ), std::move( executors ) ),
-  m_values( createServerParserValues() )
-{}
+  m_values( createServerParserValues() ),
+  m_stats( std::make_shared< DownloaderStats >() )
+{
+	m_downloader.networkContext()->setStatsObserver(
+		[ stats = std::weak_ptr { m_stats } ]( std::string_view, Json::Value data )
+		{
+			if ( const auto locked { stats.lock() } ) locked->updateNetwork( std::move( data ) );
+		} );
+}
 
 ServerDownloadSessions::~ServerDownloadSessions()
 {
@@ -33,6 +106,7 @@ ServerDownloadSessions::~ServerDownloadSessions()
 	{
 		stopAdmissionSync();
 		folly::coro::co_withExecutor( m_executor, m_work.joinAsync() ).start().get();
+		m_downloader.networkContext()->setStatsObserver( {} );
 	}
 	catch ( const std::exception& error )
 	{
@@ -59,6 +133,20 @@ runtime::Task<> ServerDownloadSessions::restore()
 	}
 
 	auto work { co_await db::restoreDownloadWork( m_db ) };
+	std::vector< SessionUrlID > roots;
+	for ( const auto& item : work )
+		if ( item.subscription_root && ( roots.empty() || roots.back() != *item.subscription_root ) )
+			roots.push_back( *item.subscription_root );
+
+	std::map< SessionUrlID, db::SubscriptionRunCounts > counts;
+	const auto restored {
+		co_await folly::coro::co_awaitTry( db::subscriptionRunCounts( m_db, std::move( roots ), true ) )
+	};
+	if ( restored.hasException() )
+		log::warn( "Could not read progress for restored subscriptions: {}", restored.exception().what().c_str() );
+	else
+		for ( const auto& progress : restored.value() ) counts.emplace( progress.root_item, progress );
+
 	std::size_t start_index {};
 	while ( start_index < work.size() )
 	{
@@ -66,7 +154,28 @@ runtime::Task<> ServerDownloadSessions::restore()
 		while ( end_index < work.size() && work[ end_index ].session == work[ start_index ].session ) ++end_index;
 
 		const auto pending { std::span { work }.subspan( start_index, end_index - start_index ) };
-		schedule( pending, pending.front().subscription, pending.front().subscription_synced );
+		const auto& first { pending.front() };
+		std::optional< db::SubscriptionRunCounts > run;
+		if ( first.subscription && first.subscription_root )
+		{
+			Json::Value data;
+			data[ "mode" ] = first.subscription_synced ? "check" : "sync";
+			data[ "resumed" ] = true;
+			run = db::SubscriptionRunCounts { first.session, *first.subscription_root, 0, std::nullopt, {}, {} };
+			if ( const auto found { counts.find( *first.subscription_root ) }; found != counts.end() )
+			{
+				run = found->second;
+				describeSubscription( data, run->generator, run->parameters );
+				data[ "discovered_count" ] = Json::Int64 { run->discovered_count };
+				if ( const auto previous { found->second.previous_download_count } )
+					data[ "previous_download_count" ] = Json::Int64 { *previous };
+			}
+			notifyProgress(
+				subscriptionProgress( *first.subscription, first.session, first.subscription_root ),
+				"subscription.started",
+				std::move( data ) );
+		}
+		schedule( pending, first.subscription, first.subscription_synced, std::move( run ) );
 
 		start_index = end_index;
 	}
@@ -217,7 +326,8 @@ runtime::Task< std::vector< GeneratorInfo > > ServerDownloadSessions::generators
 void ServerDownloadSessions::schedule(
 	const std::span< db::PendingDownloadWork > work,
 	const std::optional< SubscriptionID > subscription,
-	const bool subscription_check )
+	const bool subscription_check,
+	std::optional< db::SubscriptionRunCounts > subscription_run )
 {
 	if ( work.empty() ) return;
 
@@ -228,13 +338,19 @@ void ServerDownloadSessions::schedule(
 	const bool idle { active == m_active.end() };
 	if ( idle )
 	{
-		const ActiveSession started { std::make_shared< Session >( m_downloader ), subscription, subscription_check };
-		active = m_active.emplace( id, started ).first;
+		auto session { std::make_shared< Session >(
+			m_downloader,
+			UnmatchedURL::return_unhandled,
+			[ stats = m_stats, id ]( std::string_view, Json::Value data )
+			{ stats->updateSession( id, std::move( data ) ); } ) };
+		ActiveSession started { std::move( session ), subscription, subscription_check, std::move( subscription_run ) };
+		active = m_active.emplace( id, std::move( started ) ).first;
 	}
 	else if ( subscription )
 	{
 		active->second.subscription = subscription;
 		active->second.subscription_check = subscription_check;
+		if ( subscription_run ) active->second.subscription_run = std::move( subscription_run );
 	}
 
 	const auto session { active->second.session };
@@ -259,16 +375,48 @@ runtime::Task<> ServerDownloadSessions::run( const DownloadSessionID id, std::sh
 		if ( !active.subscription ) break;
 
 		const auto subscription { *active.subscription };
-		const auto finished { co_await folly::coro::co_awaitTry(
+		const auto run { active.subscription_run };
+		const auto root { run ? std::optional { run->root_item } : std::nullopt };
+		auto finished { co_await folly::coro::co_awaitTry(
 			db::finishSubscriptionRun( m_db, subscription, config::subscriptionDeadAfter() ) ) };
 		if ( finished.hasException() )
+		{
 			log::error(
 				"Subscription {} could not record its run: {}", subscription, finished.exception().what().c_str() );
+			Json::Value data;
+			if ( run ) describeSubscription( data, run->generator, run->parameters );
+			data[ "stage" ] = "finalizing";
+			data[ "message" ] = "Could not save the subscription run result";
+			notifyProgress( subscriptionProgress( subscription, id, root ), "subscription.error", std::move( data ) );
+		}
+		else if ( const auto& result { finished.value() }; result )
+		{
+			Json::Value data;
+			if ( run && run->root_item == result->root_item && !run->generator.empty() )
+				describeSubscription( data, run->generator, run->parameters );
+			else
+				describeSubscription( data, result->generator, result->parameters );
+			data[ "status" ] = result->error ? "failed" : "completed";
+			data[ "next_run_at" ] = Json::Int64 { result->next_run_at };
+			data[ "initial_sync_complete" ] = result->initial_sync_complete;
+			data[ "dead" ] = result->dead;
+			data[ "discovered_count" ] = Json::Int64 { result->discovered_count };
+			const auto previous {
+				run && run->root_item == result->root_item ? run->previous_download_count : std::nullopt
+			};
+			data[ "previous_download_count" ] = Json::Int64 { previous.value_or( result->previous_download_count ) };
+			if ( result->error ) data[ "error" ] = *result->error;
+			notifyProgress(
+				subscriptionProgress( subscription, result->session, result->root_item ),
+				"subscription.finished",
+				std::move( data ) );
+		}
 
 		if ( !session->hasIncomingOnExecutor() ) break;
 	}
 
 	m_active.erase( id );
+	m_stats->updateSession( id, {} );
 }
 
 static UrlImport readUrlImport( const std::string& url, const Json::Value& stored )
@@ -290,6 +438,8 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	const auto source { work.parent && !url_import ? Session::Source::follow : Session::Source::root };
 	const auto active { m_active.find( work.session ) };
 	const bool subscription_check { active != m_active.end() && active->second.subscription_check };
+	const auto stage { std::make_shared< std::atomic< const char* > >( "routing" ) };
+	auto progress { downloadProgress( work.session, work.id ) };
 	auto host { createServerParserHost(
 		m_db,
 		m_values,
@@ -299,7 +449,15 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			std::string child, Json::Value tags, Json::Value import_request )
 		{ return follow( session, id, parent, std::move( child ), std::move( tags ), std::move( import_request ) ); },
 		std::move( work.tags ),
-		subscription_check ) };
+		subscription_check,
+		[ stage, progress = std::move( progress ) ]( const std::string_view type, Json::Value data )
+		{
+			if ( type == "item.parsing" ) stage->store( "parsing", std::memory_order_relaxed );
+			if ( type == "item.importing" ) stage->store( "importing", std::memory_order_relaxed );
+			if ( type == "item.request.started" && data[ "file_download" ].asBool() )
+				stage->store( "downloading", std::memory_order_relaxed );
+			progress( type, std::move( data ) );
+		} ) };
 	std::string operation;
 	if ( work.generator )
 		operation = generatorKey( work.generator->parser, work.generator->generator );
@@ -308,13 +466,18 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	else
 		operation = source == Session::Source::follow ? "followed URL" : "submitted URL";
 
+	const auto kind { url_import ? "file_import" : work.generator ? "generator" : "url" };
 	Session::Completion complete {
 		[ this,
 		  id = work.session,
 		  entry = work.id,
 		  is_import = url_import.has_value(),
+		  stage,
 		  operation = std::move( operation ) ]( folly::Try< bool > result )
-		{ return finish( id, entry, is_import, operation, std::move( result ) ); }
+		{
+			return finish(
+				id, entry, is_import, operation, stage->load( std::memory_order_relaxed ), std::move( result ) );
+		}
 	};
 	return {
 		.url = std::move( work.url ),
@@ -322,9 +485,29 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		.complete = std::move( complete ),
 		.source = source,
 		.generator = std::move( work.generator ),
-		.start = [ this, session_id = work.session, item_id = work.id ]
-		{ return db::startDownloadWork( m_db, session_id, item_id ); },
-		.url_import = std::move( url_import )
+		.start =
+			[ this,
+			  session_id = work.session,
+			  item_id = work.id,
+			  parent = work.parent,
+			  kind,
+			  stage,
+			  is_import = url_import.has_value() ]() -> runtime::Task< bool >
+		{
+			stage->store( "starting", std::memory_order_relaxed );
+			const bool started { co_await db::startDownloadWork( m_db, session_id, item_id ) };
+			if ( started )
+			{
+				stage->store( is_import ? "downloading" : "routing", std::memory_order_relaxed );
+				Json::Value data;
+				data[ "kind" ] = kind;
+				if ( parent ) data[ "parent_id" ] = *parent;
+				notifyProgress( downloadProgress( session_id, item_id ), "item.started", std::move( data ) );
+			}
+			co_return started;
+		},
+		.url_import = std::move( url_import ),
+		.item_id = work.id
 	};
 }
 
@@ -349,6 +532,7 @@ runtime::Task<> ServerDownloadSessions::finish(
 	const SessionUrlID item,
 	const bool is_import,
 	const std::string_view operation,
+	const std::string_view stage,
 	folly::Try< bool > result )
 {
 	try
@@ -357,6 +541,9 @@ runtime::Task<> ServerDownloadSessions::finish(
 		     && result.exception().is_compatible_with< folly::OperationCancelled >() )
 		{
 			co_await db::requeueDownloadWork( m_db, session, item );
+			Json::Value data;
+			data[ "status" ] = "pending";
+			notifyProgress( downloadProgress( session, item ), "item.finished", std::move( data ) );
 			co_return;
 		}
 
@@ -372,7 +559,20 @@ runtime::Task<> ServerDownloadSessions::finish(
 			log::warn( "Download session {} work item {} failed: {}", session, item, *error );
 		}
 
-		co_await db::finishDownloadWork( m_db, session, item, std::move( error ) );
+		if ( const auto saved { co_await db::finishDownloadWork( m_db, session, item, std::move( error ) ) }; saved )
+		{
+			const auto progress { downloadProgress( session, item ) };
+			if ( saved->error )
+			{
+				Json::Value details;
+				details[ "stage" ] = std::string { stage };
+				details[ "message" ] = *saved->error;
+				notifyProgress( progress, "item.error", std::move( details ) );
+			}
+			Json::Value data;
+			data[ "status" ] = saved->error ? "failed_error" : "completed";
+			notifyProgress( progress, "item.finished", std::move( data ) );
+		}
 	}
 	catch ( const std::exception& error )
 	{

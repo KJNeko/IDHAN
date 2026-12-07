@@ -13,6 +13,7 @@
 #include <optional>
 #include <vector>
 
+#include "ProgressObserver.hpp"
 #include "bindings/conversions/BufferSource.hpp"
 #include "bindings/promise/PendingPromise.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
@@ -74,8 +75,9 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
 
 	folly::coro::Task<> runPending( folly::coro::Task<> task );
 
-
   public:
+
+	downloader::ProgressObserver progress;
 
 	IDHANJSRuntime();
 	explicit IDHANJSRuntime( JSExecutors executors );

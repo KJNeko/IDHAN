@@ -114,6 +114,8 @@ std::expected< void, JSException > IDHANJSRuntime::schedule( folly::coro::Task<>
 
 void IDHANJSRuntime::drainJobs()
 {
+	if ( JS_IsJobPending( m_runtime.get() ) ) downloader::notifyProgress( progress, "item.parsing" );
+
 	while ( JS_IsJobPending( m_runtime.get() ) )
 	{
 		JSContext* job_context { nullptr };

@@ -14,6 +14,40 @@ static constexpr HostLanePolicy unlisted_host_policy {
 	.rate = HostLaneRate { .requests = 1, .window = std::chrono::seconds { 2 } }
 };
 
+Json::Value describeHostLanePolicy( const HostLanePolicy& policy )
+{
+	Json::Value data;
+	data[ "concurrency" ] = policy.concurrency;
+	if ( const auto& rate { policy.rate } )
+	{
+		Json::Value limit;
+		limit[ "requests" ] = rate->requests;
+		limit[ "window_seconds" ] = Json::Int64 { rate->window.count() };
+		limit[ "spread" ] = rate->spread;
+		data[ "rate" ] = std::move( limit );
+	}
+	else
+	{
+		data[ "rate" ] = Json::Value {};
+	}
+	return data;
+}
+
+Json::Value HostLanes::rateLimits() const
+{
+	Json::Value data;
+	data[ "default" ] = describeHostLanePolicy( unlisted_host_policy );
+	Json::Value hosts { Json::objectValue };
+	for ( const auto& [ host, entry ] : m_hosts )
+	{
+		auto policy { describeHostLanePolicy( entry.policy ) };
+		policy[ "include_subdomains" ] = entry.include_subdomains;
+		hosts[ host ] = std::move( policy );
+	}
+	data[ "hosts" ] = std::move( hosts );
+	return data;
+}
+
 void HostLanes::add( std::string_view host, const bool share_subdomains, const HostLanePolicy policy )
 {
 	const bool wildcard { host.starts_with( "*." ) };

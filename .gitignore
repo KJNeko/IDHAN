@@ -67,6 +67,3 @@ IDHANDownloader/secrets.json
 openapi.json
 
 *.private.env.json
-
-# Local downloader UI
-/webui/

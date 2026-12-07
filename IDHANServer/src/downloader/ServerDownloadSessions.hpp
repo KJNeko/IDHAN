@@ -28,6 +28,7 @@ namespace idhan::downloader
 }
 
 struct ServerParserValues;
+class DownloaderStats;
 
 enum class AddDownloadWorkError
 {
@@ -50,12 +51,14 @@ class ServerDownloadSessions
 		std::shared_ptr< Session > session;
 		std::optional< SubscriptionID > subscription;
 		bool subscription_check {};
+		std::optional< db::SubscriptionRunCounts > subscription_run {};
 	};
 
 	db::DBContext& m_db;
 	folly::Executor::KeepAlive< folly::SequencedExecutor > m_executor;
 	Downloader m_downloader;
 	std::shared_ptr< ServerParserValues > m_values;
+	std::shared_ptr< DownloaderStats > m_stats;
 	folly::coro::AsyncScope m_work;
 	std::map< DownloadSessionID, ActiveSession > m_active;
 	bool m_stopping {};
@@ -63,12 +66,14 @@ class ServerDownloadSessions
 
 	runtime::Task<> restore();
 	runtime::Task<> checkSubscriptions();
+	runtime::Task<> publishSubscriptionProgress();
 	runtime::Task<> runSubscriptions();
 	runtime::Task< db::SubscriptionRunRequest > requestSubscriptionOnExecutor( SubscriptionID id, bool force_sync );
 	void schedule(
 		std::span< db::PendingDownloadWork > work,
 		std::optional< SubscriptionID > subscription = std::nullopt,
-		bool subscription_check = false );
+		bool subscription_check = false,
+		std::optional< db::SubscriptionRunCounts > subscription_run = std::nullopt );
 	[[nodiscard]] std::vector< SubscriptionID > runningSubscriptionsOnExecutor() const;
 	runtime::Task<> run( DownloadSessionID id, std::shared_ptr< Session > session );
 	[[nodiscard]] SessionEntry makeEntry( const std::shared_ptr< Session >& session, db::PendingDownloadWork work );
@@ -89,6 +94,7 @@ class ServerDownloadSessions
 		SessionUrlID item,
 		bool is_import,
 		std::string_view operation,
+		std::string_view stage,
 		folly::Try< bool > result );
 	runtime::Task<> stopAdmission();
 	runtime::Task< std::optional< DownloadSessionID > > createOnExecutor( std::optional< std::string > name );

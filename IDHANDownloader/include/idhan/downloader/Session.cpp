@@ -15,12 +15,72 @@ struct ParserQueue
 {
 	std::deque< SessionEntry > entries;
 	bool running {};
+	std::optional< SessionUrlID > active_item {};
 };
 
-Session::Session( Downloader downloader, const UnmatchedURL unmatched ) :
+struct Session::Queues
+{
+	std::map< std::shared_ptr< const RegisteredParser >, ParserQueue > parsers;
+	ParserQueue imports;
+	std::size_t running {};
+};
+
+Session::Session( Downloader downloader, const UnmatchedURL unmatched, ProgressObserver stats ) :
   m_downloader( std::move( downloader ) ),
-  m_unmatched( unmatched )
+  m_unmatched( unmatched ),
+  m_stats( std::move( stats ) )
 {}
+
+void Session::reportStats() const noexcept
+{
+	if ( !m_stats ) return;
+
+	try
+	{
+		const auto describeEntries = []( const std::deque< SessionEntry >& entries )
+		{
+			Json::Value data;
+			data[ "queued" ] = Json::UInt64 { entries.size() };
+			data[ "item_ids" ] = Json::Value { Json::arrayValue };
+			for ( const auto& entry : entries )
+				if ( entry.item_id ) data[ "item_ids" ].append( *entry.item_id );
+			return data;
+		};
+		std::size_t queued { m_incoming.size() };
+		std::size_t active {};
+		const auto describeQueue = [ & ]( const ParserQueue& queue )
+		{
+			queued += queue.entries.size();
+			active += queue.active_item.has_value();
+			auto data { describeEntries( queue.entries ) };
+			if ( queue.active_item ) data[ "active_item_id" ] = *queue.active_item;
+			return data;
+		};
+
+		Json::Value data;
+		data[ "incoming" ] = describeEntries( m_incoming );
+		data[ "parser_queues" ] = Json::Value { Json::arrayValue };
+		if ( m_queues )
+		{
+			data[ "import_queue" ] = describeQueue( m_queues->imports );
+			for ( const auto& [ parser, queue ] : m_queues->parsers )
+			{
+				auto stats { describeQueue( queue ) };
+				if ( parser ) stats[ "parser" ] = parser->id;
+				data[ "parser_queues" ].append( std::move( stats ) );
+			}
+		}
+		else
+		{
+			data[ "import_queue" ] = describeQueue( ParserQueue {} );
+		}
+		data[ "queued_items" ] = Json::UInt64 { queued };
+		data[ "active_items" ] = Json::UInt64 { active };
+		notifyProgress( m_stats, "downloader.stats", std::move( data ) );
+	}
+	catch ( ... )
+	{}
+}
 
 folly::coro::Task<> Session::enqueue(
 	std::string url,
@@ -74,6 +134,7 @@ void Session::pushOnExecutor( SessionEntry entry )
 	if ( !entry.complete ) throw std::invalid_argument { "A queued URL requires a completion callback" };
 
 	m_incoming.push_back( std::move( entry ) );
+	reportStats();
 	m_ready.post();
 }
 
@@ -90,6 +151,14 @@ folly::coro::Task<> Session::runQueue( const bool has_parser, ParserQueue& queue
 	{
 		auto entry { std::move( queue.entries.front() ) };
 		queue.entries.pop_front();
+		queue.active_item = entry.item_id;
+		reportStats();
+		const auto clear_active { folly::makeGuard(
+			[ & ]
+			{
+				queue.active_item.reset();
+				reportStats();
+			} ) };
 		if ( !canStart( entry ) ) continue;
 
 		if ( !entry.started && entry.start )
@@ -114,8 +183,7 @@ folly::coro::Task<> Session::runQueue( const bool has_parser, ParserQueue& queue
 		const bool can_try_next_parser { has_parser && entry.routed->unclaimed() };
 		if ( can_try_next_parser && result.hasValue() && !result.value() )
 		{
-			m_incoming.push_back( std::move( entry ) );
-			m_ready.post();
+			pushOnExecutor( std::move( entry ) );
 			continue;
 		}
 
@@ -132,11 +200,16 @@ folly::coro::Task<> Session::drainOnExecutor()
 {
 	if ( m_draining ) throw std::logic_error { "The session is already draining its queue" };
 
+	Queues queues;
 	m_draining = true;
-	const auto reset { folly::makeGuard( [ this ] { m_draining = false; } ) };
-	std::map< std::shared_ptr< const RegisteredParser >, ParserQueue > queues;
-	ParserQueue import_queue;
-	std::size_t running {};
+	m_queues = &queues;
+	const auto reset { folly::makeGuard(
+		[ this ]
+		{
+			m_queues = nullptr;
+			m_draining = false;
+			reportStats();
+		} ) };
 	folly::coro::AsyncScope workers { true };
 	std::exception_ptr routing_error;
 	try
@@ -147,6 +220,7 @@ folly::coro::Task<> Session::drainOnExecutor()
 			{
 				auto entry { std::move( m_incoming.front() ) };
 				m_incoming.pop_front();
+				reportStats();
 				if ( !canStart( entry ) ) continue;
 
 				if ( !entry.url_import && !entry.routed )
@@ -168,18 +242,19 @@ folly::coro::Task<> Session::drainOnExecutor()
 				}
 
 				const auto parser { entry.url_import ? nullptr : m_downloader.nextParser( *entry.routed ) };
-				auto& queue { entry.url_import ? import_queue : queues[ parser ] };
+				auto& queue { entry.url_import ? queues.imports : queues.parsers[ parser ] };
 				queue.entries.push_back( std::move( entry ) );
+				reportStats();
 				if ( queue.running ) continue;
 
 				queue.running = true;
-				++running;
+				++queues.running;
 				workers.add(
 					folly::coro::co_withExecutor(
-						m_downloader.jsExecutor(), runQueue( static_cast< bool >( parser ), queue, running ) ) );
+						m_downloader.jsExecutor(), runQueue( static_cast< bool >( parser ), queue, queues.running ) ) );
 			}
 
-			if ( running == 0 ) break;
+			if ( queues.running == 0 ) break;
 
 			m_ready.reset();
 			co_await m_ready;

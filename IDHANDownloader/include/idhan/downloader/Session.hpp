@@ -13,6 +13,8 @@
 #include <string>
 
 #include "Downloader.hpp"
+#include "IDHANTypes.hpp"
+#include "ProgressObserver.hpp"
 #include "session/SessionRequests.hpp"
 
 namespace idhan::downloader
@@ -37,12 +39,15 @@ struct SessionEntry
 	std::optional< GeneratorInvocation > generator {};
 	std::move_only_function< folly::coro::Task< bool >() > start {};
 	std::optional< UrlImport > url_import {};
+	std::optional< SessionUrlID > item_id {};
 };
 
 struct ParserQueue;
 
 class Session
 {
+	struct Queues;
+
   public:
 
 	using Completion = SessionCompletion;
@@ -53,11 +58,14 @@ class Session
 	Downloader m_downloader;
 	UnmatchedURL m_unmatched;
 	std::deque< SessionEntry > m_incoming;
+	Queues* m_queues {};
+	ProgressObserver m_stats {};
 	folly::coro::Baton m_ready;
 	bool m_draining {};
 	std::atomic_bool m_start_roots { true };
 	folly::CancellationSource m_import_cancellation {};
 
+	void reportStats() const noexcept;
 	[[nodiscard]] bool canStart( const SessionEntry& entry ) const noexcept;
 	folly::coro::Task<> enqueueOnExecutor( SessionEntry entry );
 	folly::coro::Task<> drainOnExecutor();
@@ -65,7 +73,10 @@ class Session
 
   public:
 
-	explicit Session( Downloader downloader, UnmatchedURL unmatched = UnmatchedURL::return_unhandled );
+	explicit Session(
+		Downloader downloader,
+		UnmatchedURL unmatched = UnmatchedURL::return_unhandled,
+		ProgressObserver stats = {} );
 
 	[[nodiscard]] folly::coro::Task<> enqueue(
 		std::string url,

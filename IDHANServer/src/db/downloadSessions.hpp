@@ -37,6 +37,7 @@ struct PendingDownloadWork
 	Json::Value url_import {};
 	std::optional< SubscriptionID > subscription {};
 	bool subscription_synced {};
+	std::optional< SessionUrlID > subscription_root {};
 };
 
 enum class RetryDownloadWorkError
@@ -182,7 +183,13 @@ struct LearnedDownloadHost
 	DBContext& db,
 	SessionUrlID item,
 	std::vector< std::string > spellings );
-[[nodiscard]] runtime::Task<> finishDownloadWork(
+
+struct FinishedDownloadWork
+{
+	std::optional< std::string > error;
+};
+
+[[nodiscard]] runtime::Task< std::optional< FinishedDownloadWork > > finishDownloadWork(
 	DBContext& db,
 	DownloadSessionID session,
 	SessionUrlID id,

@@ -141,6 +141,8 @@ folly::coro::Task< bool > DownloaderState::attempt(
 {
 	std::optional< std::string > job_error;
 	auto runtime { std::make_shared< js::IDHANJSRuntime >( executors ) };
+	runtime->progress = host->progressObserver();
+	notifyProgress( runtime->progress, "item.parsing" );
 	runtime->setJobErrorHandler(
 		[ &job_error ]( JSContext* context, JSValueConst error )
 		{
@@ -373,6 +375,11 @@ folly::coro::Task< bool > Downloader::runImport(
 		m_state->executors.work,
 		importUrl( m_state->executors.network, std::move( host ), std::move( job ), std::move( cancellation ) ) );
 	co_return true;
+}
+
+std::shared_ptr< network::NetworkContext > Downloader::networkContext() const
+{
+	return m_state->executors.network;
 }
 
 bool Downloader::learnHost(

@@ -3,6 +3,7 @@
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <expected>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "FetchHTTPFixture.hpp"
 #include "idhan/downloader/ParserRegistry.hpp"
@@ -180,6 +182,44 @@ TEST_F( HostLaneScheduling, AllowsABurstThenWaitsForTheWindow )
 
 	EXPECT_LT( timeRequests( "/small", 2 ), 500ms );
 	EXPECT_GE( timeRequests( "/small" ), 700ms );
+}
+
+TEST_F( HostLaneScheduling, ReportsQueueChangesAndEffectiveRateLimits )
+{
+	useLocalPolicy( HostLanePolicy { .rate = HostLaneRate { .requests = 2, .window = 1s } } );
+	const auto snapshots { std::make_shared< std::vector< Json::Value > >() };
+	m_network->setStatsObserver(
+		[ snapshots ]( std::string_view type, Json::Value data )
+		{
+			EXPECT_EQ( type, "downloader.stats" );
+			snapshots->push_back( std::move( data ) );
+		} );
+	const auto response { fetch( "/small" ) };
+	EXPECT_EQ( response.status, 200 );
+	m_network->shutdown();
+	m_network->setStatsObserver( {} );
+
+	ASSERT_FALSE( snapshots->empty() );
+	EXPECT_EQ( snapshots->front()[ "rate_limits" ][ "hosts" ][ "127.0.0.1" ][ "rate" ][ "requests" ].asInt(), 2 );
+	const auto queued {
+		std::ranges::find_if( *snapshots, []( const auto& stats ) { return stats[ "queued_requests" ].asInt() == 1; } )
+	};
+	ASSERT_NE( queued, snapshots->end() );
+	const auto& lane { ( *queued )[ "host_lanes" ][ "127.0.0.1" ] };
+	ASSERT_EQ( lane[ "waiting_request_ids" ].size(), 1u );
+	const auto request { lane[ "waiting_request_ids" ][ 0 ] };
+	EXPECT_EQ( lane[ "rate" ][ "window_seconds" ].asInt(), 1 );
+	EXPECT_TRUE(
+		std::ranges::any_of(
+			*snapshots,
+			[ &request ]( const auto& stats )
+			{
+				const auto& lane { stats[ "host_lanes" ][ "127.0.0.1" ] };
+				return stats[ "queued_requests" ].asInt() == 0 && stats[ "active_requests" ].asInt() == 1
+		            && lane[ "active_request_ids" ][ 0 ] == request;
+			} ) );
+	EXPECT_EQ( snapshots->back()[ "active_requests" ].asInt(), 0 );
+	EXPECT_EQ( snapshots->back()[ "queued_requests" ].asInt(), 0 );
 }
 
 TEST_F( HostLaneScheduling, SpreadSpacesRequestStarts )
