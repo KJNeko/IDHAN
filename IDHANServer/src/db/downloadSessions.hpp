@@ -63,6 +63,7 @@ struct DownloadSessionStatus
 	std::int64_t completed;
 	std::int64_t failed;
 	std::int64_t canceled;
+	std::int64_t skipped;
 };
 
 struct DownloadSessionRecord
@@ -153,7 +154,19 @@ struct LearnedDownloadHost
 	DownloadSessionID session,
 	SessionUrlID item );
 [[nodiscard]] runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBContext& db );
-[[nodiscard]] runtime::Task< bool > startDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
+enum class DownloadWorkStart
+{
+	started,
+	skipped,
+	unavailable
+};
+
+//! A followed row whose URL an earlier row of the session already holds is marked skipped instead of started.
+[[nodiscard]] runtime::Task< DownloadWorkStart > startDownloadWork(
+	DBContext& db,
+	DownloadSessionID session,
+	SessionUrlID id,
+	std::vector< std::string > spellings );
 [[nodiscard]] runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	DBContext& db,
 	DownloadSessionID session,

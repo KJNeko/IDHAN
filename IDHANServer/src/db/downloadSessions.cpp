@@ -223,7 +223,8 @@ static runtime::Task< std::vector< DownloadSessionStatus > > readSessionStatus(
 				       count(*) FILTER (WHERE work.status = 'active'),
 				       count(*) FILTER (WHERE work.status = 'completed'),
 				       count(*) FILTER (WHERE work.status = 'failed_error'),
-				       count(*) FILTER (WHERE work.status = 'canceled')
+				       count(*) FILTER (WHERE work.status = 'canceled'),
+				       count(*) FILTER (WHERE work.status = 'skipped')
 				FROM download_sessions AS sessions
 				LEFT JOIN session_urls_status AS work ON work.session_id = sessions.session_id
 				WHERE ($1::integer IS NULL OR sessions.session_id = $1)
@@ -240,12 +241,13 @@ static runtime::Task< std::vector< DownloadSessionStatus > > readSessionStatus(
 				std::int64_t,
 				std::int64_t,
 				std::int64_t,
+				std::int64_t,
 				std::int64_t >()
 	};
 	std::vector< DownloadSessionStatus > sessions;
 	sessions.reserve( rows.size() );
-	for ( const auto& [ session, name, subscription, pending, running, completed, failed, canceled ] : rows )
-		sessions.push_back( { session, name, subscription, pending, running, completed, failed, canceled } );
+	for ( const auto& [ session, name, subscription, pending, running, completed, failed, canceled, skipped ] : rows )
+		sessions.push_back( { session, name, subscription, pending, running, completed, failed, canceled, skipped } );
 
 	co_return sessions;
 }
@@ -499,24 +501,43 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 	co_return work;
 }
 
-runtime::Task< bool > startDownloadWork( DBContext& db, const DownloadSessionID session, const SessionUrlID id )
+runtime::Task< DownloadWorkStart > startDownloadWork(
+	DBContext& db,
+	const DownloadSessionID session,
+	const SessionUrlID id,
+	std::vector< std::string > spellings )
 {
 	DBBindings bindings;
 	bindings.bind( session );
 	bindings.bind( id );
+	bindings.bind( std::move( spellings ) );
 	const auto rows {
 		co_await db
 			.query(
 				R"SQL(
-				UPDATE session_urls_status
-				SET status = 'active'
-				WHERE session_id = $1 AND session_url_id = $2 AND status = 'pending'
-				RETURNING session_url_id
+				UPDATE session_urls_status AS work
+				SET status = (CASE WHEN seen.earlier AND work.parent_id IS NOT NULL THEN 'skipped'
+				                   ELSE 'active' END)::session_url_status,
+				    finished_at = CASE WHEN seen.earlier AND work.parent_id IS NOT NULL THEN now()
+				                       ELSE work.finished_at END
+				FROM (
+				    SELECT EXISTS (
+				        SELECT 1
+				        FROM session_urls_status AS earlier
+				        WHERE earlier.session_id = $1 AND earlier.session_url_id < $2
+				          AND md5(earlier.url) = ANY (ARRAY(SELECT md5(spelling) FROM unnest($3::text[]) AS spelling))
+				    ) AS earlier
+				) AS seen
+				WHERE work.session_id = $1 AND work.session_url_id = $2 AND work.status = 'pending'
+				RETURNING work.status = 'skipped'
 			)SQL",
 				std::move( bindings ) )
-			.rows< SessionUrlID >()
+			.rows< bool >()
 	};
-	co_return !rows.empty();
+	if ( rows.empty() ) co_return DownloadWorkStart::unavailable;
+
+	const auto [ skipped ] { rows.row( 0 ) };
+	co_return skipped ? DownloadWorkStart::skipped : DownloadWorkStart::started;
 }
 
 runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(

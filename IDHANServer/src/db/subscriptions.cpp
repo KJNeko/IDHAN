@@ -232,7 +232,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		        SELECT count(*) FILTER (WHERE status IN ('pending', 'active')) AS remaining,
 			               count(*) FILTER (WHERE parent_id IS NOT NULL) AS discovered_count,
 		               min(COALESCE(error_message, 'Subscription download work failed'))
-		                   FILTER (WHERE status <> 'completed') AS error
+		                   FILTER (WHERE status NOT IN ('completed', 'skipped')) AS error
 		        FROM session_urls_status
 		        WHERE session_id = s.session_id AND session_url_id >= check_root.root_id
 		    ) AS summary

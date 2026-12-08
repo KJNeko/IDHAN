@@ -72,6 +72,7 @@ struct DownloaderSessionStatusResponse
 	std::int64_t completed;
 	std::int64_t failed;
 	std::int64_t canceled;
+	std::int64_t skipped;
 };
 
 struct DownloaderSessionWorkResponse

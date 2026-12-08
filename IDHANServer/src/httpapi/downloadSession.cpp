@@ -408,7 +408,8 @@ static DownloaderSessionStatusResponse sessionStatus( db::DownloadSessionStatus 
 		.running = session.running,
 		.completed = session.completed,
 		.failed = session.failed,
-		.canceled = session.canceled
+		.canceled = session.canceled,
+		.skipped = session.skipped
 	};
 }
 

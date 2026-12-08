@@ -17,6 +17,7 @@
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "logging/log.hpp"
+#include "urls/UrlNormalization.hpp"
 
 namespace idhan::downloader
 {
@@ -415,8 +416,11 @@ runtime::Task<> ServerDownloadSessions::run( const DownloadSessionID id, std::sh
 		if ( !session->hasIncomingOnExecutor() ) break;
 	}
 
+	const bool frees_subscription_slot { active.subscription.has_value() };
 	m_active.erase( id );
 	m_stats->updateSession( id, {} );
+
+	if ( frees_subscription_slot ) m_subscription_wake.requestCancellation();
 }
 
 static UrlImport readUrlImport( const std::string& url, const Json::Value& stored )
@@ -467,6 +471,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		operation = source == Session::Source::follow ? "followed URL" : "submitted URL";
 
 	const auto kind { url_import ? "file_import" : work.generator ? "generator" : "url" };
+	auto spellings { helpers::urlSpellings( work.url ) };
 	Session::Completion complete {
 		[ this,
 		  id = work.session,
@@ -490,21 +495,29 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			  session_id = work.session,
 			  item_id = work.id,
 			  parent = work.parent,
+			  spellings = std::move( spellings ),
 			  kind,
 			  stage,
 			  is_import = url_import.has_value() ]() -> runtime::Task< bool >
 		{
 			stage->store( "starting", std::memory_order_relaxed );
-			const bool started { co_await db::startDownloadWork( m_db, session_id, item_id ) };
-			if ( started )
+			const auto start { co_await db::startDownloadWork( m_db, session_id, item_id, spellings ) };
+
+			if ( start == db::DownloadWorkStart::skipped )
 			{
-				stage->store( is_import ? "downloading" : "routing", std::memory_order_relaxed );
 				Json::Value data;
-				data[ "kind" ] = kind;
-				if ( parent ) data[ "parent_id" ] = *parent;
-				notifyProgress( downloadProgress( session_id, item_id ), "item.started", std::move( data ) );
+				data[ "status" ] = "skipped";
+				notifyProgress( downloadProgress( session_id, item_id ), "item.finished", std::move( data ) );
 			}
-			co_return started;
+
+			if ( start != db::DownloadWorkStart::started ) co_return false;
+
+			stage->store( is_import ? "downloading" : "routing", std::memory_order_relaxed );
+			Json::Value data;
+			data[ "kind" ] = kind;
+			if ( parent ) data[ "parent_id" ] = *parent;
+			notifyProgress( downloadProgress( session_id, item_id ), "item.started", std::move( data ) );
+			co_return true;
 		},
 		.url_import = std::move( url_import ),
 		.item_id = work.id
