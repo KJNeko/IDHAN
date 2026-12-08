@@ -12,6 +12,7 @@
 #include "db/downloaderSecrets.hpp"
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
+#include "db/subscriptionRecommendations.hpp"
 #include "filesystem/hashFile.hpp"
 #include "filesystem/recordFilePath.hpp"
 #include "httpapi/ImportBody.hpp"
@@ -203,6 +204,7 @@ class ServerParserHost final : public ParserHost
 	ServerParserImport m_queue_import;
 	Json::Value m_inherited_tags;
 	bool m_is_subscription;
+	bool m_recommends_subscriptions;
 	ProgressObserver m_progress;
 
 	folly::coro::Task< ImportOutcome > finishImport(
@@ -226,6 +228,7 @@ class ServerParserHost final : public ParserHost
 		ServerParserImport queue_import,
 		Json::Value inherited_tags,
 		const bool is_subscription,
+		const bool recommends_subscriptions,
 		ProgressObserver progress ) :
 	  m_db( db ),
 	  m_values( std::move( values ) ),
@@ -235,6 +238,7 @@ class ServerParserHost final : public ParserHost
 	  m_queue_import( std::move( queue_import ) ),
 	  m_inherited_tags( std::move( inherited_tags ) ),
 	  m_is_subscription( is_subscription ),
+	  m_recommends_subscriptions( recommends_subscriptions ),
 	  m_progress( std::move( progress ) )
 	{}
 
@@ -443,6 +447,17 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 		outcome.metadata_error = std::format( "Import metadata for record {}: {}", record, error.what() );
 	}
 
+	if ( !m_recommends_subscriptions ) co_return outcome;
+
+	try
+	{
+		co_await db::addSubscriptionRecommendations( m_db, record, metadata[ "recommendedSubscriptions" ] );
+	}
+	catch ( const std::exception& error )
+	{
+		log::warn( "Could not save subscription recommendations for record {}: {}", record, error.what() );
+	}
+
 	co_return outcome;
 }
 
@@ -460,6 +475,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	ServerParserImport queue_import,
 	Json::Value inherited_tags,
 	const bool is_subscription,
+	const bool recommends_subscriptions,
 	ProgressObserver progress )
 {
 	return std::make_shared< ServerParserHost >(
@@ -471,6 +487,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		std::move( queue_import ),
 		std::move( inherited_tags ),
 		is_subscription,
+		recommends_subscriptions,
 		std::move( progress ) );
 }
 

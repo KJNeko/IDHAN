@@ -25,6 +25,7 @@ import type {
 	SubscriptionGroup,
 	SubscriptionGroupCreate,
 	SubscriptionGroupUpdate,
+	SubscriptionRecommendation,
 	SubscriptionUpdate,
 	TagDomain,
 	TagInfo,
@@ -193,6 +194,15 @@ export const api = {
 		},
 		errors(subscriptionId: number, signal?: AbortSignal): Promise<DownloadSessionError[]> {
 			return request<DownloadSessionError[]>(`/subscriptions/${subscriptionId}/errors`, {signal});
+		},
+		/** Most recommending records first; recommendations an existing subscription covers are left out. */
+		recommendations(includeDisabled: boolean, signal?: AbortSignal): Promise<SubscriptionRecommendation[]> {
+			return request<SubscriptionRecommendation[]>(
+				`/subscriptions/recommendations?include_disabled=${includeDisabled}&limit=1000`, {signal});
+		},
+		updateRecommendation(recommendationId: number, disabled: boolean, signal?: AbortSignal): Promise<void> {
+			return request(`/subscriptions/recommendations/${recommendationId}/update`,
+				{method: 'POST', body: {disabled}, signal});
 		},
 	},
 

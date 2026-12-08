@@ -16,6 +16,7 @@ import {logViewerPanel} from './LogViewerPanel';
 import {mediaViewerPanel} from './MediaViewerPanel';
 import {notesPanel} from './NotesPanel';
 import {recordInfoPanel} from './RecordInfoPanel';
+import {recommendedSubscriptionsPanel} from './RecommendedSubscriptionsPanel';
 import {searchPanel} from './SearchPanel';
 import {subscriptionsPanel} from './SubscriptionsPanel';
 import {tagDomainManagerPanel} from './TagDomainManagerPanel';
@@ -43,6 +44,7 @@ export function registerBuiltinPanels(): void {
 		advancedImportPanel,
 		downloadsPanel,
 		subscriptionsPanel,
+		recommendedSubscriptionsPanel,
 		jobMonitorPanel,
 		logViewerPanel,
 		clusterManagerPanel,

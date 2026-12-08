@@ -189,6 +189,30 @@ struct UpdateSubscriptionRequest
 	std::optional< bool > enabled;
 };
 
+struct ListSubscriptionRecommendationsQuery
+{
+	bool include_disabled { false };
+	[[= http::Minimum { 1 }]][ [= http::Maximum { 1000 }] ] std::int32_t limit { 100 };
+};
+
+struct SubscriptionRecommendationResponse
+{
+	SubscriptionRecommendationID id;
+	//! Matches the generator field of a subscription group.
+	std::string generator;
+	std::string site_id;
+	http::JsonDocument parameters;
+	std::optional< std::string > label;
+	bool disabled;
+	//! The recommending records, newest first.
+	std::vector< RecordID > record_ids;
+};
+
+struct UpdateSubscriptionRecommendationRequest
+{
+	bool disabled;
+};
+
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept;
 
 // clang-format off
@@ -365,6 +389,23 @@ deleteSubscriptionGroup( http::RequestContext context );
 [[= http::Output< http::ErrorResponse >{503}]]
 http::HTTPTask< http::JsonResult< CreatedSubscriptionResponse, 201 > >
 addSubscription( http::RequestContext context, http::JsonBody< AddSubscriptionRequest > body );
+
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions/recommendations"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Lists subscriptions that files downloaded outside a subscription recommended, most recommending records first. A recommendation that an existing subscription in a group for its generator and site covers is left out."}]]
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionRecommendationResponse > > >
+listSubscriptionRecommendations( db::DBContext& db, http::Query< ListSubscriptionRecommendationsQuery > query );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/subscriptions/recommendations/{recommendation_id}/update"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Disables or enables a subscription recommendation. Disabled recommendations are listed only with include_disabled."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionRecommendationID > >{"recommendation_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > >
+updateSubscriptionRecommendation(
+	db::DBContext& db,
+	http::RequestContext context,
+	http::JsonBody< UpdateSubscriptionRecommendationRequest > body );
 // clang-format on
 
 } // namespace idhan::httpapi

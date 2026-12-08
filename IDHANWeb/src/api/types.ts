@@ -476,3 +476,16 @@ export interface SubscriptionUpdate {
 	parameters?: GeneratorParameters;
 	enabled?: boolean;
 }
+
+/** A subscription that files downloaded outside a subscription recommended. */
+export interface SubscriptionRecommendation {
+	id: number;
+	/** Matches the generator field of a subscription group. */
+	generator: string;
+	site_id: string;
+	parameters: GeneratorParameters;
+	label: string | null;
+	disabled: boolean;
+	/** Newest first. */
+	record_ids: number[];
+}

@@ -7,6 +7,7 @@
 #include <string_view>
 #include <utility>
 
+#include "db/subscriptionRecommendations.hpp"
 #include "db/subscriptions.hpp"
 #include "downloader/ServerDownloadSessions.hpp"
 #include "idhan/db/DBError.hpp"
@@ -63,6 +64,43 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 	}
 
 	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > { std::move( result ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionRecommendationResponse > > > listSubscriptionRecommendations(
+	db::DBContext& db,
+	http::Query< ListSubscriptionRecommendationsQuery > query )
+{
+	auto recommendations {
+		co_await db::subscriptionRecommendations( db, query.value.include_disabled, query.value.limit )
+	};
+
+	std::vector< SubscriptionRecommendationResponse > result;
+	result.reserve( recommendations.size() );
+	for ( auto& recommendation : recommendations )
+	{
+		result.push_back(
+			{ .id = recommendation.id,
+			  .generator = std::move( recommendation.generator ),
+			  .site_id = std::move( recommendation.origin ),
+			  .parameters = { std::move( recommendation.parameters ) },
+			  .label = std::move( recommendation.label ),
+			  .disabled = recommendation.disabled,
+			  .record_ids = std::move( recommendation.record_ids ) } );
+	}
+
+	co_return http::JsonResponse< std::vector< SubscriptionRecommendationResponse > > { std::move( result ) };
+}
+
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > updateSubscriptionRecommendation(
+	db::DBContext& db,
+	http::RequestContext context,
+	http::JsonBody< UpdateSubscriptionRecommendationRequest > body )
+{
+	const auto id { *context.parameters().scalar< SubscriptionRecommendationID >( "recommendation_id" ) };
+	if ( !co_await db::setSubscriptionRecommendationDisabled( db, id, body.value.disabled ) )
+		co_return http::Response::error( 404, "Subscription recommendation not found" );
+
+	co_return http::EmptyResponse< 204 > {};
 }
 
 http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > > listSubscriptionErrors(

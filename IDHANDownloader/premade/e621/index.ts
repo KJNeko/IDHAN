@@ -317,6 +317,10 @@ export default class E621 {
 				tags: {
 					e621: tags(found)
 				},
+				recommendedSubscriptions: (found.tags.artist ?? []).map(name => ({
+					generator: "search",
+					params: {tags: name}
+				})),
 				postedAt: v.postedAt(found.created, "created_at"),
 				metadata: {
 					site: "e621",

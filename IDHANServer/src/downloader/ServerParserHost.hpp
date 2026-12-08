@@ -36,6 +36,8 @@ using ServerParserImport =
 	ServerParserImport queue_import,
 	Json::Value inherited_tags,
 	bool is_subscription,
+	//! False in a subscription's own session, whose creators are usually subscribed already.
+	bool recommends_subscriptions,
 	ProgressObserver progress );
 
 } // namespace idhan::downloader

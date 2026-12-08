@@ -155,6 +155,10 @@ async function importFile(
 					`creator:${metadata.creatorId}`
 				]
 			},
+			recommendedSubscriptions: [{
+				generator: "creator",
+				params: {service: String(metadata.service), creator: String(metadata.creatorId)}
+			}],
 			metadata,
 		}
 	);

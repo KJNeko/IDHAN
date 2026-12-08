@@ -357,8 +357,12 @@ function namespacedTags(post: Post, types: ReadonlyMap<string, number>): string[
 	);
 }
 
+function creatorNames(post: Post, types: ReadonlyMap<string, number>): string[] {
+	return tagNames(post).filter(name => types.get(name) === 1);
+}
+
 function creatorTags(post: Post, types: ReadonlyMap<string, number>): string[] {
-	return tagNames(post).filter(name => types.get(name) === 1).map(name => `creator:${name}`);
+	return creatorNames(post, types).map(name => `creator:${name}`);
 }
 
 async function unseenPosts(session: Session, site: URL, posts: readonly Post[]): Promise<Post[]> {
@@ -414,6 +418,10 @@ async function importPosts(
 					host: site.hostname,
 					postId: id
 				},
+				recommendedSubscriptions: creatorNames(post, types).map(name => ({
+					generator: "search",
+					params: {tags: name}
+				})),
 			} as const;
 
 		try {

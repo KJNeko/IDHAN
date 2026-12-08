@@ -338,6 +338,11 @@ export default class Pixiv {
 						tags: {
 							pixiv: tags
 						},
+						recommendedSubscriptions: [{
+							generator: "user",
+							params: {id: found.author.id},
+							label: found.author.name
+						}],
 						metadata: {
 							site: "pixiv",
 							postId: id,

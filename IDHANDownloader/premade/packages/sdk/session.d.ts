@@ -35,6 +35,16 @@ export interface TextResponse {
 	body: string;
 }
 
+/** A subscription to suggest for this file's creator, e.g. {generator: "search", params: {tags: "artist_name"}}. */
+export interface SubscriptionRecommendation {
+	/** A generator of this parser. */
+	generator: string;
+	/** Matches a subscription whose parameters include every entry, so a parameter with a default can be left out. */
+	params: Readonly<Record<string, string | number>>;
+	/** Shown in place of the parameters, e.g. a creator name for a numeric user ID. */
+	label?: string;
+}
+
 export interface FileImport {
 	/** Source post publication time as integer Unix seconds; omit when the site supplies no date. */
 	postedAt?: number | undefined;
@@ -46,6 +56,8 @@ export interface FileImport {
 	discoveredUrls: readonly string[];
 	tags: Readonly<Record<string, readonly string[]>>;
 	metadata: Readonly<Record<string, MetadataValue>>;
+	/** Recorded only when the file is imported outside a subscription's own session. */
+	recommendedSubscriptions?: readonly SubscriptionRecommendation[];
 }
 
 export interface ImportWritable {

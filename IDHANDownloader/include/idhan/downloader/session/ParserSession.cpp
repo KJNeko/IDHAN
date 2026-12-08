@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <stdexcept>
 #include <utility>
 
@@ -17,6 +18,7 @@
 #include "SessionValues.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
+#include "idhan/downloader/ParserRegistry.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
 #include "idhan/downloader/bindings/fetch/fetch.hpp"
@@ -189,6 +191,68 @@ static void requireDomainTags( const Json::Value& tags )
 	}
 }
 
+static void requireText( const Json::Value& value, const std::string_view field )
+{
+	if ( !value.isString() || value.asString().empty() )
+		throw std::invalid_argument { std::format( "{} must be a non-empty string", field ) };
+
+	if ( value.asString().contains( '\0' ) )
+		throw std::invalid_argument { std::format( "{} contains a NUL byte", field ) };
+}
+
+static Json::Value recommendedSubscriptions( const Json::Value& recommendations, const ParserSite& site )
+{
+	if ( !recommendations.isArray() ) throw std::invalid_argument { "recommendedSubscriptions must be an array" };
+
+	const std::string origin { site.origin().get_origin() };
+	Json::Value resolved { Json::arrayValue };
+	for ( const auto& recommendation : recommendations )
+	{
+		if ( !recommendation.isObject() )
+			throw std::invalid_argument { "A recommended subscription must be an object" };
+
+		const auto& generator { recommendation[ "generator" ] };
+		requireText( generator, "A recommended subscription's generator" );
+
+		const auto& params { recommendation[ "params" ] };
+		if ( !params.isObject() )
+			throw std::invalid_argument { "A recommended subscription's params must be an object" };
+
+		Json::Value parameters { Json::objectValue };
+		for ( const auto& name : params.getMemberNames() )
+		{
+			const auto& value { params[ name ] };
+			if ( value.isString() )
+			{
+				requireText( value, "Recommended subscription parameter " + name );
+				parameters[ name ] = value;
+			}
+			else if ( value.isIntegral() )
+				parameters[ name ] = Json::Int64 { value.asInt64() };
+			else
+				throw std::invalid_argument {
+					"Recommended subscription parameter " + name + " must be a string or an integer"
+				};
+		}
+
+		Json::Value entry { Json::objectValue };
+		entry[ "generator" ] = generatorKey( site.parser(), generator.asString() );
+		entry[ "origin" ] = origin;
+		entry[ "params" ] = std::move( parameters );
+
+		const auto& label { recommendation[ "label" ] };
+		if ( !label.isNull() )
+		{
+			requireText( label, "A recommended subscription's label" );
+			entry[ "label" ] = label;
+		}
+
+		resolved.append( std::move( entry ) );
+	}
+
+	return resolved;
+}
+
 js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 {
 	const auto context { options.context() };
@@ -259,6 +323,9 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	if ( !description.isObject() ) throw std::invalid_argument { "Import metadata must be an object" };
 
 	requireDomainTags( std::as_const( description )[ "tags" ] );
+	if ( const auto& recommended { std::as_const( description )[ "recommendedSubscriptions" ] }; !recommended.isNull() )
+		description[ "recommendedSubscriptions" ] = recommendedSubscriptions( recommended, *m_site );
+
 	const auto& filename { description[ "filename" ] };
 	std::string name { filename.isString() ? filename.asString() : "" };
 	const auto& host { m_site->host() };

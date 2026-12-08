@@ -115,7 +115,7 @@ class RecordingHost final : public ParserHost
 			co_return ImportOutcome { .record_id = 101 };
 		}
 
-		if ( file.filename == "dated.bin" )
+		if ( file.filename == "dated.bin" || file.filename == "recommending.bin" )
 		{
 			downloaded = std::move( file );
 			co_return ImportOutcome { .record_id = 102 };
@@ -427,6 +427,79 @@ TEST( DownloaderRemoteTimeChecks, ClampsFutureTimesIntoThePast )
 
 	EXPECT_EQ( sensibleFileTime( future, now ), now - std::chrono::seconds { 30 } );
 	EXPECT_EQ( sensibleFileTime( std::nullopt, now ), std::nullopt );
+}
+
+TEST( Downloader, ResolvesRecommendedSubscriptionsAgainstTheParserAndSite )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	IOUring::init();
+	const ParserDirectory parsers;
+	{
+		std::ofstream classes { parsers.path() / "classes.mjs" };
+		classes << R"js(
+export const urlClasses = [
+	{
+		id: "fixture", version: 1, hosts: ["fixture.test"], parser: "fixture",
+		url_patterns: [
+			{name: "Post", generator: "post", patterns: [{pathname: "/post"}]},
+			{name: "Invalid", generator: "post", patterns: [{pathname: "/invalid"}]}
+		]
+	}
+];
+)js";
+		ASSERT_TRUE( classes );
+	}
+	{
+		std::ofstream module { parsers.path() / "test.mjs" };
+		module << R"js(
+export default class Fixture {
+	static metadata = {
+		formatVersion: 1, sdkVersion: "test", id: "fixture", version: 1,
+		options: [], discoveries: [], handlers: [{id: "post", method: "post", parameters: {}}]
+	};
+
+	async post(input, session) {
+		const invalid = new URL(input.url).pathname === "/invalid";
+		const file = await idhan.createFile();
+		await file.writable.write(new Uint8Array([1]));
+		await session.import(file, {
+			filename: "recommending.bin",
+			recommendedSubscriptions: [
+				{generator: "search", params: {tags: "artist", page: 2}},
+				{generator: "user", params: {id: invalid ? true : "7"}, label: "Artist"}
+			]
+		});
+	}
+}
+)js";
+		ASSERT_TRUE( module );
+	}
+
+	folly::CPUThreadPoolExecutor pool { 2 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const auto js_executor { folly::SerialExecutor::create( work ) };
+	const Downloader downloader { parsers.path(), js::JSExecutors { js_executor, work } };
+	const auto host { std::make_shared< RecordingHost >() };
+
+	ASSERT_TRUE( folly::coro::blockingWait( downloader.run( "https://fixture.test/post", host ) ) );
+	ASSERT_TRUE( host->downloaded );
+
+	const auto& recommended { host->downloaded->metadata[ "recommendedSubscriptions" ] };
+	ASSERT_TRUE( recommended.isArray() );
+	ASSERT_EQ( recommended.size(), 2u );
+	EXPECT_EQ( recommended[ 0u ][ "generator" ].asString(), "fixture:search" );
+	EXPECT_EQ( recommended[ 0u ][ "origin" ].asString(), "https://fixture.test" );
+	EXPECT_EQ( recommended[ 0u ][ "params" ][ "tags" ].asString(), "artist" );
+	EXPECT_TRUE( recommended[ 0u ][ "params" ][ "page" ].isIntegral() );
+	EXPECT_EQ( recommended[ 0u ][ "params" ][ "page" ].asInt64(), 2 );
+	EXPECT_FALSE( recommended[ 0u ].isMember( "label" ) );
+	EXPECT_EQ( recommended[ 1u ][ "generator" ].asString(), "fixture:user" );
+	EXPECT_EQ( recommended[ 1u ][ "label" ].asString(), "Artist" );
+
+	host->downloaded.reset();
+	EXPECT_THROW(
+		(void)folly::coro::blockingWait( downloader.run( "https://fixture.test/invalid", host ) ), std::runtime_error );
+	EXPECT_FALSE( host->downloaded ) << "A file with an invalid recommendation was imported";
 }
 
 TEST( Downloader, RunsRegisteredModuleAndAwaitsHostCallbacks )

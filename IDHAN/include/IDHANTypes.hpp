@@ -52,6 +52,7 @@ using NoteID = Integer;
 
 using SubscriptionGroupID = Integer;
 using SubscriptionID = Integer;
+using SubscriptionRecommendationID = Integer;
 using DownloadSessionID = Integer;
 using SessionUrlID = Integer;
 
