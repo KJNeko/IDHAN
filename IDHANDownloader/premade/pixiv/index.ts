@@ -47,7 +47,7 @@ export const urlClasses = [
 		version: 1,
 		hosts: ["www.pixiv.net"],
 		sortQueryParameters: true,
-		requestRate: {requests: 1, seconds: 2},
+		requestRate: {requests: 1, seconds: 5},
 		userAgent,
 		parser: parserId,
 		url_patterns: [
@@ -95,7 +95,7 @@ export const urlClasses = [
 		version: 1,
 		hosts: ["i.pximg.net"],
 		sortQueryParameters: true,
-		requestRate: {requests: 1, seconds: 2},
+		requestRate: {requests: 1, seconds: 5},
 		userAgent,
 		parser: parserId,
 		url_patterns: [
