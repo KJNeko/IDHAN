@@ -87,6 +87,7 @@ URLClass::URLClass( const element json ) :
   m_version { read< std::uint64_t >( json, "version" ) },
   m_hosts { list< URLClassHost >( json, "hosts", true ) },
   m_request_rate { rate( json ) },
+  m_user_agent { userAgent( json ) },
   m_parser { optional< std::string >( json, "parser" ) },
   m_url_patterns { list< URLPattern >( json, "url_patterns" ) },
   m_sort_query { optional< bool >( json, "sortQueryParameters" ).value_or( true ) },

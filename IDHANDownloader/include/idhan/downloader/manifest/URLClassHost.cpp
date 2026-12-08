@@ -25,6 +25,7 @@ URLClassHost::URLClassHost( element json )
 
 	name = read< std::string >( json, "host" );
 	m_request_rate = rate( json );
+	m_user_agent = userAgent( json );
 	m_retry = list< URLClassRetry >( json, "retry" );
 	m_points_to = optional< std::string >( json, "pointsTo" );
 }

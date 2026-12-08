@@ -107,7 +107,8 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	std::atomic< std::size_t > m_rss_kb { 0 };
 	std::atomic< std::size_t > m_active_calls { 0 };
-	std::chrono::steady_clock::time_point m_last_heartbeat {};
+	std::chrono::steady_clock::time_point m_started_at {};
+	std::atomic< std::chrono::steady_clock::time_point > m_last_heartbeat {};
 	std::chrono::steady_clock::time_point m_last_activity {};
 
 	void ioLoop( const std::stop_token& stop );
@@ -115,6 +116,8 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 	void finish( std::uint64_t call_id, CallOutcome outcome );
 	void failAll( const std::string& reason, bool died );
 	void checkLiveness();
+
+	void terminate( const std::string& reason, Termination kind, std::chrono::milliseconds exit_grace );
 
 	void settleManifestWaiters();
 

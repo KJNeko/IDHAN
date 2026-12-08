@@ -235,11 +235,17 @@ void ParserRegistry::addUrlClass( URLClass url_class )
 	*existing = std::move( url_class );
 }
 
-static void addHostLane( idhan::network::HostLanes& lanes, const std::string_view host, const RequestRatePolicy& rate )
+static void addHostLane(
+	idhan::network::HostLanes& lanes,
+	const std::string_view host,
+	const RequestRatePolicy& rate,
+	std::optional< std::string > user_agent )
 {
 	const auto* configured { std::get_if< RequestRate >( &rate ) };
 	const bool share_subdomains { configured != nullptr && configured->m_shared_subdomains };
-	lanes.add( host, share_subdomains, lanePolicy( rate ) );
+	auto policy { lanePolicy( rate ) };
+	policy.user_agent = std::move( user_agent );
+	lanes.add( host, share_subdomains, std::move( policy ) );
 }
 
 std::optional< idhan::network::HostLanes > ParserRegistry::learnHost(
@@ -257,7 +263,7 @@ std::optional< idhan::network::HostLanes > ParserRegistry::learnHost(
 	const std::string hostname { idhan::downloader::normalizeHostname( origin.get_hostname() ) };
 	m_learned_hosts[ origin.get_origin() ].insert( url_class->m_id );
 	idhan::network::HostLanes lanes;
-	addHostLane( lanes, hostname, url_class->m_request_rate );
+	addHostLane( lanes, hostname, url_class->m_request_rate, url_class->m_user_agent );
 	return lanes;
 }
 
@@ -354,7 +360,8 @@ idhan::network::HostLanes ParserRegistry::hostLanes() const
 		{
 			const bool host_rated { !std::holds_alternative< std::monostate >( host.m_request_rate ) };
 			const auto& rate { host_rated ? host.m_request_rate : url_class.m_request_rate };
-			addHostLane( lanes, host.name, rate );
+			const auto& user_agent { host.m_user_agent ? host.m_user_agent : url_class.m_user_agent };
+			addHostLane( lanes, host.name, rate, user_agent );
 		}
 	}
 

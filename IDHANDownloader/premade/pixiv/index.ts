@@ -39,6 +39,8 @@ export const parameters = {
 
 const parserId = "pixiv";
 
+const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:158.0) Gecko/20100101 Firefox/158.0";
+
 export const urlClasses = [
 	{
 		id: "pixiv",
@@ -46,6 +48,7 @@ export const urlClasses = [
 		hosts: ["www.pixiv.net"],
 		sortQueryParameters: true,
 		requestRate: {requests: 1, seconds: 2},
+		userAgent,
 		parser: parserId,
 		url_patterns: [
 			{
@@ -93,6 +96,7 @@ export const urlClasses = [
 		hosts: ["i.pximg.net"],
 		sortQueryParameters: true,
 		requestRate: {requests: 1, seconds: 2},
+		userAgent,
 		parser: parserId,
 		url_patterns: [
 			{

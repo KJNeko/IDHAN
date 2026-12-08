@@ -17,9 +17,11 @@
 
 #include "FetchHTTPFixture.hpp"
 #include "idhan/downloader/ParserRegistry.hpp"
+#include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/HostLanes.hpp"
 #include "idhan/downloader/bindings/fetch/NetworkContext.hpp"
 #include "idhan/downloader/manifest/RequestRate.hpp"
+#include "idhan/downloader/manifest/URLClassHost.hpp"
 
 namespace idhan::js::tests
 {
@@ -99,6 +101,34 @@ TEST( HostLanes, AppliesParserManifestRates )
 	EXPECT_EQ( twitter.rate->window, 5s );
 }
 
+TEST( HostLanes, AppliesParserManifestUserAgents )
+{
+	const ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
+	const auto lanes { registry.hostLanes() };
+
+	const auto pixiv_site { lanes.resolve( "www.pixiv.net" ).policy.user_agent };
+	ASSERT_TRUE( pixiv_site.has_value() );
+	EXPECT_TRUE( pixiv_site->starts_with( "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:" ) );
+	EXPECT_EQ( lanes.resolve( "i.pximg.net" ).policy.user_agent, pixiv_site );
+
+	EXPECT_FALSE( lanes.resolve( "gelbooru.com" ).policy.user_agent.has_value() );
+	EXPECT_FALSE( lanes.resolve( "unknown.test" ).policy.user_agent.has_value() );
+}
+
+static URLClassHost parseHost( const std::string_view json )
+{
+	simdjson::dom::parser parser {};
+	return URLClassHost { parser.parse( simdjson::padded_string { json } ).value() };
+}
+
+TEST( URLClassHost, ReadsAndValidatesUserAgents )
+{
+	EXPECT_EQ( parseHost( R"({"host":"a.test","userAgent":"Example/1.0"})" ).m_user_agent, "Example/1.0" );
+	EXPECT_FALSE( parseHost( R"({"host":"a.test"})" ).m_user_agent.has_value() );
+	EXPECT_THROW( parseHost( R"({"host":"a.test","userAgent":""})" ), std::runtime_error );
+	EXPECT_THROW( parseHost( R"({"host":"a.test","userAgent":"a\r\nX-Injected: 1"})" ), std::runtime_error );
+}
+
 static RequestRate parseRate( const std::string_view json )
 {
 	simdjson::dom::parser parser {};
@@ -162,6 +192,17 @@ class HostLaneScheduling : public ::testing::Test
 		    .start();
 	}
 
+	std::string sentUserAgent( std::optional< std::string > request_user_agent = std::nullopt )
+	{
+		NetworkContext::Request request { .url = m_http.origin() + "/user-agent" };
+		if ( request_user_agent ) request.headers.emplace_back( "User-Agent", std::move( *request_user_agent ) );
+
+		auto response_e { folly::coro::blockingWait( m_network->request( std::move( request ) ) ) };
+		if ( !response_e.has_value() ) throw std::runtime_error { response_e.error() };
+
+		return folly::coro::blockingWait( fetch::readResponseText( response_e->body ) );
+	}
+
 	std::chrono::steady_clock::duration timeRequests( const std::string& path, const int count = 1 )
 	{
 		const auto started { std::chrono::steady_clock::now() };
@@ -220,6 +261,35 @@ TEST_F( HostLaneScheduling, ReportsQueueChangesAndEffectiveRateLimits )
 			} ) );
 	EXPECT_EQ( snapshots->back()[ "active_requests" ].asInt(), 0 );
 	EXPECT_EQ( snapshots->back()[ "queued_requests" ].asInt(), 0 );
+}
+
+TEST_F( HostLaneScheduling, SendsTheDefaultUserAgentWhenNothingElseApplies )
+{
+	useLocalPolicy( HostLanePolicy {} );
+	EXPECT_EQ( sentUserAgent(), "IDHANDownloader" );
+
+	m_network->setDefaultUserAgent( "Tester/1.0" );
+	EXPECT_EQ( sentUserAgent(), "Tester/1.0" );
+}
+
+TEST_F( HostLaneScheduling, RequestUserAgentReplacesTheManifestUserAgent )
+{
+	useLocalPolicy( HostLanePolicy { .user_agent = "Manifest/1.0" } );
+
+	EXPECT_EQ( sentUserAgent(), "Manifest/1.0" );
+	EXPECT_EQ( sentUserAgent( "Request/1.0" ), "Request/1.0" );
+}
+
+TEST_F( HostLaneScheduling, UserAgentOverridesReplaceEveryOtherUserAgent )
+{
+	useLocalPolicy( HostLanePolicy { .user_agent = "Manifest/1.0" } );
+	m_network->setUserAgentOverrides( { { "127.0.0.1", "Override/1.0" } } );
+
+	EXPECT_EQ( sentUserAgent(), "Override/1.0" );
+	EXPECT_EQ( sentUserAgent( "Request/1.0" ), "Override/1.0" );
+
+	m_network->setUserAgentOverrides( {} );
+	EXPECT_EQ( sentUserAgent(), "Manifest/1.0" );
 }
 
 TEST_F( HostLaneScheduling, SpreadSpacesRequestStarts )

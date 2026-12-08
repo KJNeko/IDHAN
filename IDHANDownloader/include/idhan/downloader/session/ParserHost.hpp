@@ -57,7 +57,6 @@ class ParserHost : public BrowserCookieStore
 	ParserHost& operator=( const ParserHost& ) = delete;
 	virtual ~ParserHost() = default;
 
-	[[nodiscard]] virtual std::string userAgent() const = 0;
 	[[nodiscard]] virtual folly::coro::Task< Json::Value > secrets( std::string hostname ) = 0;
 	[[nodiscard]] virtual std::optional< std::string > loadValue(
 		const std::string& parser,

@@ -10,7 +10,7 @@
 namespace idhan::network
 {
 
-static constexpr HostLanePolicy unlisted_host_policy {
+static const HostLanePolicy unlisted_host_policy {
 	.rate = HostLaneRate { .requests = 1, .window = std::chrono::seconds { 2 } }
 };
 
@@ -30,6 +30,7 @@ Json::Value describeHostLanePolicy( const HostLanePolicy& policy )
 	{
 		data[ "rate" ] = Json::Value {};
 	}
+	data[ "user_agent" ] = policy.user_agent ? Json::Value { *policy.user_agent } : Json::Value {};
 	return data;
 }
 

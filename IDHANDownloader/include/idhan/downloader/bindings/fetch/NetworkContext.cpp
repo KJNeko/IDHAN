@@ -136,6 +136,7 @@ struct NetworkContext::Transfer
 	std::vector< std::byte > body {};
 	Response response;
 	std::unique_ptr< curl_slist, CurlHeaderListDeleter > headers {};
+	std::optional< std::string > user_agent {};
 	std::unique_ptr< CURL, CurlEasyDeleter > easy {};
 	folly::coro::Baton headers_ready {};
 	CURLcode header_result { CURLE_OK };
@@ -722,6 +723,14 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 	try
 	{
 		auto assignment { m_host_lanes.resolve( transfer->hostname ) };
+		const auto user_agent { userAgentFor( *transfer, assignment.policy ) };
+		const auto user_agent_line { "User-Agent" + ( user_agent.empty() ? ";" : ": " + user_agent ) };
+		if ( !appendHeaderLine( transfer->headers, user_agent_line ) )
+		{
+			finish( transfer, CURLE_OUT_OF_MEMORY );
+			return;
+		}
+
 		transfer->lane = std::move( assignment.key );
 		auto& lane { m_lanes[ transfer->lane ] };
 		if ( !lane )
@@ -1082,6 +1091,45 @@ void NetworkContext::addHostLanes( HostLanes lanes )
 		} );
 }
 
+void NetworkContext::setUserAgentOverrides( UserAgentOverrides overrides )
+{
+	loop()->runInEventBaseThreadAlwaysEnqueue( [ this, overrides = std::move( overrides ) ]() mutable
+	                                           { m_user_agent_overrides = std::move( overrides ); } );
+}
+
+void NetworkContext::setDefaultUserAgent( std::string user_agent )
+{
+	loop()->runInEventBaseThreadAlwaysEnqueue( [ this, user_agent = std::move( user_agent ) ]() mutable
+	                                           { m_default_user_agent = std::move( user_agent ); } );
+}
+
+std::optional< std::string > NetworkContext::userAgentOverride( std::string_view hostname ) const
+{
+	while ( true )
+	{
+		const auto found { m_user_agent_overrides.find( hostname ) };
+		if ( found != m_user_agent_overrides.end() ) return found->second;
+
+		if ( hostname.starts_with( '[' ) ) return std::nullopt;
+
+		const auto dot { hostname.find( '.' ) };
+		if ( dot == std::string_view::npos ) return std::nullopt;
+
+		hostname.remove_prefix( dot + 1 );
+	}
+}
+
+std::string NetworkContext::userAgentFor( const Transfer& transfer, const HostLanePolicy& policy ) const
+{
+	if ( auto configured { userAgentOverride( transfer.hostname ) } ) return std::move( *configured );
+
+	if ( transfer.user_agent ) return *transfer.user_agent;
+
+	if ( policy.user_agent ) return *policy.user_agent;
+
+	return m_default_user_agent;
+}
+
 void NetworkContext::setDraining( const bool draining )
 {
 	runOnLoop(
@@ -1286,7 +1334,15 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	transfer->body = std::move( request.body );
 	std::vector< std::string > header_lines {};
 	for ( const auto& [ name, value ] : request.headers )
+	{
+		if ( equalsIgnoreCase( name, "User-Agent" ) )
+		{
+			transfer->user_agent = value;
+			continue;
+		}
+
 		header_lines.push_back( name + ( value.empty() ? ";" : ": " + value ) );
+	}
 
 	if ( sendsBody( transfer->method ) && !request.hasHeader( "Content-Type" ) )
 		header_lines.emplace_back( "Content-Type:" );

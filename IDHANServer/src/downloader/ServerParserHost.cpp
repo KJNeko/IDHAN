@@ -234,8 +234,6 @@ class ServerParserHost final : public ParserHost
 	  m_progress( std::move( progress ) )
 	{}
 
-	[[nodiscard]] std::string userAgent() const override { return "IDHANDownloader"; }
-
 	[[nodiscard]] bool isSubscription() const override { return m_is_subscription; }
 
 	folly::coro::Task< bool > seenUrl( std::string url ) override

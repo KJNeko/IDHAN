@@ -52,6 +52,8 @@ export type HostDefinition = string | {
 	/** A leading '*.' applies this host's lane settings to its subdomains too. */
 	readonly host: string;
 	readonly requestRate?: RequestRateDefinition | false;
+	/** Replaces the class's userAgent for this host. */
+	readonly userAgent?: string;
 	readonly retry?: readonly {
 		readonly code: number;
 		readonly count: number;
@@ -88,6 +90,11 @@ export interface URLClassPolicy {
 	readonly compareFragment?: boolean;
 	/** Classes without a request rate are limited to one request every five seconds. */
 	readonly requestRate?: RequestRateDefinition | false;
+	/**
+	 * User-Agent sent to this class's hosts when a request sets none. A per-host override stored
+	 * on the server replaces both this and any request header.
+	 */
+	readonly userAgent?: string;
 	readonly removeQuery?: readonly string[];
 	/**
 	 * Query parameters kept for requests but stripped from stored and compared URLs, such as signed

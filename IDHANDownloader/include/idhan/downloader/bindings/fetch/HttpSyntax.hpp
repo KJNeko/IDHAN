@@ -29,6 +29,11 @@ inline bool isCookieValue( const std::string_view text )
 		text, []( const unsigned char character ) { return isControlCharacter( character ) || character == ';'; } );
 }
 
+inline bool isUserAgent( const std::string_view text )
+{
+	return !text.empty() && std::ranges::none_of( text, isControlCharacter );
+}
+
 inline bool isCookiePath( const std::string_view text )
 {
 	return text.starts_with( '/' ) && std::ranges::none_of( text, isControlCharacter );

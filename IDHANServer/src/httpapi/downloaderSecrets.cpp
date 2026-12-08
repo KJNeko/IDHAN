@@ -15,7 +15,7 @@
 namespace idhan::httpapi
 {
 
-static std::optional< std::string > secretHostname( const std::string& input )
+std::optional< std::string > downloaderHostname( const std::string& input )
 {
 	if ( input.empty() || input.contains( '\0' ) ) return std::nullopt;
 
@@ -76,7 +76,7 @@ http::HTTPTask< http::JsonResult< DownloaderSecretsUpdated > > setDownloaderSecr
 	Json::Value updates { Json::objectValue };
 	for ( auto entry = document.begin(); entry != document.end(); ++entry )
 	{
-		const auto hostname { secretHostname( entry.name() ) };
+		const auto hostname { downloaderHostname( entry.name() ) };
 		if ( !hostname ) co_return http::Response::error( 400, "Expected a bare hostname for downloader secrets" );
 
 		if ( updates.isMember( *hostname ) ) co_return http::Response::error( 400, "Duplicate normalized hostname" );

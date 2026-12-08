@@ -23,6 +23,7 @@ struct URLClassHost
 
 	std::string name {};
 	RequestRatePolicy m_request_rate {};
+	std::optional< std::string > m_user_agent {};
 	std::vector< URLClassRetry > m_retry {};
 	std::optional< std::string > m_points_to {};
 };

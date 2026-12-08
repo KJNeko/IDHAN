@@ -197,6 +197,12 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 		return;
 	}
 
+	if ( path == "/user-agent" )
+	{
+		sendBody( socket, headerValue( request, "User-Agent" ).value_or( "-" ) );
+		return;
+	}
+
 	if ( method != "GET" ) return;
 
 	if ( path == "/release" )

@@ -21,6 +21,9 @@ using DownloaderSecretValue = std::optional< std::variant< std::string, double, 
 using DownloaderSecretObject = std::map< std::string, DownloaderSecretValue >;
 using DownloaderSecretUpdates = std::map< std::string, std::optional< DownloaderSecretObject > >;
 
+//! Normalizes a bare hostname from a request, or rejects anything with a scheme, port, path or credentials.
+[[nodiscard]] std::optional< std::string > downloaderHostname( const std::string& input );
+
 struct DownloaderSecretHosts
 {
 	std::vector< std::string > hostnames;

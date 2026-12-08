@@ -77,6 +77,19 @@ Then IDHAN will not assign any rate limit other than backing off whenever a 429 
 DO NOT DO THIS TO HOSTS THAT ARE NOT YOURS. IDHAN is very capable of throwing a metric fuck ton of requests at a host,
 and you'll likely piss someone off by doing this.
 
+#### User Agents
+
+`userAgent` sets the `User-Agent` header for requests to a host. It can be set on the %URL class, which applies to all
+of
+its hosts, or on a single host, which replaces the class's value for that host.
+
+```json
+{
+  "host": "www.pixiv.net",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:158.0) Gecko/20100101 Firefox/158.0"
+}
+```
+
 #### Rewriting URLs
 
 Sometimes a domain might change but the service itself is still hosted. In that case all of the old URLs become invalid.

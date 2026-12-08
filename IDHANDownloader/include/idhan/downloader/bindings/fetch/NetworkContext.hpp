@@ -7,7 +7,10 @@
 
 #include <cstddef>
 #include <expected>
+#include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -33,6 +36,8 @@ class RequestDeferred final : public std::runtime_error
 class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 {
   public:
+
+	using UserAgentOverrides = std::map< std::string, std::string, std::less<> >;
 
 	struct ConnectionLimits
 	{
@@ -75,6 +80,9 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	void setStatsObserver( downloader::ProgressObserver observer );
 	void setHostLanes( HostLanes lanes );
 	void addHostLanes( HostLanes lanes );
+	//! Keyed by normalized hostname; a key also covers its subdomains, and the longest match wins.
+	void setUserAgentOverrides( UserAgentOverrides overrides );
+	void setDefaultUserAgent( std::string user_agent );
 	void setDraining( bool draining );
 	[[nodiscard]] Json::Value snapshotHostLanes();
 	void restoreHostLanes( const Json::Value& state );
@@ -101,6 +109,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	void enqueue( const std::shared_ptr< Transfer >& transfer ) noexcept;
 	void advance( HostLane& lane ) noexcept;
 	void refreshHostLanes();
+	[[nodiscard]] std::optional< std::string > userAgentOverride( std::string_view hostname ) const;
+	[[nodiscard]] std::string userAgentFor( const Transfer& transfer, const HostLanePolicy& policy ) const;
 	void reportStats() const noexcept;
 	[[nodiscard]] bool record( HostLane& lane, const std::shared_ptr< Transfer >& transfer ) noexcept;
 	void abandon( HostLane& lane ) noexcept;
@@ -118,6 +128,8 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	std::unordered_map< CURL*, std::shared_ptr< Transfer > > m_active;
 	std::unordered_map< std::string, std::unique_ptr< HostLane > > m_lanes;
 	HostLanes m_host_lanes {};
+	UserAgentOverrides m_user_agent_overrides {};
+	std::string m_default_user_agent { "IDHANDownloader" };
 	ConnectionLimits m_connection_limits;
 	downloader::ProgressObserver m_stats {};
 	bool m_draining {};

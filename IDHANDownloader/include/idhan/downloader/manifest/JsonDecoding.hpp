@@ -3,9 +3,19 @@
 #include "JsonDecodingValues.hpp"
 #include "Parameter.hpp"
 #include "RequestRate.hpp"
+#include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 
 namespace idhan::downloader::manifest_json
 {
+inline std::optional< std::string > userAgent( element json )
+{
+	auto value { optional< std::string >( json, "userAgent" ) };
+	if ( value && !idhan::network::isUserAgent( *value ) )
+		invalid( "userAgent", "must be non-empty without control characters" );
+
+	return value;
+}
+
 inline RequestRatePolicy rate( element json )
 {
 	const auto value { field( json, "requestRate" ) };

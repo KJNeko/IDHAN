@@ -34,6 +34,7 @@
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
 #include "httpapi/downloadSession.hpp"
+#include "httpapi/downloaderUserAgents.hpp"
 #include "httpapi/events.hpp"
 #include "httpapi/embeddings.hpp"
 #include "httpapi/fileMetadata.hpp"
@@ -291,6 +292,7 @@ void ServerContext::startReplacementStack()
 	m_http_server = std::make_unique< http::HTTPServer >( http_config, std::move( routes ) );
 	m_http_server->start();
 	httpapi::setDownloadSessionService( m_downloads.get() );
+	httpapi::setDownloaderUserAgentService( m_downloads.get() );
 
 	log::info( "IDHAN initialization finished" );
 	log::info( "Server available at http://localhost:{}", m_http_server->port() );
@@ -373,6 +375,7 @@ ServerContext::~ServerContext()
 	server::events().shutdown();
 	if ( m_http_server != nullptr ) m_http_server->stop();
 	httpapi::setDownloadSessionService( nullptr );
+	httpapi::setDownloaderUserAgentService( nullptr );
 	helpers::setUrlClassRegistry( nullptr );
 	m_downloads.reset();
 	m_download_executor.reset();

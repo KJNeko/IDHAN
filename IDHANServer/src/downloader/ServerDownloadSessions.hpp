@@ -126,6 +126,7 @@ class ServerDownloadSessions
 
 	void restoreSync();
 	void startSubscriptions();
+	[[nodiscard]] runtime::Task<> reloadUserAgents();
 	[[nodiscard]] runtime::Task< db::SubscriptionRunRequest > requestSubscription( SubscriptionID id, bool force_sync );
 	void stopAdmissionSync();
 	[[nodiscard]] runtime::Task< std::optional< DownloadSessionID > > create( std::optional< std::string > name );

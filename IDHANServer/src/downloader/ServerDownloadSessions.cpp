@@ -14,6 +14,7 @@
 #include "DownloadProgress.hpp"
 #include "ServerParserHost.hpp"
 #include "db/downloadSessions.hpp"
+#include "db/downloaderUserAgents.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "logging/log.hpp"
@@ -120,8 +121,15 @@ void ServerDownloadSessions::restoreSync()
 	folly::coro::co_withExecutor( m_executor, restore() ).start().get();
 }
 
+runtime::Task<> ServerDownloadSessions::reloadUserAgents()
+{
+	m_downloader.networkContext()->setUserAgentOverrides( co_await db::downloaderUserAgents( m_db ) );
+}
+
 runtime::Task<> ServerDownloadSessions::restore()
 {
+	co_await reloadUserAgents();
+
 	const auto learned { co_await db::learnedDownloadHosts( m_db ) };
 	for ( const auto& [ parser, origin, url_class ] : learned )
 	{

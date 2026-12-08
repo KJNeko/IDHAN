@@ -39,20 +39,10 @@ void addHeader( Network::Request& request, std::string name, std::string value )
 	request.headers.emplace_back( std::move( name ), std::move( value ) );
 }
 
-void addDefaultHeader( Network::Request& request, std::string name, std::string value )
-{
-	if ( request.hasHeader( name ) ) return;
-
-	addHeader( request, std::move( name ), std::move( value ) );
-}
-
 static folly::coro::Task< Network::Response > sendFollowingRedirects(
 	std::shared_ptr< Network > network,
-	Network::Request request,
-	std::string user_agent )
+	Network::Request request )
 {
-	addDefaultHeader( request, "User-Agent", user_agent );
-
 	for ( unsigned redirects {};; ++redirects )
 	{
 		auto response_e { co_await network->request( request ) };
@@ -74,11 +64,7 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 
 		const auto current { parseHttpUrl( response.url ) };
 		const auto target { parseHttpUrl( location->second, &current, "HTTP redirect target" ) };
-		if ( current.get_origin() != target.get_origin() )
-		{
-			request.headers.clear();
-			addHeader( request, "User-Agent", user_agent );
-		}
+		if ( current.get_origin() != target.get_origin() ) request.headers.clear();
 
 		request.url = target.get_href();
 	}
@@ -87,13 +73,10 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 static folly::coro::Task< Network::Response > receive(
 	std::shared_ptr< Network > network,
 	Network::Request request,
-	std::string user_agent,
 	const bool allow_errors )
 {
 	const auto method { request.method };
-	auto response {
-		co_await sendFollowingRedirects( std::move( network ), std::move( request ), std::move( user_agent ) )
-	};
+	auto response { co_await sendFollowingRedirects( std::move( network ), std::move( request ) ) };
 
 	const bool successful { response.status >= 200 && response.status < 300 };
 	if ( successful || allow_errors ) co_return response;
@@ -105,24 +88,18 @@ static folly::coro::Task< Network::Response > receive(
 folly::coro::Task< TextResponse > requestText(
 	std::shared_ptr< network::NetworkContext > network,
 	Network::Request request,
-	std::string user_agent,
 	const bool allow_errors )
 {
-	auto response {
-		co_await receive( std::move( network ), std::move( request ), std::move( user_agent ), allow_errors )
-	};
+	auto response { co_await receive( std::move( network ), std::move( request ), allow_errors ) };
 	auto text { co_await js::fetch::readResponseText( response.body ) };
 	co_return TextResponse { std::move( response ), std::move( text ) };
 }
 
 folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	std::shared_ptr< network::NetworkContext > network,
-	Network::Request request,
-	std::string user_agent )
+	Network::Request request )
 {
-	const auto response {
-		co_await receive( std::move( network ), std::move( request ), std::move( user_agent ), false )
-	};
+	const auto response { co_await receive( std::move( network ), std::move( request ), false ) };
 	co_return co_await response.body->takeBlob( std::string {} );
 }
 
@@ -177,7 +154,7 @@ folly::coro::Task<> importUrl(
 	job.request.progress = host->progressObserver();
 	job.request.file_download = true;
 	const auto response { co_await folly::coro::co_withCancellation(
-		cancellation, receive( std::move( network ), std::move( job.request ), host->userAgent(), false ) ) };
+		cancellation, receive( std::move( network ), std::move( job.request ), false ) ) };
 	auto blob { co_await folly::coro::co_withCancellation(
 		std::move( cancellation ), response.body->takeBlob( std::string {} ) ) };
 

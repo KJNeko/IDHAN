@@ -43,8 +43,6 @@ class RecordingHost final : public ParserHost
 	std::optional< std::string > queued_import_url {};
 	bool queue_import {};
 
-	std::string userAgent() const override { return "IDHANDownloaderTests"; }
-
 	folly::coro::Task< Json::Value > secrets( std::string ) override { co_return Json::Value { Json::objectValue }; }
 
 	std::optional< std::string > loadValue( const std::string&, const std::string& ) override { return std::nullopt; }

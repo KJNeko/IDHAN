@@ -34,18 +34,14 @@ struct TextResponse
 
 void addHeader( network::NetworkContext::Request& request, std::string name, std::string value );
 
-void addDefaultHeader( network::NetworkContext::Request& request, std::string name, std::string value );
-
 [[nodiscard]] folly::coro::Task< TextResponse > requestText(
 	std::shared_ptr< network::NetworkContext > network,
 	network::NetworkContext::Request request,
-	std::string user_agent,
 	bool allow_errors );
 
 [[nodiscard]] folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	std::shared_ptr< network::NetworkContext > network,
-	network::NetworkContext::Request request,
-	std::string user_agent );
+	network::NetworkContext::Request request );
 
 //! Drops times within a week of the epoch as parse errors and clamps future times into the past.
 [[nodiscard]] std::optional< std::chrono::system_clock::time_point > sensibleFileTime(

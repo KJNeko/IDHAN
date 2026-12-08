@@ -88,10 +88,9 @@ static std::optional< std::string > stringProperty( const js::JSObject& object, 
 
 static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile(
 	std::shared_ptr< network::NetworkContext > network,
-	network::NetworkContext::Request request,
-	std::string user_agent )
+	network::NetworkContext::Request request )
 {
-	auto blob { co_await downloadBlob( std::move( network ), std::move( request ), std::move( user_agent ) ) };
+	auto blob { co_await downloadBlob( std::move( network ), std::move( request ) ) };
 	co_return std::make_shared< js::ImportableFile >( std::move( blob ) );
 }
 
@@ -140,7 +139,7 @@ js::JSValueHandle ParserSession::request( js::JSValueHandle options ) const
 	const auto object { objectOf( std::move( options ) ) };
 	const auto& context { object.context() };
 	const bool allow_errors { js::requireJS( object.getProperty( "allowHttpErrors" ) ).toBool() };
-	auto task { requestText( networkOf( context ), requestFor( object ), m_site->host()->userAgent(), allow_errors ) };
+	auto task { requestText( networkOf( context ), requestFor( object ), allow_errors ) };
 	return js::startPromise( context, std::move( task ) );
 }
 
@@ -153,7 +152,6 @@ js::JSValueHandle ParserSession::fetch( js::JSValueHandle input, std::optional< 
 
 	auto& request { *request_e };
 	request.url = parseHttpUrl( request.url, &m_url, "parser fetch URL" ).get_href();
-	addDefaultHeader( request, "User-Agent", m_site->host()->userAgent() );
 	m_site->authorize( request );
 	return js::fetch::startFetch( context, std::move( request ) );
 }
@@ -237,7 +235,7 @@ js::JSValueHandle ParserSession::downloadFile(
 	const auto& context { receiver.context() };
 	auto request { requestFor( url, std::move( referer ) ) };
 	request.file_download = true;
-	auto task { downloadToFile( networkOf( context ), std::move( request ), m_site->host()->userAgent() ) };
+	auto task { downloadToFile( networkOf( context ), std::move( request ) ) };
 	return js::startPromise( context, std::move( task ) );
 }
 

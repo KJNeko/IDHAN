@@ -147,8 +147,6 @@ class TesterHost final : public ParserHost, public std::enable_shared_from_this<
 			source );
 	}
 
-	[[nodiscard]] std::string userAgent() const override { return std::string { user_agent }; }
-
 	[[nodiscard]] folly::coro::Task< Json::Value > secrets( std::string hostname ) override
 	{
 		const auto& secrets { std::as_const( m_run->secrets ) };
@@ -386,6 +384,7 @@ static int runMain( int argc, char** argv )
 	const auto js { folly::SerialExecutor::create( work ) };
 	const JSExecutors executors { js, work };
 	const Downloader downloader { std::move( parser_dir ), executors };
+	downloader.networkContext()->setDefaultUserAgent( std::string { user_agent } );
 	return folly::coro::blockingWait(
 		folly::coro::co_withExecutor( js, process( downloader, run, std::move( urls ) ) ) );
 }

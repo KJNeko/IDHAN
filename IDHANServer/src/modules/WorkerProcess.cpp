@@ -27,6 +27,42 @@ namespace idhan::modules
 
 constexpr int CHILD_CHANNEL_FD { 3 };
 
+constexpr std::chrono::milliseconds CHANNEL_CLOSED_EXIT_GRACE { 1000 };
+constexpr std::chrono::milliseconds EXIT_POLL_INTERVAL { 10 };
+
+static std::string describeExit( const int status, const bool killed_by_server )
+{
+	if ( WIFEXITED( status ) )
+	{
+		const int code { WEXITSTATUS( status ) };
+
+		switch ( code )
+		{
+			case 126:
+				return "exited with status 126: setting up the child before exec failed";
+			case 127:
+				return "exited with status 127: the module runner could not be executed";
+			default:
+				return std::format( "exited with status {}", code );
+		}
+	}
+
+	if ( !WIFSIGNALED( status ) ) return std::format( "ended with wait status {:#x}", status );
+
+	const int signal { WTERMSIG( status ) };
+	if ( killed_by_server ) return "was killed by the server";
+
+	const std::string_view sender_hint {
+		signal == SIGKILL ? " sent from outside the server; check the kernel log for the OOM killer" : ""
+	};
+	const std::string_view core_hint { WCOREDUMP( status ) ? ", core dumped" : "" };
+
+	const char* abbreviation { ::sigabbrev_np( signal ) };
+	if ( abbreviation == nullptr ) return std::format( "died on signal {}{}{}", signal, sender_hint, core_hint );
+
+	return std::format( "died on SIG{} ({}){}{}", abbreviation, ::sigdescr_np( signal ), sender_hint, core_hint );
+}
+
 void resumeContinuation( std::coroutine_handle<> continuation )
 {
 	if ( !continuation ) return;
@@ -170,8 +206,9 @@ std::expected< void, std::string > WorkerProcess::start()
 	}
 
 	m_alive.store( true );
-	m_last_heartbeat = std::chrono::steady_clock::now();
-	m_last_activity = m_last_heartbeat;
+	m_started_at = std::chrono::steady_clock::now();
+	m_last_heartbeat = m_started_at;
+	m_last_activity = m_started_at;
 
 	m_io = std::jthread( [ this ]( const std::stop_token& stop ) { ioLoop( stop ); } );
 
@@ -187,22 +224,24 @@ void WorkerProcess::ioLoop( const std::stop_token& stop )
 {
 	while ( !stop.stop_requested() && m_alive.load() )
 	{
-		bool want_write { false };
+		std::expected< bool, std::string > queue_drained {};
 		{
 			const std::lock_guard< std::mutex > guard { m_write_mutex };
-			const auto drained { m_writer.drain( m_socket.get() ) };
-			if ( !drained )
-			{
-				terminate( drained.error() );
-				return;
-			}
-			want_write = !*drained;
+			queue_drained = m_writer.drain( m_socket.get() );
 		}
+
+		if ( !queue_drained )
+		{
+			terminate( queue_drained.error(), Termination::FAILURE, CHANNEL_CLOSED_EXIT_GRACE );
+			return;
+		}
+
+		const bool want_write { !*queue_drained };
 
 		auto frames { m_reader.read( m_socket.get() ) };
 		if ( !frames )
 		{
-			terminate( frames.error() );
+			terminate( frames.error(), Termination::FAILURE, CHANNEL_CLOSED_EXIT_GRACE );
 			return;
 		}
 
@@ -218,7 +257,8 @@ void WorkerProcess::ioLoop( const std::stop_token& stop )
 
 			terminate(
 				announced_and_done ? "interrogator finished announcing" : "worker closed the channel",
-				announced_and_done ? Termination::EXPECTED : Termination::FAILURE );
+				announced_and_done ? Termination::EXPECTED : Termination::FAILURE,
+				CHANNEL_CLOSED_EXIT_GRACE );
 			return;
 		}
 
@@ -442,17 +482,25 @@ void WorkerProcess::failAll( const std::string& reason, const bool died )
 
 void WorkerProcess::checkLiveness()
 {
-	const auto now { std::chrono::steady_clock::now() };
+	const auto silence { std::chrono::steady_clock::now() - m_last_heartbeat.load() };
 
-	if ( now - m_last_heartbeat > m_settings.liveness_grace )
+	if ( silence > m_settings.liveness_grace )
 		terminate(
 			std::format(
 				"worker for {} missed heartbeats for {}ms",
 				m_settings.library.string(),
-				std::chrono::duration_cast< std::chrono::milliseconds >( now - m_last_heartbeat ).count() ) );
+				std::chrono::duration_cast< std::chrono::milliseconds >( silence ).count() ) );
 }
 
 void WorkerProcess::terminate( const std::string& reason, const Termination kind )
+{
+	terminate( reason, kind, std::chrono::milliseconds { 0 } );
+}
+
+void WorkerProcess::terminate(
+	const std::string& reason,
+	const Termination kind,
+	const std::chrono::milliseconds exit_grace )
 {
 	if ( !m_alive.exchange( false ) ) return;
 
@@ -461,23 +509,80 @@ void WorkerProcess::terminate( const std::string& reason, const Termination kind
 	settleManifestWaiters();
 	m_manifest_ready.notify_all();
 
+	const auto library { m_settings.library.string() };
+
 	if ( kind == Termination::FAILURE )
-		log::warn( "Terminating module worker for {}: {}", m_settings.library.string(), reason );
+	{
+		std::size_t waiting_calls { 0 };
+		{
+			const std::lock_guard< std::mutex > guard { m_calls_mutex };
+			waiting_calls = m_calls.size();
+		}
+
+		const auto now { std::chrono::steady_clock::now() };
+		const std::chrono::duration< double > uptime { now - m_started_at };
+		const auto silence { std::chrono::duration_cast< std::chrono::milliseconds >( now - m_last_heartbeat.load() ) };
+
+		log::warn(
+			"Terminating module worker for {} (pid {}): {}; up {:.1f}s, last heartbeat {}ms ago reported {} KiB "
+			"resident and {} active calls, {} calls waiting on it",
+			library,
+			m_pid,
+			reason,
+			uptime.count(),
+			silence.count(),
+			m_rss_kb.load(),
+			m_active_calls.load(),
+			waiting_calls );
+	}
 	else
-		log::debug( "Retiring module worker for {}: {}", m_settings.library.string(), reason );
+	{
+		log::debug( "Retiring module worker for {}: {}", library, reason );
+	}
 
 	if ( m_pid > 0 )
 	{
-		::kill( m_pid, SIGKILL );
-
 		int status { 0 };
-		::waitpid( m_pid, &status, 0 );
 
-		if ( WIFEXITED( status ) && WEXITSTATUS( status ) != 0 )
+		// The channel closes while the worker is still exiting; give it time to finish so the wait
+		// status is its own and not the SIGKILL below.
+		const auto deadline { std::chrono::steady_clock::now() + exit_grace };
+		pid_t reaped { ::waitpid( m_pid, &status, WNOHANG ) };
+		while ( reaped == 0 && std::chrono::steady_clock::now() < deadline )
+		{
+			std::this_thread::sleep_for( EXIT_POLL_INTERVAL );
+			reaped = ::waitpid( m_pid, &status, WNOHANG );
+		}
+
+		const bool still_running { reaped == 0 };
+		if ( still_running )
+		{
+			::kill( m_pid, SIGKILL );
+
+			reaped = ::waitpid( m_pid, &status, 0 );
+			while ( reaped < 0 && errno == EINTR ) reaped = ::waitpid( m_pid, &status, 0 );
+		}
+
+		if ( reaped != m_pid )
+		{
 			log::warn(
-				"Module worker for {} exited with status {}", m_settings.library.string(), WEXITSTATUS( status ) );
-		else if ( WIFSIGNALED( status ) && WTERMSIG( status ) != SIGKILL )
-			log::warn( "Module worker for {} died on signal {}", m_settings.library.string(), WTERMSIG( status ) );
+				"Could not collect the exit status of the module worker for {} (pid {}): {}",
+				library,
+				m_pid,
+				std::strerror( errno ) );
+		}
+		else
+		{
+			const bool killed_by_server { still_running && WIFSIGNALED( status ) && WTERMSIG( status ) == SIGKILL };
+			const bool clean_exit { WIFEXITED( status ) && WEXITSTATUS( status ) == 0 };
+			const bool unremarkable { killed_by_server || clean_exit };
+			const auto description { describeExit( status, killed_by_server ) };
+
+			if ( kind == Termination::FAILURE || !unremarkable )
+				log::warn( "Module worker for {} (pid {}) {}", library, m_pid, description );
+			else
+				log::debug( "Module worker for {} (pid {}) {}", library, m_pid, description );
+		}
 
 		m_pid = -1;
 	}

@@ -38,6 +38,7 @@ struct URLClass
 	std::uint64_t m_version {};
 	std::vector< URLClassHost > m_hosts;
 	RequestRatePolicy m_request_rate {};
+	std::optional< std::string > m_user_agent {};
 	std::optional< std::string > m_parser {};
 	std::vector< URLPattern > m_url_patterns;
 	bool m_sort_query;

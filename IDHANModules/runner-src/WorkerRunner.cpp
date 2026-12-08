@@ -923,7 +923,7 @@ std::expected< void, std::string > WorkerRunner::run()
 			spdlog::warn( "Worker could not flush its outbound queue: {}", flushed.error() );
 	}
 
-	if ( !exit_reason.empty() ) spdlog::info( "Worker exiting: {}", exit_reason );
+	if ( !exit_reason.empty() ) spdlog::warn( "Worker exiting: {}", exit_reason );
 
 	return {};
 }
