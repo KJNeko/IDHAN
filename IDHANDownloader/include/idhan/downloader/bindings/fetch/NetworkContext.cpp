@@ -64,6 +64,34 @@ static std::int64_t curlMilliseconds( CURL* easy, const CURLINFO info )
 	return microseconds / 1000;
 }
 
+static std::string_view curlHttpVersion( CURL* easy )
+{
+	long version {};
+	if ( curl_easy_getinfo( easy, CURLINFO_HTTP_VERSION, &version ) != CURLE_OK ) return "unknown";
+
+	switch ( version )
+	{
+		case CURL_HTTP_VERSION_1_0:
+			return "HTTP/1.0";
+		case CURL_HTTP_VERSION_1_1:
+			return "HTTP/1.1";
+		case CURL_HTTP_VERSION_2_0:
+			return "HTTP/2";
+		case CURL_HTTP_VERSION_3:
+			return "HTTP/3";
+		default:
+			return "unknown";
+	}
+}
+
+static std::int64_t curlConnectionId( CURL* easy )
+{
+	curl_off_t connection {};
+	if ( curl_easy_getinfo( easy, CURLINFO_CONN_ID, &connection ) != CURLE_OK ) return -1;
+
+	return connection;
+}
+
 static void logResponseTiming(
 	CURL* easy,
 	const long status,
@@ -76,14 +104,18 @@ static void logResponseTiming(
 	if ( curl_easy_getinfo( easy, CURLINFO_PRIMARY_IP, &address ) != CURLE_OK ) address = nullptr;
 
 	spdlog::debug(
-		"Received HTTP {} for {} {} from {}: DNS done at {} ms, connected at {} ms, TLS done at {} ms, first byte at {} ms",
+		"Received HTTP {} for {} {} from {} over {} on connection {}: DNS done at {} ms, connected at {} ms, TLS done "
+		"at {} ms, request sent at {} ms, first byte at {} ms",
 		status,
 		method,
 		url,
 		address ? address : "unknown address",
+		curlHttpVersion( easy ),
+		curlConnectionId( easy ),
 		curlMilliseconds( easy, CURLINFO_NAMELOOKUP_TIME_T ),
 		curlMilliseconds( easy, CURLINFO_CONNECT_TIME_T ),
 		curlMilliseconds( easy, CURLINFO_APPCONNECT_TIME_T ),
+		curlMilliseconds( easy, CURLINFO_PRETRANSFER_TIME_T ),
 		curlMilliseconds( easy, CURLINFO_STARTTRANSFER_TIME_T ) );
 }
 
