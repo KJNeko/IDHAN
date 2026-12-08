@@ -140,22 +140,19 @@ function postUrl(site: URL, id: string): URL {
 	return new URL(`/posts/${id}`, site);
 }
 
+const tag_prefixes = new Map<string, string>([
+	["general", ""],
+	["artist", "creator:"],
+])
+
 function tags(post: Post): string[] {
-	const result: string[] = [];
+	let tag_entries = Object.entries(post.tags);
+	return tag_entries.flatMap(([group, names]) => {
 
-	for (const [group, names] of Object.entries(post.tags)) {
-		for (const name of names) {
+		const prefix = tag_prefixes.get(group);
 
-			if (group === "general")
-				result.push(name)
-			else if (group === "artist")
-				result.push(`creator:${name}`)
-			else
-				result.push(`${group}:${name}`);
-		}
-	}
-
-	return [...new Set(result)];
+		return names.map(tag => `${prefix}${tag}`);
+	})
 }
 
 @parser(
