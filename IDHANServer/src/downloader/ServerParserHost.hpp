@@ -19,9 +19,12 @@ namespace idhan::downloader
 {
 
 class ParserHost;
+class QueuedImport;
 struct ServerParserValues;
 
-using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Value, Json::Value ) >;
+using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Value ) >;
+using ServerParserImport =
+	std::function< runtime::Task< std::shared_ptr< QueuedImport > >( std::string, Json::Value, Json::Value ) >;
 
 [[nodiscard]] std::shared_ptr< ServerParserValues > createServerParserValues();
 [[nodiscard]] std::shared_ptr< ParserHost > createServerParserHost(
@@ -30,6 +33,7 @@ using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Va
 	DownloadSessionID session,
 	SessionUrlID item,
 	ServerParserFollow follow,
+	ServerParserImport queue_import,
 	Json::Value inherited_tags,
 	bool is_subscription,
 	ProgressObserver progress );

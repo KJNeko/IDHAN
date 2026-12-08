@@ -21,6 +21,7 @@
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
+#include "idhan/downloader/session/QueuedImport.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "import/ImportFile.hpp"
 #include "logging/log.hpp"
@@ -199,6 +200,7 @@ class ServerParserHost final : public ParserHost
 	DownloadSessionID m_session;
 	SessionUrlID m_item;
 	ServerParserFollow m_follow;
+	ServerParserImport m_queue_import;
 	Json::Value m_inherited_tags;
 	bool m_is_subscription;
 	ProgressObserver m_progress;
@@ -221,6 +223,7 @@ class ServerParserHost final : public ParserHost
 		const DownloadSessionID session,
 		const SessionUrlID item,
 		ServerParserFollow follow,
+		ServerParserImport queue_import,
 		Json::Value inherited_tags,
 		const bool is_subscription,
 		ProgressObserver progress ) :
@@ -229,6 +232,7 @@ class ServerParserHost final : public ParserHost
 	  m_session( session ),
 	  m_item( item ),
 	  m_follow( std::move( follow ) ),
+	  m_queue_import( std::move( queue_import ) ),
 	  m_inherited_tags( std::move( inherited_tags ) ),
 	  m_is_subscription( is_subscription ),
 	  m_progress( std::move( progress ) )
@@ -298,7 +302,7 @@ class ServerParserHost final : public ParserHost
 	{
 		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( url ) ) ) co_return;
 
-		co_await m_follow( std::move( url ), std::move( tags ), Json::Value {} );
+		co_await m_follow( std::move( url ), std::move( tags ) );
 	}
 
 	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
@@ -312,12 +316,12 @@ class ServerParserHost final : public ParserHost
 		co_return ( co_await inspectUrlImport( m_db, url ) ).lookup;
 	}
 
-	folly::coro::Task< bool > queueUrlImport( const UrlImport& job ) override
+	folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& job ) override
 	{
 		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( job.request.url ) ) )
 		{
 			if ( co_await reuseUrlImport( job.request.url, job.metadata, importPostTime( job.metadata ) ) )
-				co_return true;
+				co_return QueuedImport::settled( { .state = ImportState::completed } );
 		}
 
 		Json::Value headers { Json::arrayValue };
@@ -333,8 +337,7 @@ class ServerParserHost final : public ParserHost
 		stored[ "headers" ] = std::move( headers );
 		stored[ "filename" ] = job.filename;
 		stored[ "metadata" ] = job.metadata;
-		co_await m_follow( job.request.url, m_inherited_tags, std::move( stored ) );
-		co_return true;
+		co_return co_await m_queue_import( job.request.url, m_inherited_tags, std::move( stored ) );
 	}
 
 	folly::coro::Task< bool > reuseUrlImport(
@@ -454,6 +457,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	const DownloadSessionID session,
 	const SessionUrlID item,
 	ServerParserFollow follow,
+	ServerParserImport queue_import,
 	Json::Value inherited_tags,
 	const bool is_subscription,
 	ProgressObserver progress )
@@ -464,6 +468,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		session,
 		item,
 		std::move( follow ),
+		std::move( queue_import ),
 		std::move( inherited_tags ),
 		is_subscription,
 		std::move( progress ) );

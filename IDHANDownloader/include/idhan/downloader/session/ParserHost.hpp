@@ -47,6 +47,7 @@ struct ImportOutcome
 };
 
 struct UrlImport;
+class QueuedImport;
 
 class ParserHost : public BrowserCookieStore
 {
@@ -88,7 +89,11 @@ class ParserHost : public BrowserCookieStore
 
 	[[nodiscard]] virtual folly::coro::Task< bool > seenUrl( std::string ) { co_return false; }
 
-	[[nodiscard]] virtual folly::coro::Task< bool > queueUrlImport( const UrlImport& ) { co_return false; }
+	//! Null when the host does not queue imports and the session must download the file itself.
+	[[nodiscard]] virtual folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& )
+	{
+		co_return nullptr;
+	}
 
 	[[nodiscard]] virtual folly::coro::Task< bool > reuseUrlImport(
 		const std::string&,

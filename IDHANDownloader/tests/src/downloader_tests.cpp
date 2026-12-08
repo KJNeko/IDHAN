@@ -1,5 +1,6 @@
 #include <folly/Singleton.h>
 #include <folly/coro/BlockingWait.h>
+#include <folly/coro/Sleep.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/SerialExecutor.h>
 #include <gtest/gtest.h>
@@ -21,6 +22,7 @@
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
+#include "idhan/downloader/session/QueuedImport.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "idhan/io/IOUring.hpp"
 
@@ -47,10 +49,12 @@ class RecordingHost final : public ParserHost
 
 	std::optional< std::string > loadValue( const std::string&, const std::string& ) override { return std::nullopt; }
 
-	folly::coro::Task< bool > queueUrlImport( const UrlImport& job ) override
+	folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& job ) override
 	{
-		if ( queue_import ) queued_import_url = job.request.url;
-		co_return queue_import;
+		if ( !queue_import ) co_return nullptr;
+
+		queued_import_url = job.request.url;
+		co_return QueuedImport::settled( { .state = ImportState::failed, .error = "fixture failure" } );
 	}
 
 	void storeValue( const std::string&, const std::string&, std::string, std::chrono::seconds ) override {}
@@ -159,7 +163,10 @@ export default class Fixture {
         handlers: [{id: "search", method: "search", parameters: {}}]};
     async search(input, session) {
         await session.queueFollow(input.domain + "/result");
-        await session.import("https://CDN.discordapp.com:443/attachments/1/2/a.png?hm=signature&ex=expiry", {});
+        const queued = await session.import("https://CDN.discordapp.com:443/attachments/1/2/a.png?hm=signature&ex=expiry", {});
+        const status = await queued.status();
+        if (status.state !== "failed" || status.succeeded || status.error !== "fixture failure")
+            throw new Error("Unexpected import status " + JSON.stringify(status));
     }
 }
 )js";
@@ -226,9 +233,48 @@ export default class Fixture {
 	EXPECT_TRUE(
 		std::ranges::any_of(
 			stats,
-			[]( const auto& snapshot ) { return snapshot[ "import_queue" ][ "item_ids" ][ 0 ].asInt() == 42; } ) );
+			[]( const auto& snapshot )
+			{ return snapshot[ "import_queue" ][ "active_item_ids" ][ 0 ].asInt() == 42; } ) );
 	EXPECT_EQ( stats.back()[ "queued_items" ].asInt(), 0 );
 	EXPECT_EQ( stats.back()[ "active_items" ].asInt(), 0 );
+}
+
+TEST( Downloader, RunsQueuedImportsAtTheSameTime )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	folly::CPUThreadPoolExecutor pool { 2 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const Downloader downloader {
+		IDHAN_TEST_PARSER_DIR, js::JSExecutors { folly::SerialExecutor::create( work ), work }
+	};
+	const auto host { std::make_shared< RecordingHost >() };
+	Session session { downloader };
+	int running {};
+	int most_running {};
+	const auto importEntry = [ & ]( const SessionUrlID item )
+	{
+		return SessionEntry {
+			.url = "https://fixture.test/file",
+			.host = host,
+			.complete = []( folly::Try< bool > ) -> folly::coro::Task<> { co_return; },
+			.source = Session::Source::root,
+			.start = [ & ]() -> folly::coro::Task< bool >
+			{
+				most_running = std::max( most_running, ++running );
+				co_await folly::coro::sleep( std::chrono::milliseconds { 50 } );
+				--running;
+				co_return false;
+			},
+			.url_import = UrlImport { { .url = "https://fixture.test/file" }, {}, {} },
+			.item_id = item
+		};
+	};
+
+	folly::coro::blockingWait( session.enqueue( importEntry( 1 ) ) );
+	folly::coro::blockingWait( session.enqueue( importEntry( 2 ) ) );
+	folly::coro::blockingWait( session.drain() );
+
+	EXPECT_EQ( most_running, 2 );
 }
 
 TEST( Downloader, SkipsRecognizedUrlsWithoutAGenerator )

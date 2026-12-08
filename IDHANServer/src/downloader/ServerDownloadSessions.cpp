@@ -1,6 +1,7 @@
 #include "ServerDownloadSessions.hpp"
 
 #include <folly/OperationCancelled.h>
+#include <folly/ScopeGuard.h>
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include "db/downloadSessions.hpp"
 #include "db/downloaderUserAgents.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
+#include "idhan/downloader/session/QueuedImport.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "logging/log.hpp"
 #include "urls/UrlNormalization.hpp"
@@ -447,6 +449,24 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	std::optional< UrlImport > url_import;
 	if ( !work.url_import.isNull() ) url_import = readUrlImport( work.url, work.url_import );
 
+	auto queued { url_import ? std::make_shared< QueuedImport >() : nullptr };
+	if ( queued )
+	{
+		const std::lock_guard lock { m_imports_mutex };
+		m_imports.insert_or_assign( work.id, queued );
+	}
+
+	auto release { folly::makeGuard(
+		[ this, item = work.id, queued ]
+		{
+			if ( !queued ) return;
+
+			queued->settle( { .state = ImportState::canceled } );
+			const std::lock_guard lock { m_imports_mutex };
+			const auto tracked { m_imports.find( item ) };
+			if ( tracked != m_imports.end() && tracked->second == queued ) m_imports.erase( tracked );
+		} ) };
+
 	const auto source { work.parent && !url_import ? Session::Source::follow : Session::Source::root };
 	const auto active { m_active.find( work.session ) };
 	const bool subscription_check { active != m_active.end() && active->second.subscription_check };
@@ -458,8 +478,11 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		work.session,
 		work.id,
 		[ this, session = std::weak_ptr { session }, id = work.session, parent = work.id ](
-			std::string child, Json::Value tags, Json::Value import_request )
-		{ return follow( session, id, parent, std::move( child ), std::move( tags ), std::move( import_request ) ); },
+			std::string child, Json::Value tags )
+		{ return follow( session, id, parent, std::move( child ), std::move( tags ) ); },
+		[ this, session = std::weak_ptr { session }, id = work.session, parent = work.id ](
+			std::string child, Json::Value tags, Json::Value url_import )
+		{ return queueImport( session, id, parent, std::move( child ), std::move( tags ), std::move( url_import ) ); },
 		std::move( work.tags ),
 		subscription_check,
 		[ stage, progress = std::move( progress ) ]( const std::string_view type, Json::Value data )
@@ -484,12 +507,13 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		[ this,
 		  id = work.session,
 		  entry = work.id,
-		  is_import = url_import.has_value(),
+		  queued,
+		  release = std::move( release ),
 		  stage,
 		  operation = std::move( operation ) ]( folly::Try< bool > result )
 		{
 			return finish(
-				id, entry, is_import, operation, stage->load( std::memory_order_relaxed ), std::move( result ) );
+				id, entry, queued, operation, stage->load( std::memory_order_relaxed ), std::move( result ) );
 		}
 	};
 	return {
@@ -506,13 +530,15 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			  spellings = std::move( spellings ),
 			  kind,
 			  stage,
-			  is_import = url_import.has_value() ]() -> runtime::Task< bool >
+			  queued ]() -> runtime::Task< bool >
 		{
 			stage->store( "starting", std::memory_order_relaxed );
 			const auto start { co_await db::startDownloadWork( m_db, session_id, item_id, spellings ) };
 
 			if ( start == db::DownloadWorkStart::skipped )
 			{
+				if ( queued ) queued->settle( { .state = ImportState::skipped } );
+
 				Json::Value data;
 				data[ "status" ] = "skipped";
 				notifyProgress( downloadProgress( session_id, item_id ), "item.finished", std::move( data ) );
@@ -520,7 +546,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 
 			if ( start != db::DownloadWorkStart::started ) co_return false;
 
-			stage->store( is_import ? "downloading" : "routing", std::memory_order_relaxed );
+			stage->store( queued ? "downloading" : "routing", std::memory_order_relaxed );
 			Json::Value data;
 			data[ "kind" ] = kind;
 			if ( parent ) data[ "parent_id" ] = *parent;
@@ -528,11 +554,27 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			co_return true;
 		},
 		.url_import = std::move( url_import ),
-		.item_id = work.id
+		.item_id = work.id,
+		.queued = queued
 	};
 }
 
 runtime::Task<> ServerDownloadSessions::follow(
+	std::weak_ptr< Session > session,
+	const DownloadSessionID id,
+	const SessionUrlID parent,
+	std::string url,
+	Json::Value tags )
+{
+	auto active { session.lock() };
+	if ( !active ) throw std::logic_error { "The download session has ended" };
+
+	auto child { co_await db::addFollowedDownloadUrl( m_db, id, parent, std::move( url ), std::move( tags ), Json::Value {} )
+	};
+	if ( child ) co_await active->enqueue( makeEntry( active, std::move( *child ) ) );
+}
+
+runtime::Task< std::shared_ptr< QueuedImport > > ServerDownloadSessions::queueImport(
 	std::weak_ptr< Session > session,
 	const DownloadSessionID id,
 	const SessionUrlID parent,
@@ -543,22 +585,50 @@ runtime::Task<> ServerDownloadSessions::follow(
 	auto active { session.lock() };
 	if ( !active ) throw std::logic_error { "The download session has ended" };
 
-	auto child { co_await db::addFollowedDownloadUrl(
-		m_db, id, parent, std::move( url ), std::move( tags ), std::move( url_import ) ) };
-	if ( child ) co_await active->enqueue( makeEntry( active, std::move( *child ) ) );
+	auto child { co_await db::addFollowedDownloadUrl( m_db, id, parent, url, std::move( tags ), url_import ) };
+	if ( child )
+	{
+		auto entry { makeEntry( active, std::move( *child ) ) };
+		auto queued { entry.queued };
+		co_await active->enqueue( std::move( entry ) );
+		co_return queued;
+	}
+
+	auto existing { co_await db::followedUrlImport( m_db, parent, url, url_import ) };
+	if ( existing )
+	{
+		const std::lock_guard lock { m_imports_mutex };
+		if ( const auto tracked { m_imports.find( existing->id ) }; tracked != m_imports.end() )
+			co_return tracked->second;
+	}
+
+	const bool unfinished_at_lookup { existing && ( existing->status == "pending" || existing->status == "active" ) };
+	if ( unfinished_at_lookup ) existing = co_await db::followedUrlImport( m_db, parent, std::move( url ), url_import );
+
+	if ( !existing ) co_return QueuedImport::settled( { .state = ImportState::canceled } );
+
+	const auto& status { existing->status };
+	const auto state {
+		status == "completed"    ? ImportState::completed :
+		status == "skipped"      ? ImportState::skipped :
+		status == "failed_error" ? ImportState::failed :
+								   ImportState::canceled
+	};
+	auto error { state == ImportState::failed ? std::move( existing->error_message ) : std::nullopt };
+	co_return QueuedImport::settled( { .state = state, .error = std::move( error ) } );
 }
 
 runtime::Task<> ServerDownloadSessions::finish(
 	const DownloadSessionID session,
 	const SessionUrlID item,
-	const bool is_import,
+	std::shared_ptr< QueuedImport > queued,
 	const std::string_view operation,
 	const std::string_view stage,
 	folly::Try< bool > result )
 {
 	try
 	{
-		if ( m_stopping && is_import && result.hasException()
+		if ( m_stopping && queued && result.hasException()
 		     && result.exception().is_compatible_with< folly::OperationCancelled >() )
 		{
 			co_await db::requeueDownloadWork( m_db, session, item );
@@ -582,6 +652,11 @@ runtime::Task<> ServerDownloadSessions::finish(
 
 		if ( const auto saved { co_await db::finishDownloadWork( m_db, session, item, std::move( error ) ) }; saved )
 		{
+			if ( queued )
+				queued->settle(
+					saved->error ? ImportStatus { .state = ImportState::failed, .error = saved->error } :
+								   ImportStatus { .state = ImportState::completed } );
+
 			const auto progress { downloadProgress( session, item ) };
 			if ( saved->error )
 			{

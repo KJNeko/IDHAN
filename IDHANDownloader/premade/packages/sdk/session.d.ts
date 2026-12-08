@@ -4,6 +4,19 @@ export interface ImportOutcome {
 	readonly existing: boolean;
 }
 
+export interface ImportStatus {
+	readonly state: "completed" | "failed" | "skipped" | "canceled";
+	/** True only for "completed". */
+	readonly succeeded: boolean;
+	readonly error?: string;
+}
+
+/** A URL import the host has accepted; it downloads and imports independently of the parser. */
+export interface QueuedImport {
+	/** Resolves once the import has finished, whatever the outcome. */
+	status(): Promise<ImportStatus>;
+}
+
 export interface RequestOptions extends FileRequest {
 	responseType: "text";
 	/** Return HTTP error responses to the caller, including a discovery probe's expected 404. */
@@ -105,6 +118,6 @@ export interface Session extends DomainContext {
 
 	import(file: Blob | ImportableFile, metadata: FileImport): Promise<ImportOutcome>;
 
-	/** Resolves when the server accepts a URL for download and import. */
-	import(file: string | FileRequest, metadata: FileImport): Promise<void>;
+	/** Resolves when the host accepts the URL for download and import; await status() on the result to wait for the import itself. */
+	import(file: string | FileRequest, metadata: FileImport): Promise<QueuedImport>;
 }

@@ -2,7 +2,7 @@ import {decode} from "he";
 import * as validation from "../packages/sdk/validation.js";
 import {applyOptions, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
-import type {DomainContext, Session} from "../packages/sdk/session.js";
+import type {DomainContext, QueuedImport, Session} from "../packages/sdk/session.js";
 import type {URLClassDefinition, URLClassPolicy} from "../packages/sdk/url-class.js";
 import {collectHttpUrls} from "../packages/sdk/urls.js";
 
@@ -372,7 +372,7 @@ async function importPosts(
 	auth: Credentials,
 	posts: readonly Post[],
 	followSource: boolean,
-): Promise<void> {
+): Promise<QueuedImport[]> {
 	const names = [...new Set(posts.flatMap(tagNames))];
 	const types = await tagTypes(
 		context,
@@ -381,6 +381,7 @@ async function importPosts(
 		names
 	);
 
+	const queued: QueuedImport[] = [];
 	const failures: unknown[] = [];
 	for (const post of posts) {
 		const id = String(post.id);
@@ -416,13 +417,15 @@ async function importPosts(
 			} as const;
 
 		try {
-			await context.import({url: file.href, referer: source.href}, options);
+			queued.push(await context.import({url: file.href, referer: source.href}, options));
 		} catch (error) {
 			failures.push(new Error(`Could not queue Gelbooru post ${id}: ${String(error)}`, {cause: error}));
 		}
 	}
 	if (failures.length > 0)
 		throw new AggregateError(failures, String(failures[0]));
+
+	return queued;
 }
 
 @parser(
@@ -520,7 +523,7 @@ export default class Gelbooru {
 			const posts = records(body, "post");
 			before = olderPostCursor(posts, before);
 			const unseen = session.isSubscription ? await unseenPosts(session, site, posts) : posts;
-			await importPosts(
+			const queued = await importPosts(
 				session,
 				site,
 				auth,
@@ -541,6 +544,8 @@ export default class Gelbooru {
 			if (this.pageLimit !== 0 && page + 1 >= this.pageLimit) {
 				return;
 			}
+
+			await Promise.all(queued.map(entry => entry.status()));
 		}
 	}
 

@@ -174,6 +174,18 @@ enum class DownloadWorkStart
 	std::string url,
 	Json::Value tags,
 	Json::Value url_import );
+struct FollowedUrlImport
+{
+	SessionUrlID id;
+	std::string status;
+	std::optional< std::string > error_message;
+};
+
+[[nodiscard]] runtime::Task< std::optional< FollowedUrlImport > > followedUrlImport(
+	DBContext& db,
+	SessionUrlID parent,
+	std::string url,
+	const Json::Value& url_import );
 [[nodiscard]] runtime::Task< std::expected< PendingDownloadWork, RetryDownloadWorkError > > retryDownloadWork(
 	DBContext& db,
 	DownloadSessionID session,

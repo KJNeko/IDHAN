@@ -12,6 +12,7 @@
 #include "JsonBridge.hpp"
 #include "ParserHost.hpp"
 #include "ParserSite.hpp"
+#include "QueuedImport.hpp"
 #include "SessionRequests.hpp"
 #include "SessionValues.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
@@ -239,15 +240,16 @@ js::JSValueHandle ParserSession::downloadFile(
 	return js::startPromise( context, std::move( task ) );
 }
 
-static folly::coro::Task<> submitUrlImport(
+static folly::coro::Task< std::shared_ptr< QueuedImport > > submitUrlImport(
 	std::shared_ptr< network::NetworkContext > network,
 	std::shared_ptr< ParserHost > host,
 	UrlImport job )
 {
-	if ( co_await host->queueUrlImport( job ) ) co_return;
+	if ( auto queued { co_await host->queueUrlImport( job ) } ) co_return queued;
 
 	const auto& cancellation { co_await folly::coro::co_current_cancellation_token };
 	co_await importUrl( std::move( network ), std::move( host ), std::move( job ), cancellation );
+	co_return QueuedImport::settled( { .state = ImportState::completed } );
 }
 
 js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValueHandle metadata ) const

@@ -28,6 +28,8 @@ enum class SessionSource
 	follow
 };
 
+class QueuedImport;
+
 struct SessionEntry
 {
 	std::string url;
@@ -40,6 +42,7 @@ struct SessionEntry
 	std::move_only_function< folly::coro::Task< bool >() > start {};
 	std::optional< UrlImport > url_import {};
 	std::optional< SessionUrlID > item_id {};
+	std::shared_ptr< QueuedImport > queued {};
 };
 
 struct ParserQueue;
@@ -69,7 +72,9 @@ class Session
 	[[nodiscard]] bool canStart( const SessionEntry& entry ) const noexcept;
 	folly::coro::Task<> enqueueOnExecutor( SessionEntry entry );
 	folly::coro::Task<> drainOnExecutor();
+	folly::coro::Task<> runEntry( SessionEntry entry, bool has_parser );
 	folly::coro::Task<> runQueue( bool has_parser, ParserQueue& queue, std::size_t& running );
+	folly::coro::Task<> runImport( SessionEntry entry, Queues& queues );
 
   public:
 

@@ -7,10 +7,12 @@
 #include <expected>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "IDHANTypes.hpp"
@@ -29,6 +31,7 @@ namespace idhan::downloader
 
 struct ServerParserValues;
 class DownloaderStats;
+class QueuedImport;
 
 enum class AddDownloadWorkError
 {
@@ -59,6 +62,8 @@ class ServerDownloadSessions
 	Downloader m_downloader;
 	std::shared_ptr< ServerParserValues > m_values;
 	std::shared_ptr< DownloaderStats > m_stats;
+	std::mutex m_imports_mutex {};
+	std::unordered_map< SessionUrlID, std::shared_ptr< QueuedImport > > m_imports {};
 	folly::coro::AsyncScope m_work;
 	std::map< DownloadSessionID, ActiveSession > m_active;
 	bool m_stopping {};
@@ -87,12 +92,18 @@ class ServerDownloadSessions
 		DownloadSessionID id,
 		SessionUrlID parent,
 		std::string url,
+		Json::Value tags );
+	runtime::Task< std::shared_ptr< QueuedImport > > queueImport(
+		std::weak_ptr< Session > session,
+		DownloadSessionID id,
+		SessionUrlID parent,
+		std::string url,
 		Json::Value tags,
 		Json::Value url_import );
 	runtime::Task<> finish(
 		DownloadSessionID session,
 		SessionUrlID item,
-		bool is_import,
+		std::shared_ptr< QueuedImport > queued,
 		std::string_view operation,
 		std::string_view stage,
 		folly::Try< bool > result );

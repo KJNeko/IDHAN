@@ -591,6 +591,34 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	};
 }
 
+runtime::Task< std::optional< FollowedUrlImport > > followedUrlImport(
+	DBContext& db,
+	const SessionUrlID parent,
+	std::string url,
+	const Json::Value& url_import )
+{
+	DBBindings bindings;
+	bindings.bind( parent );
+	bindings.bind( std::move( url ) );
+	bindings.bind( Json::writeString( Json::StreamWriterBuilder {}, url_import ) );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+				SELECT session_url_id, status::text, error_message
+				FROM session_urls_status
+				WHERE parent_id = $1 AND md5(url) = md5($2) AND url = $2
+				  AND url_import IS NOT NULL AND md5(url_import::text) = md5($3::jsonb::text)
+			)SQL",
+				std::move( bindings ) )
+			.rows< SessionUrlID, std::string, std::optional< std::string > >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	auto [ id, status, error ] { rows.row( 0 ) };
+	co_return FollowedUrlImport { id, std::move( status ), std::move( error ) };
+}
+
 static runtime::Task< bool > sessionsHaveNoPendingWork( DBTransaction& transaction, DBBindings sessions )
 {
 	const auto rows {
