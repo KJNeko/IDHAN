@@ -167,6 +167,8 @@ export function useDownloaderStats(): DownloaderStats | null {
 	const [stats, setStats] = useState<DownloaderStats | null>(null);
 
 	useEffect(() => watchEvents({
+		onOpen: () => setStats(null),
+		onError: () => setStats(null),
 		onEvent: ({type, payload}) => {
 			if (type === 'downloader.stats') setStats(parseDownloaderStats(payload));
 		},

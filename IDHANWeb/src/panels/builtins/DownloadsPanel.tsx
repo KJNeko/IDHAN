@@ -45,6 +45,23 @@ const REFRESH_DELAY_MS = 750;
 
 type StatusFilter = 'all' | keyof typeof ITEM_STATUS;
 
+const SESSION_STATUS = {
+	running: {label: 'Running', tone: 'active', rank: 0},
+	errored: {label: 'Errored', tone: 'bad', rank: 1},
+	idle: {label: 'Idle', tone: 'neutral', rank: 2},
+};
+
+export function orderSessions(
+	sessions: readonly DownloadSessionStatus[],
+	liveSessions?: ReadonlyMap<number, SessionQueueStats>,
+) {
+	return sessions.map((session) => {
+		const active = liveSessions?.has(session.id) ?? session.active;
+		const status = active ? SESSION_STATUS.running : session.failed > 0 ? SESSION_STATUS.errored : SESSION_STATUS.idle;
+		return {session, active, status};
+	}).sort((left, right) => left.status.rank - right.status.rank || right.session.id - left.session.id);
+}
+
 export function sessionCounts(session: DownloadSessionStatus): string[] {
 	const counts = [
 		[session.running, 'running'],
@@ -516,8 +533,9 @@ function SessionErrors({session, refreshToken}: { session: DownloadSessionStatus
 	);
 }
 
-function SessionDetail({session, queues, refreshToken, liveStages, generators, storage, onChanged, host}: {
+function SessionDetail({session, active, queues, refreshToken, liveStages, generators, storage, onChanged, host}: {
 	session: DownloadSessionStatus;
+	active: boolean;
 	queues: SessionQueueStats | undefined;
 	refreshToken: number;
 	liveStages: ReadonlyMap<number, string>;
@@ -579,7 +597,7 @@ function SessionDetail({session, queues, refreshToken, liveStages, generators, s
 					Show {recordCount.toLocaleString()} records
 				</button>
 				<button type="button" onClick={() => void rename()}>Rename</button>
-				<button type="button" disabled={session.active} onClick={() => void remove()}>Delete</button>
+				<button type="button" disabled={active} onClick={() => void remove()}>Delete</button>
 				<button type="button" aria-pressed={showErrors} onClick={() => setShowErrors((shown) => !shown)}>
 					{showErrors ? 'Hide errors' : 'Show errors'}
 				</button>
@@ -604,7 +622,7 @@ function SessionDetail({session, queues, refreshToken, liveStages, generators, s
 function DownloadsPanel({host}: PanelProps) {
 	const storage = useImportStorage(host);
 	const [sessions, setSessions] = useState<DownloadSessionStatus[] | null>(null);
-	const [showSubscriptions, setShowSubscriptions] = useState(false);
+	const [showSubscriptions, setShowSubscriptions] = useState(true);
 	const [generators, setGenerators] = useState<DownloaderGenerator[]>([]);
 	const [openIds, setOpenIds] = useState<ReadonlySet<number>>(new Set());
 	const [refreshTokens, setRefreshTokens] = useState<ReadonlyMap<number, number>>(new Map());
@@ -691,10 +709,8 @@ function DownloadsPanel({host}: PanelProps) {
 		refreshSession(sessionId);
 	}
 
-	const ordered = useMemo(() => (sessions ?? []).toSorted((left, right) =>
-		Number(right.failed > 0) - Number(left.failed > 0)
-		|| Number(right.active) - Number(left.active)
-		|| right.id - left.id), [sessions]);
+	const liveSessions = stats?.sessions;
+	const ordered = useMemo(() => orderSessions(sessions ?? [], liveSessions), [sessions, liveSessions]);
 	const emptyStages = useMemo(() => new Map<number, string>(), []);
 
 	return (
@@ -716,7 +732,7 @@ function DownloadsPanel({host}: PanelProps) {
 			{sessions?.length === 0 && <p className="empty">No download sessions.</p>}
 
 			<ul className="process-list">
-				{ordered.map((session) => {
+				{ordered.map(({session, active, status}) => {
 					const open = openIds.has(session.id);
 					return (
 						<li className="event" key={session.id}>
@@ -724,8 +740,7 @@ function DownloadsPanel({host}: PanelProps) {
 								<summary>
                                     <span className="summary-title">
                                         <strong>{session.name}</strong>
-                                        <Badge label={session.active ? 'Active' : 'Idle'}
-											   tone={session.active ? 'active' : 'neutral'}/>
+										<Badge label={status.label} tone={status.tone}/>
 										{session.is_subscription && <Badge label="Subscription" tone="neutral"/>}
                                     </span>
 									<Facts>{[`#${session.id}`, ...sessionCounts(session)]}</Facts>
@@ -733,7 +748,8 @@ function DownloadsPanel({host}: PanelProps) {
 								{open && (
 									<SessionDetail
 										session={session}
-										queues={stats?.sessions.get(session.id)}
+										active={active}
+										queues={liveSessions?.get(session.id)}
 										refreshToken={refreshTokens.get(session.id) ?? 0}
 										liveStages={liveStages.get(session.id) ?? emptyStages}
 										generators={generators}

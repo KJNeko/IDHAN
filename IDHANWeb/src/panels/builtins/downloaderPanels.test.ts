@@ -6,7 +6,8 @@ import type {
 	GeneratorParameters,
 	SubscriptionStatus
 } from '../../api/types';
-import {sessionCounts, sessionRecordIds} from './DownloadsPanel';
+import {orderSessions, sessionCounts, sessionRecordIds} from './DownloadsPanel';
+import {parseDownloaderStats} from './downloaderStats';
 import {formatInterval, formatRelativeTime} from './downloaderUi';
 import {expandParameterLines} from './generatorParameters';
 import {addEachLine, isFailing, subscriptionState} from './SubscriptionsPanel';
@@ -23,6 +24,28 @@ const scheduled: SubscriptionStatus = {
 };
 
 describe('download sessions', () => {
+	it('uses live activity to put running sessions before errored and idle sessions', () => {
+		const sessions = [
+			{...idleSession, id: 7},
+			{...idleSession, id: 2, failed: 1},
+			{...idleSession, id: 3, active: true},
+			{...idleSession, id: 4, failed: 1, is_subscription: true},
+			{...idleSession, id: 6, failed: 1},
+		];
+		const live = parseDownloaderStats({sessions: [{session_id: 4, queued_items: 1}]}).sessions;
+		const rows = orderSessions(sessions, live);
+
+		expect(rows.map(({session, active, status}) => [session.id, active, status.label])).toEqual([
+			[4, true, 'Running'],
+			[6, false, 'Errored'],
+			[2, false, 'Errored'],
+			[7, false, 'Idle'],
+			[3, false, 'Idle'],
+		]);
+		expect(orderSessions(sessions)[0]?.session.id).toBe(3);
+		expect(orderSessions(sessions, new Map())[0]?.status.label).toBe('Errored');
+	});
+
 	it('lists only non-zero counts, running first', () => {
 		expect(sessionCounts(idleSession)).toEqual(['No work']);
 		expect(sessionCounts({...idleSession, running: 2, failed: 1, completed: 1200}))
