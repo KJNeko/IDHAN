@@ -12,7 +12,7 @@ import type {
 import type {HostApi, PanelProps} from '../../host/types';
 import {useLayoutStore} from '../../layout/store';
 import {DownloaderRuntime, type SessionQueueStats, SessionQueues, useDownloaderStats} from './downloaderStats';
-import {Badge, errorText, Facts, Time} from './downloaderUi';
+import {Badge, errorText, Facts} from './downloaderUi';
 import {
 	defaultParameters,
 	formatParameters,
@@ -429,68 +429,77 @@ interface TreeContext {
 	canImport: boolean;
 	forceOpen: boolean;
 	expanded: ReadonlySet<number>;
+	selectedId: number | null;
 	toggle: (id: number) => void;
+	select: (node: ItemNode) => void;
 	retry: (item: DownloadSessionItem) => void;
-	showRecords: (label: string, ids: number[]) => void;
 }
 
-function ItemTreeNode({node, context}: { node: ItemNode; context: TreeContext }) {
+export function shortUrl(url: string): string {
+	try {
+		const parsed = new URL(url);
+		return `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
+	} catch {
+		return url;
+	}
+}
+
+function openDownloadUrl(url: string) {
+	window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/** One line per item; click shows the records below it, ctrl-click or double-click opens the URL. */
+function ItemTreeRow({node, depth, context}: { node: ItemNode; depth: number; context: TreeContext }) {
 	const {item, children} = node;
 
 	const status = itemBadge(node);
 	const liveStage = item.status === 'active' ? context.liveStages.get(item.id) : undefined;
 	const hasChildren = children.length > 0;
 	const open = hasChildren && (context.forceOpen || context.expanded.has(item.id));
-	const ownRecords = item.record_ids.length;
-	const records = hasChildren ? subtreeRecordIds(node) : item.record_ids.map((record) => record.record_id);
+	const records = subtreeRecordIds(node);
 	const title = itemTitle(item);
+	const indent = {paddingInlineStart: `${0.35 + depth * 0.85}rem`};
+	const selected = context.selectedId === item.id;
 
 	return (
-		<li className="process tree-node">
-			<div className="process-heading">
-                <span className="tree-title">
-                    {hasChildren ? (
-						<button type="button" className="tree-toggle" aria-expanded={open}
-								aria-label={`${open ? 'Collapse' : 'Expand'} ${title}`}
-								disabled={context.forceOpen} onClick={() => context.toggle(item.id)}>
-							{open ? '▾' : '▸'}
-						</button>
-					) : <span className="tree-toggle" aria-hidden="true"/>}
-					<strong className="truncate" title={title}>{title}</strong>
-                </span>
-				<Badge label={liveStage ?? status.label} tone={status.tone}/>
-			</div>
-			<div className="process-heading tree-indent">
-				<Facts>{[
-					`#${item.id}`,
-					hasChildren && `${node.descendants.toLocaleString()} below`,
-					node.activeBelow > 0 &&
-                    <span className="badge" data-tone="active">{node.activeBelow} running below</span>,
-					node.failedBelow > 0 &&
-                    <span className="badge" data-tone="bad">{node.failedBelow} failed below</span>,
-					ownRecords > 0 && `${ownRecords.toLocaleString()} ${ownRecords === 1 ? 'record' : 'records'}`,
-					item.finished_at !== null && <Time seconds={item.finished_at} prefix="Finished"/>,
-				]}</Facts>
-				<span className="actions">
-                    {records.length > 0 && (
-						<button type="button" onClick={() => context.showRecords(`download item #${item.id}`, records)}>
-							{hasChildren ? `Show ${records.length.toLocaleString()} records` : 'Show records'}
-						</button>
-					)}
-					{RETRYABLE.has(item.status) && (
-						<button type="button" disabled={!context.canImport}
-								onClick={() => context.retry(item)}>Retry</button>
-					)}
-                </span>
-			</div>
-			{item.error_message && <p className="item-error tree-indent">{item.error_message}</p>}
-
-			{open && (
-				<ul className="process-list tree-children">
-					{children.map((child) => <ItemTreeNode key={child.item.id} node={child} context={context}/>)}
-				</ul>
+		<>
+			<li className={`download-tree-row${selected ? ' is-selected' : ''}`} data-tone={status.tone} style={indent}>
+				<button type="button" className="download-tree-twisty" disabled={!hasChildren || context.forceOpen}
+						aria-expanded={hasChildren ? open : undefined}
+						aria-label={`${open ? 'Collapse' : 'Expand'} ${title}`}
+						onClick={() => context.toggle(item.id)}>
+					{hasChildren ? (open ? '▾' : '▸') : '·'}
+				</button>
+				<button type="button" className="download-tree-url" title={title}
+						onClick={(event) => {
+							if (event.ctrlKey && item.url) {
+								openDownloadUrl(item.url);
+								return;
+							}
+							context.select(node);
+						}}
+						onDoubleClick={() => item.url && openDownloadUrl(item.url)}>
+					{item.url ? shortUrl(item.url) : title}
+				</button>
+				{hasChildren && <span className="download-tree-count">{node.descendants.toLocaleString()} below</span>}
+				{records.length > 0 && <span className="download-tree-record">
+					{records.length === 1 ? `#${records[0]}` : `${records.length.toLocaleString()} records`}
+                </span>}
+				<span className="download-tree-state">{liveStage ?? status.label}</span>
+				{RETRYABLE.has(item.status) && (
+					<button type="button" className="download-tree-retry" disabled={!context.canImport}
+							onClick={() => context.retry(item)}>Retry</button>
+				)}
+			</li>
+			{item.error_message && (
+				<li className="download-tree-detail" style={{paddingInlineStart: `${1.7 + depth * 0.85}rem`}}>
+					<pre className="download-tree-error">{item.error_message}</pre>
+				</li>
 			)}
-		</li>
+			{open && children.map((child) => (
+				<ItemTreeRow key={child.item.id} node={child} depth={depth + 1} context={context}/>
+			))}
+		</>
 	);
 }
 
@@ -505,6 +514,7 @@ function SessionItems({session, items, liveStages, canImport, onRetried, host, i
 }) {
 	const [filter, setFilter] = useState(initialFilter);
 	const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+	const [selectedId, setSelectedId] = useState<number | null>(null);
 
 	const roots = useMemo(
 		() => buildItemTree(items, filter === 'all' ? undefined : (item) => item.status === filter),
@@ -530,15 +540,18 @@ function SessionItems({session, items, liveStages, canImport, onRetried, host, i
 		canImport,
 		forceOpen: filter !== 'all',
 		expanded,
+		selectedId,
 		toggle,
+		select: (node) => {
+			setSelectedId(node.item.id);
+			const label = node.item.url ? `download: ${shortUrl(node.item.url)}` : `download item #${node.item.id}`;
+			host.results.set({ids: Int32Array.from(subtreeRecordIds(node)), queryMs: 0, query: [label]});
+			host.selection.set([]);
+		},
 		retry: (item) => {
 			api.downloadSessions.retry(session.id, item.id)
 			.then(onRetried)
 			.catch((caught: unknown) => host.ui.toast(`Retry failed: ${errorText(caught)}`, {kind: 'error'}));
-		},
-		showRecords: (label, ids) => {
-			host.results.set({ids: Int32Array.from(ids), queryMs: 0, query: [label]});
-			host.selection.set([]);
 		},
 	};
 
@@ -563,8 +576,8 @@ function SessionItems({session, items, liveStages, canImport, onRetried, host, i
 			{roots.length === 0 && <p className="empty">
 				{filter === 'all' ? 'No download items yet.' : 'No download items match this filter.'}
             </p>}
-			<ul className="process-list">
-				{roots.map((node) => <ItemTreeNode key={node.item.id} node={node} context={context}/>)}
+			<ul className="download-tree">
+				{roots.map((node) => <ItemTreeRow key={node.item.id} node={node} depth={0} context={context}/>)}
 			</ul>
 		</section>
 	);

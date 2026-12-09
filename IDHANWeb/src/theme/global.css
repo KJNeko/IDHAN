@@ -4106,41 +4106,102 @@ details.event > summary {
     cursor: pointer;
 }
 
-.tree-title {
-    display: inline-flex;
+.download-tree {
+    margin: 0;
+    padding: 0.2rem 0;
+    list-style: none;
+}
+
+.download-tree-row {
+    display: flex;
+    gap: 0.35rem;
     align-items: baseline;
-    gap: .35rem;
+    padding-inline-end: 0.45rem;
     min-width: 0;
 }
 
-.tree-toggle {
-    flex: 0 0 1.4rem;
-    width: 1.4rem;
+.download-tree-row:hover {
+    background: var(--hover);
+}
+
+.download-tree-row.is-selected {
+    background: var(--raised);
+}
+
+.download-tree-twisty {
+    flex: 0 0 1rem;
+    width: 1rem;
     padding: 0;
     border: 0;
     background: none;
     color: var(--secondary);
-    text-align: center;
 }
 
-.tree-toggle:disabled {
+.download-tree-twisty:disabled {
     cursor: default;
+    opacity: 0.5;
 }
 
-.tree-indent {
-    padding-inline-start: 1.75rem;
-}
-
-.tree-children {
-    margin: .4rem 0 0 .7rem;
-    padding-inline-start: .6rem;
-    border-inline-start: 1px solid var(--border);
-}
-
-.tree-children > .process:last-child {
-    padding-bottom: 0;
-}
-
-.process-list > li.tree-node:hover {
+.download-tree-url {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
     background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.download-tree-row.is-selected .download-tree-url {
+    color: var(--accent);
+}
+
+.download-tree-count,
+.download-tree-state {
+    flex: 0 0 auto;
+    color: var(--secondary);
+}
+
+.download-tree-record {
+    flex: 0 0 auto;
+    color: var(--good);
+}
+
+.download-tree-row[data-tone="bad"] .download-tree-state {
+    color: var(--bad);
+}
+
+.download-tree-row[data-tone="good"] .download-tree-state {
+    color: var(--good);
+}
+
+.download-tree-row[data-tone="active"] .download-tree-state {
+    color: var(--accent);
+}
+
+.download-tree-row[data-tone="warn"] .download-tree-state {
+    color: var(--warn);
+}
+
+.download-tree-retry {
+    flex: 0 0 auto;
+    padding: 0 0.35rem;
+}
+
+.download-tree-detail {
+    padding-inline-end: 0.45rem;
+}
+
+.download-tree-error {
+    margin: 0;
+    max-height: 16rem;
+    overflow: auto;
+    color: var(--bad);
+    font: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
 }

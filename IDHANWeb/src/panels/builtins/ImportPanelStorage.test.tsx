@@ -198,6 +198,50 @@ describe('import storage availability', () => {
 	});
 });
 
+describe('download item tree', () => {
+	it('draws one line per item and shows the records below a clicked item', async () => {
+		const store = useLayoutStore.getState();
+		useLayoutStore.setState({addPanel: vi.fn().mockReturnValue('downloads-panel')});
+		const session = {
+			id: 3, name: 'Creator downloads', is_subscription: false, active: false,
+			pending: 0, running: 0, completed: 2, failed: 0, canceled: 0, skipped: 0
+		};
+		const item = (id: number, parent_id: number | null, url: string, records: number[]) => ({
+			id, parent_id, status: 'completed', created_at: 0, finished_at: 0, error_message: null, url,
+			tags: null, generator_invocation: null,
+			record_ids: records.map((record_id) => ({record_id, imported_time: null, existing: null})),
+		});
+		vi.mocked(api.downloadSessions.list).mockResolvedValue([session]);
+		vi.mocked(api.downloadSessions.get).mockResolvedValue({
+			session,
+			items: [item(1, null, 'https://example.test/user/1', []), item(2, 1, 'https://example.test/post/2?p=1', [7])],
+		});
+
+		try {
+			const {container, host} = await mount(storageFetch(() => [{readonly: false}]), downloadsPanel.component);
+			await act(() => openSubscriptionDownloads(session.id, false));
+			await act(async () => {
+			});
+
+			const rows = () => [...container.querySelectorAll('.download-tree-row')];
+			expect(rows().map((row) => row.textContent)).toEqual(['▸example.test/user/11 below#7CompletedRetry']);
+
+			await act(() => container.querySelector<HTMLButtonElement>('.download-tree-twisty')!.click());
+			expect(rows()).toHaveLength(2);
+
+			const child = rows()[1]!.querySelector<HTMLButtonElement>('.download-tree-url')!;
+			expect(child.textContent).toBe('example.test/post/2?p=1');
+			await act(() => child.click());
+			expect(host.results.set).toHaveBeenCalledWith({
+				ids: Int32Array.from([7]), queryMs: 0, query: ['download: example.test/post/2?p=1'],
+			});
+			expect(rows()[1]!.classList.contains('is-selected')).toBe(true);
+		} finally {
+			useLayoutStore.setState({addPanel: store.addPanel});
+		}
+	});
+});
+
 function buttonNamed(container: HTMLElement, name: string): HTMLButtonElement {
 	return [...container.querySelectorAll('button')].find(button => button.textContent === name)!;
 }
