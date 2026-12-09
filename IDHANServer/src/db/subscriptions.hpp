@@ -65,6 +65,7 @@ struct SubscriptionStatus
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
 	bool ready;
+	std::int64_t record_count;
 	std::vector< RecordID > record_ids;
 };
 
@@ -158,7 +159,13 @@ enum class SubscriptionRunRequest
 	DBContext& db,
 	SubscriptionID id,
 	bool force_sync );
-[[nodiscard]] runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBContext& db );
+[[nodiscard]] runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
+	DBContext& db,
+	bool include_records = true,
+	std::optional< std::vector< SubscriptionID > > affected = std::nullopt );
+[[nodiscard]] runtime::Task< std::optional< std::vector< RecordID > > > subscriptionRecords(
+	DBContext& db,
+	SubscriptionID id );
 [[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionError > > > subscriptionErrors(
 	DBContext& db,
 	SubscriptionID id );

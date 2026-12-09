@@ -68,6 +68,7 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 			co_await transaction.commit();
 			if ( failure )
 			{
+				subscriptionChanged( due->id );
 				Json::Value data;
 				describeSubscription( data, due->generator, due->parameters );
 				data[ "stage" ] = "preparing";
@@ -203,7 +204,11 @@ runtime::Task< db::SubscriptionRunRequest > ServerDownloadSessions::requestSubsc
 	if ( m_stopping ) co_return db::SubscriptionRunRequest::unavailable;
 
 	const auto result { co_await db::requestSubscriptionRun( m_db, id, force_sync ) };
-	if ( result == db::SubscriptionRunRequest::accepted ) m_subscription_wake.requestCancellation();
+	if ( result == db::SubscriptionRunRequest::accepted )
+	{
+		subscriptionChanged( id );
+		m_subscription_wake.requestCancellation();
+	}
 	co_return result;
 }
 

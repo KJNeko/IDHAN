@@ -414,8 +414,41 @@ runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
 	co_return exists ? SubscriptionRunRequest::disabled : SubscriptionRunRequest::missing;
 }
 
-runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBContext& db )
+runtime::Task< std::optional< std::vector< RecordID > > > subscriptionRecords( DBContext& db, const SubscriptionID id )
 {
+	DBBindings bindings;
+	bindings.bind( id );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+			SELECT ARRAY(
+			    SELECT log.record_id FROM subscriptions_log AS log
+			    WHERE log.subscription_id = s.subscription_id AND log.record_id IS NOT NULL
+			    UNION
+			    SELECT result.record_id FROM session_urls_status AS work
+			    JOIN session_url_records AS result USING (session_url_id)
+			    WHERE work.session_id = s.session_id
+			    ORDER BY record_id
+			)
+			FROM subscriptions AS s WHERE s.subscription_id = $1
+		)SQL",
+				std::move( bindings ) )
+			.rows< std::vector< RecordID > >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
+	DBContext& db,
+	const bool include_records,
+	std::optional< std::vector< SubscriptionID > > affected )
+{
+	DBBindings bindings;
+	bindings.bind( include_records );
+	bindings.bind( std::move( affected ) );
 	const auto rows {
 		co_await db
 			.query(
@@ -429,21 +462,27 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 		       g.enabled, s.subscription_id, s.values::text, s.enabled AND g.enabled,
 		       s.dead, s.run_requested, s.initial_sync_complete, floor(extract(epoch FROM s.next_run_at))::bigint,
 		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error, ({}) IS TRUE,
-		       ARRAY(
-		           SELECT logged.record_id
-		           FROM subscriptions_log AS logged
-		           WHERE logged.subscription_id = s.subscription_id AND logged.record_id IS NOT NULL
-		           UNION
-		           SELECT linked.record_id
-		           FROM session_urls_status AS work
-		           JOIN session_url_records AS linked USING (session_url_id)
-		           WHERE work.session_id = s.session_id
-		           ORDER BY record_id
-		       )
+		       records.record_count, records.record_ids
 		FROM subscription_groups AS g LEFT JOIN subscriptions AS s USING (subscription_group_id)
+		LEFT JOIN LATERAL (
+		    SELECT count(*)::bigint AS record_count,
+		           CASE WHEN $1::boolean THEN array_agg(record_id ORDER BY record_id) END AS record_ids
+		    FROM (
+		        SELECT logged.record_id
+		        FROM subscriptions_log AS logged
+		        WHERE logged.subscription_id = s.subscription_id AND logged.record_id IS NOT NULL
+		        UNION
+		        SELECT linked.record_id
+		        FROM session_urls_status AS work
+		        JOIN session_url_records AS linked USING (session_url_id)
+		        WHERE work.session_id = s.session_id
+		    ) AS linked_records
+		) AS records ON true
+		WHERE $2::integer[] IS NULL OR s.subscription_id = ANY ($2)
 		ORDER BY g.subscription_group_id, s.subscription_id
 	)SQL",
-					readySubscription ) )
+					readySubscription ),
+				std::move( bindings ) )
 			.rows<
 				SubscriptionGroupID,
 				std::string,
@@ -466,7 +505,8 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				std::optional< std::int64_t >,
 				std::optional< std::string >,
 				bool,
-				std::vector< RecordID > >()
+				std::int64_t,
+				std::optional< std::vector< RecordID > > >()
 	};
 	std::vector< SubscriptionGroupStatus > groups;
 	for ( auto
@@ -491,6 +531,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	        finished,
 	        error,
 	        ready,
+	        record_count,
 	        record_ids ] : rows )
 	{
 		if ( groups.empty() || groups.back().id != group_id )
@@ -521,7 +562,8 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 			  .last_finished_at = finished,
 			  .last_error = std::move( error ),
 			  .ready = ready,
-			  .record_ids = std::move( record_ids ) } );
+			  .record_count = record_count,
+			  .record_ids = std::move( record_ids ).value_or( std::vector< RecordID > {} ) } );
 	}
 
 	co_return groups;

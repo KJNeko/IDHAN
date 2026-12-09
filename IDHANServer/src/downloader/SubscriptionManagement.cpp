@@ -45,7 +45,9 @@ runtime::Task< SubscriptionGroupID > ServerDownloadSessions::createSubscriptionG
 	requireName( group.name );
 	requireSubscriptionOrigin( group.generator, group.origin );
 
-	co_return co_await db::createSubscriptionGroup( m_db, std::move( group ) );
+	const auto id { co_await db::createSubscriptionGroup( m_db, std::move( group ) ) };
+	subscriptionGroupsChanged();
+	co_return id;
 }
 
 runtime::Task< bool > ServerDownloadSessions::updateSubscriptionGroup(
@@ -72,7 +74,11 @@ runtime::Task< bool > ServerDownloadSessions::updateSubscriptionGroupOnExecutor(
 
 	const bool enabling { changes.enabled.value_or( false ) };
 	const bool updated { co_await db::updateSubscriptionGroup( m_db, id, std::move( changes ) ) };
-	if ( updated && enabling ) m_subscription_wake.requestCancellation();
+	if ( updated )
+	{
+		subscriptionGroupsChanged();
+		if ( enabling ) m_subscription_wake.requestCancellation();
+	}
 
 	co_return updated;
 }
@@ -85,7 +91,9 @@ runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSubscriptionG
 runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSubscriptionGroupOnExecutor(
 	const SubscriptionGroupID id )
 {
-	co_return co_await db::deleteSubscriptionGroup( m_db, id, runningSubscriptionsOnExecutor() );
+	const auto removed { co_await db::deleteSubscriptionGroup( m_db, id, runningSubscriptionsOnExecutor() ) };
+	if ( removed == db::DownloadRemoval::removed ) subscriptionGroupsChanged( true );
+	co_return removed;
 }
 
 runtime::Task< std::optional< SubscriptionID > > ServerDownloadSessions::addSubscription(
@@ -107,7 +115,11 @@ runtime::Task< std::optional< SubscriptionID > > ServerDownloadSessions::addSubs
 
 	auto values { subscriptionParametersJson( *target, parameters ) };
 	const auto id { co_await db::createSubscription( m_db, group, std::move( values ), enabled ) };
-	if ( id && enabled ) m_subscription_wake.requestCancellation();
+	if ( id )
+	{
+		subscriptionChanged( *id );
+		if ( enabled ) m_subscription_wake.requestCancellation();
+	}
 
 	co_return id;
 }
@@ -139,7 +151,11 @@ runtime::Task< db::SubscriptionChange > ServerDownloadSessions::updateSubscripti
 		co_await db::updateSubscription( m_db, id, std::move( changes ), runningSubscriptionsOnExecutor() )
 	};
 	const bool may_run_sooner { parameters || enabled.value_or( false ) };
-	if ( result == db::SubscriptionChange::applied && may_run_sooner ) m_subscription_wake.requestCancellation();
+	if ( result == db::SubscriptionChange::applied )
+	{
+		subscriptionChanged( id );
+		if ( may_run_sooner ) m_subscription_wake.requestCancellation();
+	}
 
 	co_return result;
 }
@@ -151,7 +167,9 @@ runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSubscription(
 
 runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSubscriptionOnExecutor( const SubscriptionID id )
 {
-	co_return co_await db::deleteSubscription( m_db, id, runningSubscriptionsOnExecutor() );
+	const auto removed { co_await db::deleteSubscription( m_db, id, runningSubscriptionsOnExecutor() ) };
+	if ( removed == db::DownloadRemoval::removed ) subscriptionGroupsChanged( true );
+	co_return removed;
 }
 
 } // namespace idhan::downloader

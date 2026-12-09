@@ -14,6 +14,7 @@
 #include "idhan/http/request/PathValidation.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
 #include "idhan/http/routing/RouteSpec.hpp"
+#include "idhan/http/streaming/SSEEventHub.hpp"
 
 namespace idhan::downloader
 {
@@ -136,6 +137,7 @@ struct SubscriptionStatusResponse
 	bool pending;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
+	std::int64_t record_count;
 	std::vector< RecordID > record_ids;
 };
 
@@ -321,6 +323,18 @@ listDownloaderSessionUrls( db::DBContext& db, http::RequestContext context );
 http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > >
 listDownloaderSessionErrors( db::DBContext& db, http::RequestContext context );
 
+struct LookupDownloadItemsRequest
+{
+	[[= http::Minimum { 1 }]] std::vector< SessionUrlID > ids;
+};
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/session/{id}/items/lookup"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Retrieves selected download work items in a batch."}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionWorkResponse > > > lookupDownloaderSessionItems(
+	db::DBContext& db, http::RequestContext context, http::JsonBody< LookupDownloadItemsRequest > body );
+
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/downloader/session/{id}/urls/{url_id}"}]]
 [[= http::Group{"Downloader"}]]
 [[= http::Description{"Returns a session work item, including its status, completion time, error, and record IDs. Timestamps are Unix seconds."}]]
@@ -373,10 +387,31 @@ http::HTTPTask< http::JsonResult< OAuthAttemptResponse > > startDownloaderOAuth(
 http::HTTPTask< http::JsonResult< OAuthCompleteResponse > > completeDownloaderOAuth(
 	http::RequestContext context, http::JsonBody< CompleteOAuthRequest > body );
 
+struct ListSubscriptionsQuery
+{
+	bool include_records { true };
+};
+
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions"}]]
 [[= http::Group{"Subscriptions"}]]
-[[= http::Description{"Lists saved subscription groups by group ID. Each item includes download session status, scheduling status, and record IDs linked by the subscription. Timestamps are Unix seconds."}]]
-http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > listSubscriptions( db::DBContext& db );
+[[= http::Description{"Lists subscription groups with scheduling status and record counts. Set include_records to false to omit the record IDs."}]]
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > listSubscriptions(
+	db::DBContext& db, http::Query< ListSubscriptionsQuery > query );
+
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions/{subscription_id}/records"}]]
+[[= http::Group{"Subscriptions"}]]
+[[= http::Description{"Lists the distinct records linked by a subscription."}]]
+[[= http::Validation< http::validation::PositiveInteger< SubscriptionID > >{"subscription_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > listSubscriptionRecords(
+	db::DBContext& db, http::RequestContext context );
+
+[[nodiscard]] runtime::Task< http::SSEInitialEvent > downloadListsEvent(
+	db::DBContext& db,
+	bool replace_sessions,
+	std::vector< DownloadSessionID > sessions,
+	bool replace_groups,
+	std::vector< SubscriptionID > subscriptions );
 
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions/{subscription_id}/errors"}]]
 [[= http::Group{"Subscriptions"}]]

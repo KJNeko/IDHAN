@@ -226,11 +226,13 @@ template < typename Connection >
 static runtime::Task< std::vector< DownloadSessionStatus > > readSessionStatus(
 	Connection& db,
 	const std::optional< DownloadSessionID > id,
-	const bool show_subs )
+	const bool show_subs,
+	std::optional< std::vector< DownloadSessionID > > affected = std::nullopt )
 {
 	DBBindings bindings;
 	bindings.bind( id );
 	bindings.bind( show_subs );
+	bindings.bind( std::move( affected ) );
 	const auto rows {
 		co_await db
 			.query(
@@ -246,6 +248,7 @@ static runtime::Task< std::vector< DownloadSessionStatus > > readSessionStatus(
 				LEFT JOIN session_urls_status AS work ON work.session_id = sessions.session_id
 				WHERE ($1::integer IS NULL OR sessions.session_id = $1)
 				  AND ($2::boolean OR NOT sessions.subscription)
+					  AND ($3::integer[] IS NULL OR sessions.session_id = ANY ($3))
 				GROUP BY sessions.session_id
 				ORDER BY sessions.session_id
 			)SQL",
@@ -274,10 +277,17 @@ runtime::Task< std::vector< DownloadSessionStatus > > downloadSessionStatus( DBC
 	co_return co_await readSessionStatus( db, std::nullopt, show_subs );
 }
 
+runtime::Task< std::vector< DownloadSessionStatus > > downloadSessionStatuses(
+	DBContext& db,
+	std::vector< DownloadSessionID > ids )
+{
+	co_return co_await readSessionStatus( db, std::nullopt, true, std::move( ids ) );
+}
+
 static runtime::Task< std::vector< DownloadSessionWorkStatus > > readDownloadSessionWork(
 	DBTransaction& transaction,
 	const DownloadSessionID id,
-	const std::optional< SessionUrlID > filter )
+	const std::optional< std::vector< SessionUrlID > >& filter )
 {
 	DBBindings bindings;
 	bindings.bind( id );
@@ -299,7 +309,7 @@ static runtime::Task< std::vector< DownloadSessionWorkStatus > > readDownloadSes
 				FROM session_urls_status AS work
 				LEFT JOIN session_url_import AS queued_import USING (session_url_id)
 				LEFT JOIN session_generator_invocation AS generator USING (session_url_id)
-				WHERE session_id = $1 AND ($2::integer IS NULL OR work.session_url_id = $2)
+				WHERE session_id = $1 AND ($2::integer[] IS NULL OR work.session_url_id = ANY ($2))
 				ORDER BY session_url_id
 			)SQL",
 				std::move( bindings ) )
@@ -335,7 +345,7 @@ static runtime::Task< std::vector< DownloadSessionWorkStatus > > readDownloadSes
 				FROM session_url_records AS result
 				JOIN session_urls_status AS work USING (session_url_id)
 				LEFT JOIN file_info AS file ON file.record_id = result.record_id
-				WHERE work.session_id = $1 AND ($2::integer IS NULL OR result.session_url_id = $2)
+				WHERE work.session_id = $1 AND ($2::integer[] IS NULL OR result.session_url_id = ANY ($2))
 				ORDER BY result.session_url_id, result.record_id
 			)SQL",
 				std::move( record_bindings ) )
@@ -373,15 +383,25 @@ runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
 	co_return DownloadSessionDetails { std::move( sessions.front() ), std::move( work ) };
 }
 
+runtime::Task< std::vector< DownloadSessionWorkStatus > > downloadSessionItems(
+	DBContext& db,
+	const DownloadSessionID session,
+	std::vector< SessionUrlID > ids )
+{
+	auto transaction { co_await db.transaction() };
+	co_await transaction.query( "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" ).result();
+	auto work { co_await readDownloadSessionWork( transaction, session, std::move( ids ) ) };
+	co_await transaction.commit();
+	co_return work;
+}
+
 runtime::Task< std::optional< DownloadSessionWorkStatus > > downloadSessionItem(
 	DBContext& db,
 	const DownloadSessionID session,
 	const SessionUrlID item )
 {
-	auto transaction { co_await db.transaction() };
-	co_await transaction.query( "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" ).result();
-	auto work { co_await readDownloadSessionWork( transaction, session, item ) };
-	co_await transaction.commit();
+	std::vector< SessionUrlID > ids { item };
+	auto work { co_await downloadSessionItems( db, session, std::move( ids ) ) };
 	if ( work.empty() ) co_return std::nullopt;
 
 	co_return std::move( work.front() );

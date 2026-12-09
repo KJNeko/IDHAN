@@ -139,6 +139,9 @@ struct LearnedDownloadHost
 [[nodiscard]] runtime::Task< std::vector< DownloadSessionStatus > > downloadSessionStatus(
 	DBContext& db,
 	bool show_subs );
+[[nodiscard]] runtime::Task< std::vector< DownloadSessionStatus > > downloadSessionStatuses(
+	DBContext& db,
+	std::vector< DownloadSessionID > ids );
 [[nodiscard]] runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
 	DBContext& db,
 	DownloadSessionID id,
@@ -149,6 +152,10 @@ struct LearnedDownloadHost
 [[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionError > > > downloadSessionErrors(
 	DBContext& db,
 	DownloadSessionID id );
+[[nodiscard]] runtime::Task< std::vector< DownloadSessionWorkStatus > > downloadSessionItems(
+	DBContext& db,
+	DownloadSessionID session,
+	std::vector< SessionUrlID > ids );
 [[nodiscard]] runtime::Task< std::optional< DownloadSessionWorkStatus > > downloadSessionItem(
 	DBContext& db,
 	DownloadSessionID session,

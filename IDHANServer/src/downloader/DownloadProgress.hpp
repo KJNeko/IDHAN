@@ -30,7 +30,8 @@ inline void publishDownloadProgress(
 			std::move( entity ),
 			std::move( *encoded ),
 			{ .retain_snapshot = type == "downloader.stats",
-			  .coalesce = type == "item.request.progress" || type == "subscription.progress",
+			  .coalesce = type == "downloader.stats" || type == "item.request.progress"
+		               || type == "subscription.progress",
 			  .session = std::move( session ) } );
 }
 

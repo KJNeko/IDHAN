@@ -354,6 +354,7 @@ runtime::Task< std::expected< std::string, OAuthLoginError > > ServerDownloadSes
 void ServerDownloadSessions::deferAuthorization( const DeferredWork& deferred )
 {
 	const auto& work { deferred.work };
+	sessionChanged( work.session );
 	if ( !m_auth_deferred.insert_or_assign( work.id, deferred ).second ) return;
 	Json::Value data;
 	data[ "status" ] = "pending";

@@ -219,6 +219,14 @@ void SSEEventHub::enqueue( SSESubscriber& subscriber, SSEEvent event, const bool
 	subscriber.readable.post();
 }
 
+bool SSEEventHub::hasSubscribersFor( const std::string_view type )
+{
+	const std::lock_guard lock { m_mutex };
+	return std::ranges::any_of(
+		m_subscribers,
+		[ type ]( const auto& subscriber ) { return !subscriber->closed && matchesStream( *subscriber, type ); } );
+}
+
 void SSEEventHub::publish( std::string type, std::string entity, ValidatedJson data, SSEPublishOptions options )
 {
 	std::lock_guard lock { m_mutex };

@@ -12,6 +12,7 @@
 #include "db/subscriptions.hpp"
 #include "downloader/ServerDownloadSessions.hpp"
 #include "idhan/db/DBError.hpp"
+#include "idhan/http/response/ReflectedResponses.hpp"
 #include "idhan/SHA256.hpp"
 
 namespace idhan::httpapi
@@ -24,12 +25,13 @@ void setDownloadSessionService( downloader::ServerDownloadSessions* service ) no
 	download_service = service;
 }
 
-http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > listSubscriptions( db::DBContext& db )
+static runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionGroups(
+	db::DBContext& db,
+	const bool include_records,
+	const std::vector< DownloadSessionID >& active,
+	std::optional< std::vector< SubscriptionID > > affected = std::nullopt )
 {
-	auto groups { co_await db::subscriptionStatus( db ) };
-
-	std::vector< DownloadSessionID > active;
-	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+	auto groups { co_await db::subscriptionStatus( db, include_records, std::move( affected ) ) };
 
 	std::vector< SubscriptionGroupResponse > result;
 	result.reserve( groups.size() );
@@ -53,6 +55,7 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 				  .pending = item.ready && !active_now,
 				  .last_finished_at = item.last_finished_at,
 				  .last_error = std::move( item.last_error ),
+				  .record_count = item.record_count,
 				  .record_ids = std::move( item.record_ids ) } );
 		}
 
@@ -70,7 +73,30 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 			  .items = std::move( items ) } );
 	}
 
-	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > { std::move( result ) };
+	co_return result;
+}
+
+http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > listSubscriptions(
+	db::DBContext& db,
+	const http::Query< ListSubscriptionsQuery > query )
+{
+	std::vector< DownloadSessionID > active;
+	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+
+	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > {
+		co_await subscriptionGroups( db, query.value.include_records, active )
+	};
+}
+
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > listSubscriptionRecords(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	const auto id { *context.parameters().scalar< SubscriptionID >( "subscription_id" ) };
+	auto records { co_await db::subscriptionRecords( db, id ) };
+	if ( !records ) co_return http::Response::error( 404, "Subscription not found" );
+
+	co_return http::JsonResponse< std::vector< RecordID > > { std::move( *records ) };
 }
 
 http::HTTPTask< http::JsonResult< std::vector< SubscriptionRecommendationResponse > > > listSubscriptionRecommendations(
@@ -373,6 +399,7 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > ren
 		if ( !co_await db::renameDownloadSession( db, id, std::move( name ) ) )
 			co_return http::Response::error( 404, "Download session not found" );
 
+		if ( auto* service = download_service.load() ) co_await service->downloadSessionRenamed( id );
 		co_return http::EmptyResponse< 204 > {};
 	}
 	catch ( const db::DBConstraintError& error )
@@ -478,6 +505,59 @@ static DownloaderSessionStatusResponse sessionStatus( db::DownloadSessionStatus 
 	};
 }
 
+struct DownloadListsUpdate
+{
+	std::string type { "download-list.changed" };
+	bool replace_sessions;
+	std::vector< DownloaderSessionStatusResponse > sessions {};
+	std::vector< DownloadSessionID > removed_sessions {};
+	bool replace_groups;
+	std::vector< SubscriptionGroupResponse > groups {};
+};
+
+runtime::Task< http::SSEInitialEvent > downloadListsEvent(
+	db::DBContext& db,
+	const bool replace_sessions,
+	std::vector< DownloadSessionID > sessions,
+	const bool replace_groups,
+	std::vector< SubscriptionID > subscriptions )
+{
+	DownloadListsUpdate update { .replace_sessions = replace_sessions, .replace_groups = replace_groups };
+	std::vector< DownloadSessionID > active;
+	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+
+	if ( replace_sessions || !sessions.empty() )
+	{
+		auto rows { replace_sessions ? co_await db::downloadSessionStatus( db, true ) :
+		                               co_await db::downloadSessionStatuses( db, sessions ) };
+		if ( !replace_sessions )
+		{
+			for ( const auto id : sessions )
+				if ( !std::ranges::binary_search( rows, id, {}, &db::DownloadSessionStatus::id ) )
+					update.removed_sessions.push_back( id );
+		}
+
+		update.sessions.reserve( rows.size() );
+		for ( auto& row : rows )
+		{
+			const bool running { std::ranges::binary_search( active, row.id ) };
+			update.sessions.push_back( sessionStatus( std::move( row ), running ) );
+		}
+	}
+
+	if ( replace_groups )
+		update.groups = co_await subscriptionGroups( db, false, active );
+	else if ( !subscriptions.empty() )
+		update.groups = co_await subscriptionGroups( db, false, active, std::move( subscriptions ) );
+
+	auto json { http::serializeJson( update ) };
+	if ( !json ) throw std::runtime_error { "Could not serialize download list event" };
+	auto payload { http::ValidatedJson::parse( std::move( *json ) ) };
+	if ( !payload ) throw std::runtime_error { "Invalid download list event" };
+
+	co_return http::SSEInitialEvent { std::move( update.type ), {}, std::move( *payload ) };
+}
+
 http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionStatusResponse > > > listDownloaderSessions(
 	db::DBContext& db,
 	const http::Query< ListDownloaderSessionsQuery > query )
@@ -565,6 +645,19 @@ http::HTTPTask< http::JsonResult< std::vector< db::DownloadSessionError > > > li
 	if ( !errors ) co_return http::Response::error( 404, "Download session not found" );
 
 	co_return http::JsonResponse< std::vector< db::DownloadSessionError > > { std::move( *errors ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionWorkResponse > > > lookupDownloaderSessionItems(
+	db::DBContext& db,
+	http::RequestContext context,
+	http::JsonBody< LookupDownloadItemsRequest > body )
+{
+	const auto id { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	auto rows { co_await db::downloadSessionItems( db, id, std::move( body.value.ids ) ) };
+	std::vector< DownloaderSessionWorkResponse > result;
+	result.reserve( rows.size() );
+	for ( auto& row : rows ) result.push_back( sessionWork( std::move( row ) ) );
+	co_return http::JsonResponse< std::vector< DownloaderSessionWorkResponse > > { std::move( result ) };
 }
 
 http::HTTPTask< http::JsonResult< DownloaderSessionWorkResponse > > getDownloaderSessionItem(

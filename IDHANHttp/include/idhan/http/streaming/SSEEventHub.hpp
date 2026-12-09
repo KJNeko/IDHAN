@@ -123,6 +123,7 @@ class SSEEventHub
 		std::vector< SSEInitialEvent > initial_events = {},
 		bool include_stored_snapshots = true,
 		std::vector< std::string > session_ids = {} );
+	[[nodiscard]] bool hasSubscribersFor( std::string_view type );
 	void publish( std::string type, std::string entity, ValidatedJson data, SSEPublishOptions options = {} );
 	void remove( std::string type, std::string entity, std::optional< ValidatedJson > removal = {} );
 	void heartbeat();

@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -139,6 +140,17 @@ class ServerDownloadSessions
 	folly::CancellationSource m_oauth_cancellation {};
 	bool m_stopping {};
 	folly::CancellationSource m_subscription_wake {};
+	std::set< DownloadSessionID > m_changed_sessions {};
+	std::set< SubscriptionID > m_changed_subscriptions {};
+	bool m_replace_session_list {};
+	bool m_replace_subscription_groups {};
+	bool m_publishing_download_lists {};
+
+	void scheduleListUpdate();
+	void sessionChanged( DownloadSessionID id );
+	void subscriptionChanged( SubscriptionID id );
+	void subscriptionGroupsChanged( bool sessions_removed = false );
+	runtime::Task<> publishListUpdates();
 
 	runtime::Task<> restore();
 	runtime::Task<> checkSubscriptions();
@@ -257,6 +269,7 @@ class ServerDownloadSessions
 		std::optional< GeneratorParameters > parameters,
 		std::optional< bool > enabled );
 	[[nodiscard]] runtime::Task< db::DownloadRemoval > deleteSubscription( SubscriptionID id );
+	runtime::Task<> downloadSessionRenamed( DownloadSessionID id );
 	[[nodiscard]] runtime::Task< std::vector< DownloadSessionID > > activeSessions() const;
 	[[nodiscard]] runtime::Task< bool > isActive( DownloadSessionID id ) const;
 	[[nodiscard]] runtime::Task< std::vector< GeneratorInfo > > generators() const;
