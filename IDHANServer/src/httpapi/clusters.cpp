@@ -1,8 +1,5 @@
 #include "clusters.hpp"
 
-#include <boost/uuid/random_generator.hpp>
-#include <boost/uuid/uuid_io.hpp>
-
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +24,7 @@
 #include "idhan/db/DBContext.hpp"
 #include "idhan/db/DBError.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
+#include "idhan/runtime/Uuid.hpp"
 #include "jobs/JobContext.hpp"
 
 namespace idhan::httpapi
@@ -322,7 +320,7 @@ http::HTTPTask< http::JsonResult< ClusterInfoResponse, 201 > > addCluster(
 
 	auto root { folly::File::makeFile( target_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC ) };
 	if ( !root ) co_return http::Response::error( 500, "Could not open cluster directory for initialization" );
-	auto uuid { boost::uuids::random_generator {}() };
+	auto uuid { Uuid::random() };
 	if ( readonly )
 	{
 		auto marker_e { filesystem::readClusterMarkerSync( root->fd() ) };
@@ -339,7 +337,7 @@ http::HTTPTask< http::JsonResult< ClusterInfoResponse, 201 > > addCluster(
 		uuid = marker_e.value().uuid;
 	}
 
-	const auto cluster_uuid { boost::uuids::to_string( uuid ) };
+	const auto cluster_uuid { uuid.toString() };
 
 	db::DBBindings insert_bindings {};
 	insert_bindings.bind( *fields.name );

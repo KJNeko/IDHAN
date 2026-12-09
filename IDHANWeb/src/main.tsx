@@ -11,9 +11,16 @@ const host = import.meta.env.IDHAN_DEV_TARGET ?? 'http://127.0.0.1:16609';
 
 let client = new IDHANClient({host, api_key: testing_key});
 
+const version = await client.version();
+const auth = await client.event_stream.ready;
+
 createRoot(root).render(
 	<StrictMode>
-		<h1>Host: {host}</h1>
-		<h1>Version: {JSON.stringify(await client.version())}</h1>
+		Host: {host}
+		<br/>
+		Version: {JSON.stringify(version)}
+		<br/>
+		Session: {auth.authed ? auth.session_id : 'invalid auth'}
+		<br/>
 	</StrictMode>,
 );

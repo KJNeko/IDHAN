@@ -40,6 +40,7 @@ class RouteRegistry
 	void seal();
 	[[nodiscard]] RouteMatch match( proxygen::HTTPMethod, std::string_view path ) const;
 	[[nodiscard]] HTTPTask< Response > dispatch( RouteMatch, RequestContext ) const;
+	[[nodiscard]] std::optional< WebSocketHandler > webSocketHandler( const RouteMatch& ) const;
 	[[nodiscard]] HTTPTask< std::optional< Response > > validateRequest(
 		const RouteMatch&,
 		const proxygen::HTTPMessage&,

@@ -1,7 +1,5 @@
 #include "ClusterManager.hpp"
 
-#include <boost/uuid/string_generator.hpp>
-
 #include <fcntl.h>
 
 #include "ClusterMarker.hpp"
@@ -43,9 +41,13 @@ template < typename Database >
 				std::int64_t >()
 	};
 	auto configuration { std::make_shared< ClusterManager::Configuration >() };
-	for ( const auto& [ id, path, uuid, readonly, name, ratio, limit ] : rows )
-		configuration->emplace(
-			id, ClusterInfo { id, path, boost::uuids::string_generator {}( uuid ), readonly, name, ratio, limit } );
+	for ( const auto& [ id, path, uuid_text, readonly, name, ratio, limit ] : rows )
+	{
+		const auto uuid { Uuid::parse( uuid_text ) };
+		if ( !uuid ) throw std::runtime_error( std::format( "Cluster {} has an invalid UUID '{}'", id, uuid_text ) );
+
+		configuration->emplace( id, ClusterInfo { id, path, *uuid, readonly, name, ratio, limit } );
+	}
 	co_return configuration;
 }
 

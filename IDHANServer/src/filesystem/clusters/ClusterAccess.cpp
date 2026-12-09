@@ -12,7 +12,7 @@ namespace idhan::filesystem
 
 runtime::Task< std::expected< ClusterAccess, std::string > > ClusterAccess::open(
 	const std::filesystem::path root,
-	const boost::uuids::uuid expected,
+	const Uuid expected,
 	const bool readonly )
 {
 	const int descriptor { co_await IOUring::getInstance().openFile( root, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0 ) };

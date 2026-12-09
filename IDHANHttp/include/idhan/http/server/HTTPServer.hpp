@@ -6,8 +6,10 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include "idhan/http/routing/RouteRegistry.hpp"
 #include "idhan/http/server/HTTPConfig.hpp"
@@ -23,6 +25,8 @@ class HTTPServer final : public proxygen::coro::HTTPHandler
 	std::optional< proxygen::coro::HTTPServer > m_server;
 	std::thread m_thread;
 	std::atomic< RequestID > m_next_request_id { 1 };
+	std::mutex m_websocket_mutex;
+	std::vector< std::weak_ptr< WebSocketConnection > > m_websockets;
 	std::uint16_t m_port {};
 	bool m_started { false };
 
@@ -32,6 +36,15 @@ class HTTPServer final : public proxygen::coro::HTTPHandler
 		RequestParameters parameters,
 		proxygen::coro::HTTPSourceHolder source,
 		bool end_of_message );
+
+	[[nodiscard]] HTTPTask< proxygen::coro::HTTPSourceHolder > acceptWebSocket(
+		WebSocketHandler handler,
+		RequestContext context,
+		proxygen::coro::HTTPSourceHolder source,
+		runtime::WorkRegistration work );
+
+	void trackWebSocket( const std::shared_ptr< WebSocketConnection >& connection );
+	void closeWebSockets();
 
   public:
 
