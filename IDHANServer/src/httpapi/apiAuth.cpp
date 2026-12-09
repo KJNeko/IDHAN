@@ -1,6 +1,5 @@
 #include "apiAuth.hpp"
 
-#include <folly/io/IOBuf.h>
 #include <proxygen/lib/http/HTTPMessage.h>
 
 #include <array>
@@ -12,17 +11,17 @@
 #include "auth/authKeys.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/http/routing/ReflectedRoutes.hpp"
 #include "logging/log.hpp"
 
 namespace idhan::httpapi
 {
 
 #ifndef IDHAN_DISABLE_API_AUTH
-constexpr std::array< std::string_view, 3 > key_headers { { "Authorization", "X-API-Key", "IDHAN-API-Key" } };
 
 [[nodiscard]] static std::string headerKey( const proxygen::HTTPMessage& message )
 {
-	for ( const auto header : key_headers )
+	for ( const auto header : apiKeyHeaders )
 	{
 		auto value { message.getHeaders().getSingleOrEmpty( std::string { header } ) };
 		if ( !value.empty() ) return value;
@@ -32,13 +31,21 @@ constexpr std::array< std::string_view, 3 > key_headers { { "Authorization", "X-
 }
 #endif
 
-http::RouteDefinition verifyRoute( db::DBContext& db )
+std::string apiRequestKey( const proxygen::HTTPMessage& message, const http::RequestParameters& parameters )
 {
-	return http::RouteDefinition {
-		http::RouteMetadata { proxygen::HTTPMethod::GET, "/auth/verify", {}, { apiAuthValidation( db ) } },
-		[]( http::RequestContext ) -> http::HTTPTask< http::Response >
-		{ co_return http::Response::json( 200, folly::IOBuf::copyBuffer( R"({"authenticated":true})" ) ); }
-	};
+#ifdef IDHAN_DISABLE_API_AUTH
+	(void)message;
+	(void)parameters;
+	return {};
+#else
+	const auto key { parameters.optional< std::string >( "idhan_key" ) };
+	return key && *key && !( *key )->empty() ? **key : headerKey( message );
+#endif
+}
+
+http::HTTPTask< http::JsonResult< AuthenticationResponse > > verifyAuthentication( http::RequestContext )
+{
+	co_return http::JsonResponse< AuthenticationResponse > {};
 }
 
 http::HTTPTask< std::optional< KeyRejection > > verifyApiKey( const std::string_view key, db::DBContext& db )
@@ -73,7 +80,7 @@ http::RequestValidation apiAuthValidation( db::DBContext& db )
 		const auto param_e { parameters.optional< std::string >( "idhan_key" ) };
 		if ( !param_e ) co_return http::Response::error( 400, param_e.error().message );
 
-		const auto key { ( *param_e && !( *param_e )->empty() ) ? **param_e : headerKey( message ) };
+		const auto key { apiRequestKey( message, parameters ) };
 
 		if ( key.empty() )
 			co_return http::Response::error( 400, "idhan_key parameter not provided in parameters or header" );

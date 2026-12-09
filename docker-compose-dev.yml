@@ -1,22 +1,15 @@
 services:
+  idhan-postgres-upgrade:
+    extends:
+      file: docker/postgres/compose.yml
+      service: idhan-postgres-upgrade
+
   idhan-postgres:
-    image: pgvector/pgvector:pg18-trixie
-    container_name: idhan-postgres
-    environment:
-      POSTGRES_USER: idhan
-      POSTGRES_PASSWORD: idhan
-      POSTGRES_DB: idhan-db
-      POSTGRES_INITDB_ARGS: "--locale=C.UTF-8"
-    volumes:
-      - idhan_pg18:/var/lib/postgresql
+    extends:
+      file: docker/postgres/compose.yml
+      service: idhan-postgres
     ports:
       - "5432:5432"
-    healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U idhan -d idhan-db" ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
     # Parallel query puts its shared state (hash tables, tuple queues) in /dev/shm, which Docker
     # defaults to 64MB. With the work_mem and max_parallel_workers set below that is far too small,
     # and workers abort mid-query with "could not resize shared memory segment". Unrelated to
@@ -24,7 +17,7 @@ services:
     shm_size: 1gb
     # If you experienced with testing yourself, Configure using the tuning guide https://postgresqlco.nf/tuning-guide
     # Baseline perf tuning for a typical home server/desktop (16GB RAM, 4 cores, SSD/NVMe) — stock
-    # postgres:18 defaults are sized for ~1GB-RAM machines. Scale *_buffers/*_mem roughly with RAM.
+    # Scale *_buffers/*_mem roughly with RAM.
     command:
       - postgres
       - -c
@@ -98,4 +91,7 @@ services:
 
 volumes:
   idhan_pg18:
+    name: ${IDHAN_SOURCE_POSTGRES_VOLUME:-${IDHAN_PG18_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_SOURCE_POSTGRES_MAJOR:-18}}}
+  idhan_pg19:
+    name: ${IDHAN_POSTGRES_VOLUME:-${IDHAN_PG19_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_POSTGRES_MAJOR:-19}}}
   idhan_thumbnails:

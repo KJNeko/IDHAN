@@ -1,5 +1,6 @@
 #include "Config.hpp"
 
+#include <cstdint>
 #include <ranges>
 
 #include "logging/log.hpp"
@@ -12,7 +13,6 @@ inline static std::unordered_map< std::pair< std::string, std::string >, std::st
 
 void addCLIConfig( const std::string_view group, const std::string_view name, const std::string_view value )
 {
-	// The parser lets a repeated option win, so registering one twice has to overwrite.
 	CLI_CONFIG.insert_or_assign( std::pair< std::string, std::string >( group, name ), std::string { value } );
 }
 
@@ -45,6 +45,19 @@ std::filesystem::path getLogPath()
 	}
 
 	return log_directory;
+}
+
+std::chrono::days subscriptionDeadAfter()
+{
+	constexpr std::int64_t default_dead_after_days { 365 };
+	const auto dead_after_days { get< std::int64_t >( "subscriptions", "dead_after_days", default_dead_after_days ) };
+	if ( dead_after_days < 1 || dead_after_days > 36500 )
+	{
+		log::warn( "subscriptions.dead_after_days must be between 1 and 36500; using {}", default_dead_after_days );
+		return std::chrono::days { default_dead_after_days };
+	}
+
+	return std::chrono::days { dead_after_days };
 }
 
 } // namespace idhan::config

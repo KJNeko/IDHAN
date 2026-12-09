@@ -1,561 +1,405 @@
-#include <IDHANDownloader/DownloaderContext.hpp>
-#include <IDHANDownloader/ImportSink.hpp>
-#include <IDHANDownloader/SecretProvider.hpp>
-#include <IDHANDownloader/SessionObserver.hpp>
+#include <folly/ScopeGuard.h>
+#include <folly/Singleton.h>
+#include <folly/coro/BlockingWait.h>
+#include <folly/executors/CPUThreadPoolExecutor.h>
+#include <folly/executors/SerialExecutor.h>
 #include <json/json.h>
-#include <openssl/sha.h>
+#include <spdlog/cfg/env.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <ada.h>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <map>
 #include <mutex>
-#include <span>
-#include <sstream>
-#include <string>
-#include <thread>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
 #include <vector>
 
-#include "logging/format_ns.hpp"
+#include "idhan/SHA256Hasher.hpp"
+#include "idhan/downloader/Downloader.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
+#include "idhan/downloader/RedactingLogger.hpp"
+#include "idhan/downloader/Session.hpp"
+#include "idhan/downloader/URLHostname.hpp"
+#include "idhan/downloader/bindings/file/Blob.hpp"
+#include "idhan/downloader/session/ParserHost.hpp"
+#include "idhan/formatBytes.hpp"
+#include "idhan/io/IOUring.hpp"
 
-using namespace idhan::downloader;
-
-static void printUsage()
+namespace idhan::downloader::tester
 {
-	std::cout
-		<< "Usage:\n"
-		<< "  IDHANDownloaderScriptTester <url> [options]\n\n"
-		<< "Options:\n"
-		<< "  --flag <namespace.name>[=bool]\n"
-		<< "                           Override a manifest-declared parser flag\n"
-		<< "  --secrets <path>         JSON secret store (default: secrets.json beside the parser)\n"
-		<< "  --parsers <directory>    Parser scripts directory (default: ./downloader)\n"
-	    << "  --url-classes <path>     URL Classes directory or JSON file (default: url-classes in parser directory)\n"
-	    << "  --save <directory>       Write downloaded files here instead of discarding them\n"
-	    << "  --inflight <count>       In-flight requests before the session stops starting scripts\n"
-		<< "  --http <1.1|2|3>         Wire version to offer\n"
-		<< "  --reset-backoff          Clear every lane's backoff before starting\n"
-		<< "  --verbose                Show queued work, response headers, and other debug logs\n"
-		<< "  --help                   Show this help\n";
-}
 
-struct Options
+using namespace idhan::js;
+using Clock = std::chrono::steady_clock;
+
+struct KeyValue
 {
-	std::string url {};
-	std::filesystem::path parsers { std::filesystem::current_path() / "downloader" };
-	std::filesystem::path url_classes {};
-	std::filesystem::path secrets {};
-	std::filesystem::path save {};
-	std::unordered_map< std::string, bool > flags {};
-	std::size_t inflight {};
-	HttpVersion http { HttpVersion::HTTP_3 };
-	bool reset_backoff {};
-	bool verbose {};
+	std::string json;
+	std::chrono::seconds lifetime;
+	Clock::time_point expires;
 };
 
-static std::string sha256Hex( const std::span< const std::byte > data )
+struct Run
 {
-	std::array< unsigned char, SHA256_DIGEST_LENGTH > digest {};
-	::SHA256( reinterpret_cast< const unsigned char* >( data.data() ), data.size(), digest.data() );
+	std::set< std::string > seen {};
+	std::mutex seen_mutex {};
+	Json::Value secrets { Json::objectValue };
+	Json::Value parser_options { Json::objectValue };
+	std::map< std::pair< std::string, std::string >, KeyValue > kv {};
+	std::mutex import_mutex {};
+	std::set< SHA256 > hashes {};
+	std::atomic_bool failed {};
+	std::size_t imports {};
 
-	std::ostringstream output {};
-	output << std::hex << std::setfill( '0' );
+	ImportOutcome report( SHA256 hash, std::size_t bytes, const std::string& filename )
+	{
+		const std::scoped_lock lock { import_mutex };
+		const bool inserted { hashes.insert( hash ).second };
+		++imports;
+		spdlog::info( "SHA-256 {}  {}  {}", hash.hex(), formatBytes( bytes ), filename );
+		return { .existing = !inserted };
+	}
+};
 
-	for ( const unsigned char value : digest ) output << std::setw( 2 ) << static_cast< int >( value );
+static constexpr std::string_view user_agent { "IDHANDownloaderScriptTester/1.0" };
 
-	return output.str();
+static folly::coro::Task< ImportOutcome > hashImport(
+	std::shared_ptr< Run > run,
+	std::shared_ptr< fetch::ReadableStream > stream,
+	std::string filename )
+{
+	try
+	{
+		auto source { stream->consume() };
+		if ( !source ) throw std::runtime_error { "The import body is unavailable" };
+
+		spdlog::debug( "Hashing import {}", filename );
+		auto cancel { folly::makeGuard( [ &source ] { source->cancel(); } ) };
+		SHA256Hasher hasher;
+		std::size_t bytes {};
+		for ( auto chunk = co_await source->read(); !chunk.empty(); chunk = co_await source->read() )
+		{
+			hasher.update( chunk );
+			bytes += chunk.size();
+		}
+
+		cancel.dismiss();
+		co_return run->report( hasher.finish(), bytes, filename );
+	}
+	catch ( const std::exception& error )
+	{
+		run->failed = true;
+		spdlog::error( "Import failed for {} ({})", filename, error.what() );
+		throw;
+	}
 }
 
-class TesterImports final : public ImportSinkFactory
+static folly::coro::Task<> finishUrl( std::shared_ptr< Run > run, folly::Try< bool > result )
 {
-	class Sink final : public ImportSink
+	if ( result.hasException() )
 	{
-		TesterImports& m_owner;
-		std::string m_url {};
-		std::string m_bytes {};
+		run->failed = true;
+		spdlog::error( "URL processing failed: {}", result.exception().what() );
+	}
 
-	  public:
+	co_return;
+}
 
-		Sink( TesterImports& owner, std::string url ) : m_owner( owner ), m_url( std::move( url ) ) {}
-
-		std::expected< void, std::string > write( const std::span< const std::byte > bytes ) override
-		{
-			m_bytes.append( reinterpret_cast< const char* >( bytes.data() ), bytes.size() );
-			return {};
-		}
-
-		std::expected< ImportResult, std::string > finish( const ImportMetadata& metadata ) override
-		{
-			const std::span< const std::byte > data {
-				reinterpret_cast< const std::byte* >( m_bytes.data() ), m_bytes.size()
-			};
-			const std::string hash { sha256Hex( data ) };
-
-			const std::scoped_lock lock { m_owner.m_mutex };
-			const std::int64_t id { m_owner.m_next++ };
-
-			if ( !m_owner.m_directory.empty() )
-			{
-				const std::string name { metadata.filename.empty() ? hash : metadata.filename };
-				std::ofstream output { m_owner.m_directory / name, std::ios::binary | std::ios::trunc };
-				output.write( m_bytes.data(), static_cast< std::streamsize >( m_bytes.size() ) );
-			}
-
-			m_owner.m_imports.emplace_back(
-				Imported {
-					.record_id = id,
-					.url = m_url,
-					.sha256 = hash,
-					.size = metadata.size,
-					.content_type = metadata.content_type,
-					.filename = metadata.filename } );
-			return ImportResult { .record_id = id };
-		}
-
-		void abort() override {}
-	};
-
-	std::mutex m_mutex {};
-	std::filesystem::path m_directory {};
-	std::int64_t m_next { 1 };
+class TesterHost final : public ParserHost, public std::enable_shared_from_this< TesterHost >
+{
+	std::shared_ptr< Run > m_run;
+	Downloader m_downloader;
+	std::weak_ptr< Session > m_session;
 
   public:
 
-	struct Imported
+	TesterHost( std::shared_ptr< Run > run, Downloader downloader, const std::shared_ptr< Session >& session ) :
+	  m_run( std::move( run ) ),
+	  m_downloader( std::move( downloader ) ),
+	  m_session( session )
+	{}
+
+	folly::coro::Task<> enqueue( std::string url, const Session::Source source = Session::Source::root )
 	{
-		idhan::RecordID record_id {};
-		std::string url {};
-		std::string sha256 {};
-		std::uint64_t size {};
-		std::string content_type {};
-		std::string filename {};
-	};
+		auto session { m_session.lock() };
+		if ( !session ) throw std::runtime_error { "The tester session is unavailable" };
 
-	std::vector< Imported > m_imports {};
+		auto identity { m_downloader.identify( url ) };
+		{
+			const std::lock_guard lock { m_run->seen_mutex };
+			const bool inserted { m_run->seen.insert( std::move( identity.canonical_url ) ).second };
+			if ( !inserted ) co_return;
+		}
 
-	explicit TesterImports( std::filesystem::path directory ) : m_directory( std::move( directory ) ) {}
+		co_await session->enqueue(
+			std::move( url ),
+			shared_from_this(),
+			[ run = m_run ]( folly::Try< bool > result ) { return finishUrl( run, std::move( result ) ); },
+			source );
+	}
 
-	std::expected< std::unique_ptr< ImportSink >, std::string > open( const ImportRequest& request ) override
+	[[nodiscard]] folly::coro::Task< Json::Value > secrets( std::string hostname ) override
 	{
-		return std::make_unique< Sink >( *this, request.url );
+		const auto& secrets { std::as_const( m_run->secrets ) };
+		std::string host { normalizeHostname( hostname ) };
+		while ( !secrets.isMember( host ) )
+		{
+			const auto dot { host.find( '.' ) };
+			if ( dot == std::string::npos ) co_return Json::Value { Json::objectValue };
+
+			host.erase( 0, dot + 1 );
+		}
+
+		co_return secrets[ host ];
+	}
+
+	[[nodiscard]] std::optional< std::string > loadValue( const std::string& parser, const std::string& key ) override
+	{
+		const auto now { Clock::now() };
+		const auto entry { m_run->kv.find( { parser, key } ) };
+		if ( entry == m_run->kv.end() ) return std::nullopt;
+
+		auto& stored { entry->second };
+		if ( stored.expires <= now )
+		{
+			m_run->kv.erase( entry );
+			return std::nullopt;
+		}
+
+		stored.expires = now + stored.lifetime;
+		return stored.json;
+	}
+
+	void storeValue(
+		const std::string& parser,
+		const std::string& key,
+		std::string json,
+		const std::chrono::seconds lifetime ) override
+	{
+		m_run->kv.insert_or_assign(
+			{ parser, key }, KeyValue { std::move( json ), lifetime, Clock::now() + lifetime } );
+	}
+
+	bool eraseValue( const std::string& parser, const std::string& key ) override
+	{
+		const auto entry { m_run->kv.find( { parser, key } ) };
+		if ( entry == m_run->kv.end() ) return false;
+
+		const bool live { entry->second.expires > Clock::now() };
+		m_run->kv.erase( entry );
+		return live;
+	}
+
+	folly::coro::Task<> follow( std::string url, Json::Value ) override
+	{
+		return enqueue( std::move( url ), Session::Source::follow );
+	}
+
+	folly::coro::Task<> learnHost( std::string parser, std::string origin, std::string url_class ) override
+	{
+		spdlog::info( "{} discovered {} at {}", parser, url_class, origin );
+		co_return;
+	}
+
+	Json::Value options( const std::string_view parser ) override
+	{
+		const auto& overrides { std::as_const( m_run->parser_options ) };
+		const auto& selected { overrides[ std::string { parser } ] };
+		if ( !selected.isObject() ) return Json::Value { Json::objectValue };
+
+		return selected;
+	}
+
+	folly::coro::Task< UrlLookupState > lookupUrl( std::string ) override { co_return UrlLookupState {}; }
+
+	[[nodiscard]] folly::coro::Task< ImportOutcome > importFile( ParserImport file ) override
+	{
+		return hashImport( m_run, file.blob->stream(), std::move( file.filename ) );
 	}
 };
 
-class FileSecrets final : public SecretProvider
+static folly::coro::Task< int > process(
+	const Downloader& downloader,
+	std::shared_ptr< Run > run,
+	std::vector< std::string > urls )
 {
-	std::unordered_map< std::string, std::string > m_values {};
-
-  public:
-
-	explicit FileSecrets( const std::filesystem::path& path )
+	const auto session { std::make_shared< Session >( downloader, UnmatchedURL::import_directly ) };
+	const auto host { std::make_shared< TesterHost >( run, downloader, session ) };
+	for ( auto& url : urls )
 	{
-		std::ifstream input { path, std::ios::binary };
-
-		if ( !input ) return;
-
-		Json::Value secrets {};
-		Json::CharReaderBuilder reader {};
-		std::string errors {};
-
-		if ( !Json::parseFromStream( reader, input, &secrets, &errors ) || !secrets.isObject() )
+		try
 		{
-			std::cerr << "Unable to parse secrets: " << errors << '\n';
-			return;
+			co_await host->enqueue( std::move( url ) );
 		}
-
-		for ( const auto& name : secrets.getMemberNames() )
+		catch ( const std::exception& error )
 		{
-			if ( secrets[ name ].isString() ) m_values.emplace( name, secrets[ name ].asString() );
+			run->failed = true;
+			spdlog::error( "URL processing failed: {}", error.what() );
 		}
 	}
 
-	std::optional< std::string > secret( const std::string_view name ) override
-	{
-		const auto found { m_values.find( std::string { name } ) };
-
-		return found == m_values.end() ? std::nullopt : std::optional< std::string > { found->second };
-	}
-};
-
-class TreeObserver final : public SessionObserver
-{
-  public:
-
-	struct Node
-	{
-		WorkID id {};
-		std::optional< WorkID > parent {};
-		std::string url {};
-		std::string state { "pending" };
-		std::string note {};
-		std::vector< WorkID > children {};
-	};
-
-	mutable std::mutex mutex {};
-	std::map< WorkID, Node > nodes {};
-	std::vector< WorkID > roots {};
-	std::atomic_size_t requests {};
-	std::atomic_size_t failures {};
-
-	void add( const WorkInfo& info )
-	{
-		const std::scoped_lock lock { mutex };
-
-		if ( nodes.contains( info.id ) ) return;
-
-		nodes.emplace( info.id, Node { .id = info.id, .parent = info.parent, .url = info.url } );
-
-		if ( info.parent.has_value() && nodes.contains( *info.parent ) )
-			nodes[ *info.parent ].children.emplace_back( info.id );
-		else
-			roots.emplace_back( info.id );
-	}
-
-	void onStarted( const WorkInfo& info ) override
-	{
-		add( info );
-		const std::scoped_lock lock { mutex };
-		nodes[ info.id ].state = "running";
-	}
-
-	void onCompleted( const WorkInfo& info ) override
-	{
-		const std::scoped_lock lock { mutex };
-
-		if ( nodes.contains( info.id ) ) nodes[ info.id ].state = "done";
-	}
-
-	void onFailed( const WorkInfo& info, const std::string& error ) override
-	{
-		add( info );
-		failures.fetch_add( 1 );
-		const std::scoped_lock lock { mutex };
-		nodes[ info.id ].state = "failed";
-		nodes[ info.id ].note = error;
-	}
-
-	void onRequest( const RequestInfo& ) override { requests.fetch_add( 1 ); }
-
-	void onFollowed( const WorkInfo& info, const FollowStatus status ) override
-	{
-		if ( status == FollowStatus::QUEUED )
-		{
-			add( info );
-			return;
-		}
-
-		const std::scoped_lock lock { mutex };
-		const WorkID id { 1'000'000 + nodes.size() };
-		Node node { .id = id, .parent = info.parent, .url = info.url, .state = "skipped" };
-
-		switch ( status )
-		{
-			case FollowStatus::FILTERED:
-				node.note = "no URL class accepts it";
-				break;
-			case FollowStatus::ALREADY_EXPLORED:
-			case FollowStatus::ALREADY_QUEUED:
-				node.note = "already seen";
-				break;
-			case FollowStatus::ALREADY_IMPORTED:
-				node.note = "already imported";
-				break;
-			case FollowStatus::QUEUED:
-				break;
-		}
-
-		nodes.emplace( id, std::move( node ) );
-
-		if ( info.parent.has_value() && nodes.contains( *info.parent ) )
-			nodes[ *info.parent ].children.emplace_back( id );
-	}
-
-	void onImported( const ImportInfo& info ) override
-	{
-		const std::scoped_lock lock { mutex };
-		const WorkID id { 2'000'000 + nodes.size() };
-		nodes.emplace(
-			id,
-			Node { .id = id,
-		           .parent = info.work,
-		           .url = info.url,
-		           .state = "imported",
-		           .note = format_ns::format( "record {}, {} bytes", info.record_id, info.size ) } );
-
-		if ( nodes.contains( info.work ) ) nodes[ info.work ].children.emplace_back( id );
-	}
-
-	void onImportFailed( const WorkInfo& info, const std::string& url, const std::string& error ) override
-	{
-		failures.fetch_add( 1 );
-		const std::scoped_lock lock { mutex };
-		const WorkID id { 3'000'000 + nodes.size() };
-		nodes.emplace( id, Node { .id = id, .parent = info.id, .url = url, .state = "failed", .note = error } );
-
-		if ( nodes.contains( info.id ) ) nodes[ info.id ].children.emplace_back( id );
-	}
-};
-
-static void printTree( const TreeObserver& observer, const WorkID id, const std::string& prefix, const bool last )
-{
-	const auto found { observer.nodes.find( id ) };
-
-	if ( found == observer.nodes.end() ) return;
-
-	const auto& node { found->second };
-	std::cout << prefix << ( prefix.empty() ? "" : ( last ? "`- " : "|- " ) ) << "[" << node.state << "] " << node.url;
-
-	if ( !node.note.empty() ) std::cout << "  (" << node.note << ")";
-
-	std::cout << '\n';
-
-	const std::string child_prefix { prefix.empty() ? "   " : prefix + ( last ? "   " : "|  " ) };
-
-	for ( std::size_t index = 0; index < node.children.size(); ++index )
-		printTree( observer, node.children[ index ], child_prefix, index + 1 == node.children.size() );
+	co_await session->drain();
+	spdlog::info( "Processed {} URL(s) and hashed {} import(s)", run->seen.size(), run->imports );
+	co_return run->failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
-static std::optional< Options > parse( const int argc, char* argv[] )
+static void usage( std::ostream& output )
 {
-	Options options {};
-
-	for ( int index = 1; index < argc; ++index )
-	{
-		const std::string argument { argv[ index ] };
-
-		const auto next = [ & ]( const char* name ) -> std::optional< std::string >
-		{
-			if ( index + 1 >= argc )
-			{
-				std::cerr << name << " requires a value\n";
-				return std::nullopt;
-			}
-
-			return std::string { argv[ ++index ] };
-		};
-
-		if ( argument == "--help" || argument == "-h" )
-		{
-			printUsage();
-			return std::nullopt;
-		}
-
-		if ( argument == "--verbose" )
-			options.verbose = true;
-		else if ( argument == "--reset-backoff" )
-			options.reset_backoff = true;
-		else if ( argument == "--parsers" )
-		{
-			const auto value { next( "--parsers" ) };
-
-			if ( !value ) return std::nullopt;
-
-			options.parsers = *value;
-		}
-		else if ( argument == "--url-classes" )
-		{
-			const auto value { next( "--url-classes" ) };
-
-			if ( !value ) return std::nullopt;
-
-			options.url_classes = *value;
-		}
-		else if ( argument == "--secrets" )
-		{
-			const auto value { next( "--secrets" ) };
-
-			if ( !value ) return std::nullopt;
-
-			options.secrets = *value;
-		}
-		else if ( argument == "--save" )
-		{
-			const auto value { next( "--save" ) };
-
-			if ( !value ) return std::nullopt;
-
-			options.save = *value;
-		}
-		else if ( argument == "--inflight" )
-		{
-			const auto value { next( "--inflight" ) };
-
-			if ( !value ) return std::nullopt;
-
-			options.inflight = std::strtoull( value->c_str(), nullptr, 10 );
-		}
-		else if ( argument == "--http" )
-		{
-			const auto value { next( "--http" ) };
-
-			if ( !value ) return std::nullopt;
-
-			if ( *value == "1.1" )
-				options.http = HttpVersion::HTTP_1_1;
-			else if ( *value == "2" )
-				options.http = HttpVersion::HTTP_2;
-			else if ( *value == "3" )
-				options.http = HttpVersion::HTTP_3;
-			else
-			{
-				std::cerr << "--http expects 1.1, 2 or 3\n";
-				return std::nullopt;
-			}
-		}
-		else if ( argument == "--flag" )
-		{
-			const auto value { next( "--flag" ) };
-
-			if ( !value ) return std::nullopt;
-
-			const auto separator { value->find( '=' ) };
-			const std::string name { value->substr( 0, separator ) };
-			const std::string setting { separator == std::string::npos ? "true" : value->substr( separator + 1 ) };
-			options.flags.insert_or_assign( name, setting != "false" && setting != "0" );
-		}
-		else if ( argument.starts_with( "-" ) )
-		{
-			std::cerr << "Unknown option: " << argument << '\n';
-			return std::nullopt;
-		}
-		else if ( options.url.empty() )
-			options.url = argument;
-		else
-		{
-			std::cerr << "Only one URL may be given\n";
-			return std::nullopt;
-		}
-	}
-
-	if ( options.url.empty() )
-	{
-		printUsage();
-		return std::nullopt;
-	}
-
-	if ( options.url_classes.empty() ) options.url_classes = options.parsers / "url-classes";
-	if ( options.secrets.empty() ) options.secrets = options.parsers / "secrets.json";
-
-	return options;
+	output << "Usage: IDHANDownloaderScriptTester [--parser-dir PATH] [--secrets FILE] "
+			  "[--option PARSER.NAME=JSON]... URL...\n";
 }
 
-int main( const int argc, char* argv[] )
+static void addParserOption( Json::Value& overrides, std::string_view argument )
 {
-	const auto parsed { parse( argc, argv ) };
+	const auto separator { argument.find( '=' ) };
+	const auto key { argument.substr( 0, separator ) };
+	const auto dot { key.rfind( '.' ) };
+	if ( separator == std::string_view::npos || dot == std::string_view::npos || dot == 0 || dot + 1 == key.size() )
+		throw std::invalid_argument { "Expected --option PARSER.NAME=JSON" };
 
-	if ( !parsed ) return 1;
+	const auto value_text { argument.substr( separator + 1 ) };
+	Json::CharReaderBuilder builder;
+	Json::CharReaderBuilder::strictMode( &builder.settings_ );
+	builder[ "strictRoot" ] = false;
+	const std::unique_ptr< Json::CharReader > reader { builder.newCharReader() };
+	Json::Value value;
+	if ( !reader->parse( value_text.data(), value_text.data() + value_text.size(), &value, nullptr ) )
+		throw std::invalid_argument { "Expected a JSON value for --option " + std::string { key } };
 
-	const Options& options { *parsed };
-	spdlog::set_level( options.verbose ? spdlog::level::debug : spdlog::level::info );
+	overrides[ std::string { key.substr( 0, dot ) } ][ std::string { key.substr( dot + 1 ) } ] = std::move( value );
+}
 
-	if ( !options.save.empty() ) std::filesystem::create_directories( options.save );
+static Json::Value readSecrets( const std::filesystem::path& path )
+{
+	std::ifstream input { path };
+	if ( !input ) throw std::runtime_error { "Cannot open parser secrets file " + path.string() };
 
-	TesterImports imports { options.save };
-	FileSecrets secrets { options.secrets };
-	TreeObserver observer {};
+	Json::CharReaderBuilder builder;
+	Json::CharReaderBuilder::strictMode( &builder.settings_ );
+	Json::Value secrets;
+	if ( !Json::parseFromStream( builder, input, &secrets, nullptr ) || !secrets.isObject() )
+		throw std::invalid_argument { "Expected a JSON object keyed by hostname in the parser secrets file" };
 
-	DownloaderConfig configuration {};
-	configuration.parser_directory = options.parsers;
-	configuration.url_classes = options.url_classes;
-	configuration.http_version = options.http;
-	configuration.flags = options.flags;
-
-	if ( options.inflight != 0 ) configuration.session_inflight_requests = options.inflight;
-
-	auto context { DownloaderContext::create(
-		std::move( configuration ),
-		DownloaderHost { .imports = &imports, .cookies = nullptr, .secrets = &secrets, .lanes = nullptr } ) };
-
-	if ( !context )
+	for ( const auto& credentials : secrets )
 	{
-		std::cerr << context.error() << '\n';
-		return 1;
+		if ( !credentials.isObject() )
+			throw std::invalid_argument { "Expected a secret object for each hostname in the parser secrets file" };
 	}
 
-	if ( options.reset_backoff ) ( *context )->resetAllBackoff();
+	return secrets;
+}
 
-	const auto session {
-		( *context )->createSession( SessionOptions { .root_url = options.url, .observer = &observer } )
-	};
+static std::filesystem::path defaultSecretsPath( const char* executable )
+{
+#ifdef __linux__
+	std::error_code error;
+	const auto path { std::filesystem::read_symlink( "/proc/self/exe", error ) };
+	if ( !error ) return path.parent_path() / "secrets.json";
 
-	const auto started { std::chrono::steady_clock::now() };
-	const auto submitted { session->submit( options.url ) };
+#endif
+	return std::filesystem::weakly_canonical( executable ).parent_path() / "secrets.json";
+}
 
-	if ( !submitted )
+static int runMain( int argc, char** argv )
+{
+	spdlog::set_default_logger(
+		std::make_shared< idhan::downloader::RedactingLogger >(
+			"", std::make_shared< spdlog::sinks::stdout_color_sink_mt >() ) );
+	spdlog::set_level( spdlog::level::debug );
+	spdlog::cfg::load_env_levels();
+	auto run { std::make_shared< Run >() };
+	std::vector< std::string > urls;
+	std::filesystem::path parser_dir { IDHAN_DOWNLOADER_PARSER_DIR };
+	std::optional< std::filesystem::path > secrets_path;
+	for ( int index { 1 }; index < argc; ++index )
 	{
-		std::cerr << submitted.error() << '\n';
-		return 1;
+		const std::string_view argument { argv[ index ] };
+		if ( argument == "--help" )
+		{
+			usage( std::cout );
+			return EXIT_SUCCESS;
+		}
+
+		if ( argument == "--parser-dir" )
+		{
+			if ( ++index == argc ) throw std::invalid_argument { "Expected a path after " + std::string { argument } };
+
+			parser_dir = argv[ index ];
+			continue;
+		}
+
+		if ( argument == "--secrets" )
+		{
+			if ( ++index == argc ) throw std::invalid_argument { "Expected a path after --secrets" };
+
+			secrets_path.emplace( argv[ index ] );
+			continue;
+		}
+
+		if ( argument == "--option" )
+		{
+			if ( ++index == argc ) throw std::invalid_argument { "Expected --option PARSER.NAME=JSON" };
+
+			addParserOption( run->parser_options, argv[ index ] );
+			continue;
+		}
+
+		if ( argument.starts_with( '-' ) )
+			throw std::invalid_argument { "Unknown argument " + std::string { argument } };
+
+		urls.emplace_back( parseHttpUrl( argument ).get_href() );
 	}
 
-	session->wait();
-	const auto elapsed { std::chrono::steady_clock::now() - started };
-	session->close();
-
-	std::cout << "\nWork tree\n";
-
+	if ( urls.empty() )
 	{
-		const std::scoped_lock lock { observer.mutex };
-
-		for ( const WorkID root : observer.roots ) printTree( observer, root, "", true );
+		usage( std::cerr );
+		return EXIT_FAILURE;
 	}
 
-	std::cout << "\nImports\n";
-
-	for ( const auto& imported : imports.m_imports )
-		std::cout << "  " << imported.sha256 << "  " << imported.size << " bytes  "
-				  << ( imported.content_type.empty() ? "unknown" : imported.content_type ) << "  " << imported.url
-				  << '\n';
-
-	std::cout << "\nCounters\n";
-
+	if ( !secrets_path )
 	{
-		const SessionCounters counters { session->snapshot().counters };
-		std::cout << format_ns::format(
-			"  scripts   {} started, {} completed, {} failed\n"
-			"  requests  {} sent, {} bytes\n"
-			"  imports   {} stored, {} bytes, {} failed\n"
-			"  follows   {} queued, {} filtered, {} already queued, {} already explored, {} already imported\n",
-			counters.work_started,
-			counters.work_completed,
-			counters.work_failed,
-			counters.requests,
-			counters.request_bytes,
-			counters.imported,
-			counters.import_bytes,
-			counters.import_failed,
-			counters.follows_queued,
-			counters.follows_filtered,
-			counters.follows_already_queued,
-			counters.follows_already_explored,
-			counters.follows_already_imported );
+		auto staged { defaultSecretsPath( argv[ 0 ] ) };
+		if ( std::filesystem::exists( staged ) ) secrets_path = std::move( staged );
 	}
 
-	std::cout << "\nLanes\n";
-
-	for ( const auto& lane : ( *context )->laneSnapshots() )
+	if ( secrets_path )
 	{
-		std::cout
-			<< "  " << lane.key
-			<< ( lane.throttled ? format_ns::format( "  {}/{}s", lane.rate_requests, lane.rate_seconds ) :
-		                          "  unthrottled" )
-			<< ( lane.backed_off ? format_ns::format( "  backed off after {} failures", lane.consecutive_failures ) :
-		                           "" )
-			<< "  shards=" << lane.shards << '\n';
-
-		if ( !lane.advertised_limits.empty() ) std::cout << "      throttle: " << lane.advertised_limits << '\n';
+		spdlog::info( "Using parser secrets from {}", secrets_path->string() );
+		run->secrets = readSecrets( *secrets_path );
 	}
 
-	std::cout << format_ns::format(
-		"\n{} requests, {} imports, {} failures in {:.2f}s\n",
-		observer.requests.load(),
-		imports.m_imports.size(),
-		observer.failures.load(),
-		std::chrono::duration< double > { elapsed }.count() );
+	folly::SingletonVault::singleton()->registrationComplete();
+	IOUring::init();
+	folly::CPUThreadPoolExecutor pool { 4 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const auto js { folly::SerialExecutor::create( work ) };
+	const JSExecutors executors { js, work };
+	const Downloader downloader { std::move( parser_dir ), executors };
+	downloader.networkContext()->setDefaultUserAgent( std::string { user_agent } );
+	return folly::coro::blockingWait(
+		folly::coro::co_withExecutor( js, process( downloader, run, std::move( urls ) ) ) );
+}
 
-	return observer.failures.load() == 0 ? 0 : 1;
+} // namespace idhan::downloader::tester
+
+int main( int argc, char** argv )
+{
+	try
+	{
+		return idhan::downloader::tester::runMain( argc, argv );
+	}
+	catch ( const std::exception& error )
+	{
+		spdlog::critical( "{}", error.what() );
+		return EXIT_FAILURE;
+	}
 }

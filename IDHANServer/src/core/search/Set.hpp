@@ -48,21 +48,11 @@ class Set
 
 	[[nodiscard]] bool empty() const noexcept { return m_ids.empty(); }
 
-	[[nodiscard]] SortKeyType keyType() const noexcept { return columnType( m_keys ); }
-
 	[[nodiscard]] Set operator&( const Set& other ) const;
 	[[nodiscard]] Set operator|( const Set& other ) const;
 	[[nodiscard]] Set operator^( const Set& other ) const;
 	[[nodiscard]] Set operator~() const &;
 	[[nodiscard]] Set operator~() &&;
-
-	[[nodiscard]] Set intersect( const Set& other ) const { return *this & other; }
-
-	[[nodiscard]] Set unite( const Set& other ) const { return *this | other; }
-
-	[[nodiscard]] Set symmetricDifference( const Set& other ) const { return *this ^ other; }
-
-	[[nodiscard]] Set negate() const { return ~*this; }
 
 	void reverse();
 

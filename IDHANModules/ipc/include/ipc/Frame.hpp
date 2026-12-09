@@ -32,11 +32,6 @@ inline constexpr std::size_t MAX_FRAME_FDS { 8 };
 
 [[nodiscard]] std::expected< void, std::string > setNonBlocking( int sock );
 
-[[nodiscard]] std::expected< void, std::string > sendFrame(
-	int sock,
-	const Json::Value& body,
-	std::span< const int > fds = {} );
-
 struct Header
 {
 	std::uint32_t m_body_expected;
@@ -89,7 +84,5 @@ class FrameWriter
 
 	[[nodiscard]] bool empty() const { return m_queue.empty(); }
 };
-
-[[nodiscard]] std::expected< Frame, std::string > readFrameBlocking( int sock, std::chrono::milliseconds timeout );
 
 } // namespace idhan::ipc

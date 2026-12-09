@@ -74,7 +74,6 @@ constexpr int BLOB_SEALS { F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_S
 				continue;
 			}
 
-			// A zero return means the source ended early: the file shrank since we stat'd it.
 			if ( result == 0 ) return std::unexpected( "source file shrank while being copied into a blob" );
 
 			if ( errno != EXDEV && errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP )
@@ -97,7 +96,6 @@ constexpr int BLOB_SEALS { F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_S
 
 		if ( errno == EINTR ) continue;
 
-		// Last resort: bounce through a stack buffer.
 		constexpr std::size_t CHUNK { 256 * 1024 };
 		std::array< std::byte, CHUNK > buffer {};
 
@@ -167,40 +165,6 @@ Blob& Blob::operator=( Blob&& other ) noexcept
 	}
 
 	return *this;
-}
-
-std::expected< Blob, std::string > Blob::fromFile( const std::filesystem::path& path )
-{
-	const UniqueFd source { ::open( path.c_str(), O_RDONLY | O_CLOEXEC ) };
-	if ( !source ) return std::unexpected( errnoMessage( std::format( "opening {}", path.string() ).c_str() ) );
-
-	struct stat info {};
-	if ( ::fstat( source.get(), &info ) != 0 )
-		return std::unexpected( errnoMessage( std::format( "stat of {}", path.string() ).c_str() ) );
-
-	if ( !S_ISREG( info.st_mode ) ) return std::unexpected( std::format( "{} is not a regular file", path.string() ) );
-
-	return fromFd( source.get(), static_cast< std::size_t >( info.st_size ) );
-}
-
-std::expected< Blob, std::string > Blob::fromFd( const int source, const std::size_t size )
-{
-	auto fd { createMemfd( size ) };
-	if ( !fd ) return std::unexpected( fd.error() );
-
-	if ( size > 0 )
-	{
-		const auto copied { copyIntoBlob( source, fd->get(), size ) };
-		if ( !copied ) return std::unexpected( copied.error() );
-	}
-
-	const auto sealed { sealBlob( fd->get() ) };
-	if ( !sealed ) return std::unexpected( sealed.error() );
-
-	const auto mapping { mapReadOnly( fd->get(), size ) };
-	if ( !mapping ) return std::unexpected( mapping.error() );
-
-	return Blob { std::move( *fd ), *mapping, size };
 }
 
 std::expected< Blob, std::string > Blob::fromBytes( const std::span< const std::byte > bytes )

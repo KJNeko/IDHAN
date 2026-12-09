@@ -3,10 +3,15 @@ build/
 .cache/
 **/cmake-build-*/
 
-# Node dependencies and web build output — installed/built inside the image. Copying the host's
+# Node dependencies and parser build output — installed/built inside the image. Copying the host's
 # node_modules would clobber the image's freshly installed deps with broken store symlinks.
 **/node_modules/
-IDHANWeb/dist/
+IDHANDownloader/dist/
+docs/downloaders/examples/dist/
+# Exclude legacy local credential files from the build context.
+IDHANDownloader/premade/secrets.json
+IDHANDownloader/secrets.json
+IDHANDownloader/premade/url-classes/private/
 
 # IDE and editor files
 .idea/
@@ -39,15 +44,32 @@ push-nas.sh
 # these, so dropping them keeps the git payload at ~24 MB instead of ~1.7 GB.
 .git/modules/
 
-# Large 3rd-party repos (not used in Docker build)
-3rd-party/web.sh
-3rd-party/hyui.sh
-3rd-party/hydrus-web
-3rd-party/hydrui
-
 # CI and Docker config (not needed in build context)
 .github/
 docker-compose*.yml
 
 # Client library (BUILD_IDHAN_CLIENT=OFF in Docker build)
 IDHANClient/
+
+# Desktop tools and helper scripts are excluded from the Docker build.
+tools/
+
+# Postgres image has its own build context
+docker/
+
+# Local tooling, credentials, and environments
+.agents/
+.air/
+.aws/
+.benchmarks/
+.claude/
+.codex/
+.run/
+.venv/
+.clangd
+.clang-format
+.clang-format-ignore
+.gitignore
+.gitmodules
+LICENSE
+run-dev-remote.sh

@@ -52,10 +52,9 @@ namespace idhan::db
 
 	if ( diagnostics.message.empty() ) diagnostics.message = PQresultErrorMessage( result );
 
-	if ( diagnostics.sqlstate == "57014" /* query timeout state */ )
-		return std::make_exception_ptr( DBQueryTimeout( std::move( diagnostics ) ) );
+	if ( diagnostics.sqlstate == "57014" ) return std::make_exception_ptr( DBQueryTimeout( std::move( diagnostics ) ) );
 
-	if ( diagnostics.sqlstate.starts_with( "23" /* integrity constraint violation group */ ) )
+	if ( diagnostics.sqlstate.starts_with( "23" ) )
 		return std::make_exception_ptr( DBConstraintError( std::move( diagnostics ) ) );
 
 	return std::make_exception_ptr( DBQueryError( std::move( diagnostics ) ) );
@@ -187,7 +186,7 @@ void DBConnection::wake()
 	reactor.schedule( shared_from_this() );
 }
 
-void DBConnection::pump()
+void DBConnection::processWork()
 {
 	const auto current_state { state.load( std::memory_order_acquire ) };
 
@@ -196,10 +195,10 @@ void DBConnection::pump()
 		case ConnectionState::connecting:
 			[[fallthrough]];
 		case ConnectionState::configuring:
-			pumpHandshake( current_state );
+			processHandshake( current_state );
 			return;
 		case ConnectionState::connected:
-			pumpConnected();
+			processConnectedWork();
 			return;
 		case ConnectionState::cold:
 		case ConnectionState::failed:
@@ -207,10 +206,10 @@ void DBConnection::pump()
 	}
 }
 
-void DBConnection::pumpConnected()
+void DBConnection::processConnectedWork()
 {
-	constexpr std::size_t dispatch_budget { pump_operation_budget };
-	bool use_pipeline { role != ConnectionRole::management };
+	constexpr std::size_t dispatch_budget { connection_operation_budget };
+	const bool use_pipeline { role != ConnectionRole::management };
 	for ( std::size_t dispatched = 0; dispatched < dispatch_budget; ++dispatched )
 	{
 		std::shared_ptr< DBOperation > operation { popDispatchable( use_pipeline ) };
@@ -234,11 +233,14 @@ void DBConnection::pumpConnected()
 	if ( PQconsumeInput( connection ) != 1 )
 		throw connectionError( connection, "Could not read PostgreSQL operation results" );
 
+	std::size_t retrieved { 0 };
 	if ( PQisBusy( connection ) == 0 )
 	{
 		bool advanced_delimiter { false };
-		for ( std::size_t retrieved = 0; retrieved < pump_operation_budget; ++retrieved )
+		for ( ; retrieved < connection_operation_budget; ++retrieved )
 		{
+			if ( PQisBusy( connection ) != 0 ) break;
+
 			PGresult* raw { PQgetResult( connection ) };
 			if ( raw == nullptr )
 			{
@@ -298,9 +300,16 @@ void DBConnection::pumpConnected()
 
 		reactor.watch( shared_from_this(), socket, flush == 0 ? SocketInterest::read : SocketInterest::read_write );
 	}
+
+	bool dispatchable { false };
+	{
+		std::lock_guard lock { queue_mutex };
+		dispatchable = !queued.empty() && ( use_pipeline || inflight.empty() );
+	}
+	if ( dispatchable || ( retrieved == connection_operation_budget && PQisBusy( connection ) == 0 ) ) wake();
 }
 
-void DBConnection::pumpHandshake( const ConnectionState current_state )
+void DBConnection::processHandshake( const ConnectionState current_state )
 {
 	try
 	{
@@ -356,10 +365,13 @@ void DBConnection::pumpHandshake( const ConnectionState current_state )
 			const std::array< const char*, 2 > values { { timeout.c_str(), search_path.c_str() } };
 			constexpr std::array< int, 2 > lengths { { 0, 0 } };
 			constexpr std::array< int, 2 > formats { { 0, 0 } };
-			// Values are parsed by PostgreSQL as data; no connection information or
-			// SQL configuration text is constructed by concatenation.
 			constexpr char startup_sql[] =
-				"SELECT set_config('statement_timeout', $1, false), set_config('search_path', $2, false)";
+			//language=postgresql
+			R"SQL(
+					SELECT
+					    set_config('statement_timeout', $1, false),
+					    set_config('search_path', $2, false)
+				)SQL";
 			if ( PQsendQueryParams(
 					 connection, startup_sql, 2, nullptr, values.data(), lengths.data(), formats.data(), 0 )
 			     != 1 )
@@ -386,10 +398,6 @@ void DBConnection::pumpHandshake( const ConnectionState current_state )
 				PGresult* result { PQgetResult( connection ) };
 				if ( result == nullptr )
 				{
-					// Pipeline mode emits a null delimiter after a command's result;
-					// our ledger knows the startup query is immediately followed by
-					// its Sync, so advance once to observe that boundary. A null is
-					// not itself completion while a known Sync remains.
 					if ( role != ConnectionRole::management && !saw_startup_sync && !startup_delimiter )
 					{
 						startup_delimiter = true;
@@ -417,6 +425,8 @@ void DBConnection::pumpHandshake( const ConnectionState current_state )
 		{
 			this->state.store( ConnectionState::connected, std::memory_order_release );
 			connected.post();
+			if ( hasWork() ) wake();
+
 			return;
 		}
 
@@ -475,8 +485,4 @@ runtime::Task<> DBConnection::drain()
 	return drainImpl( shared_from_this() );
 }
 
-runtime::Task<> DBConnection::restoreLease()
-{
-	return drainImpl( shared_from_this() );
-}
 } // namespace idhan::db

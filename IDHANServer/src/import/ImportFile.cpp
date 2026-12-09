@@ -1,12 +1,17 @@
 #include "ImportFile.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <span>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -17,6 +22,7 @@
 #include "filesystem/clusters/ClusterManager.hpp"
 #include "filesystem/clusters/clusterIdentity.hpp"
 #include "filesystem/hashFile.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "filesystem/recordFilePath.hpp"
 #include "httpapi/fileMetadata.hpp"
 #include "httpapi/records.hpp"
@@ -44,7 +50,7 @@ namespace idhan::imports
 	try
 	{
 		const auto actual { co_await filesystem::hashFile( path.path() ) };
-		const auto valid { path.verify() };
+		const auto valid { path.verifySync() };
 		if ( !valid ) co_return std::unexpected( ImportError { 503, valid.error() } );
 
 		co_return actual == expected_sha256;
@@ -96,7 +102,16 @@ struct ImportTarget
 		co_return std::unexpected(
 			ImportError { 400, "All clusters are read-only, You must mark one as writable before importing files" } );
 	const auto usage {
-		co_await db.query( "SELECT cluster_id, size_used FROM file_clusters" ).rows< ClusterID, std::int64_t >()
+		co_await db
+				 .query(
+					 //language=postgresql
+					 R"SQL(
+					SELECT
+					    cluster_id,
+					    size_used
+					FROM file_clusters
+				)SQL" )
+				 .rows< ClusterID, std::int64_t >()
 	};
 
 	struct ClusterCandidate
@@ -145,7 +160,14 @@ struct ImportTarget
 	const auto rows {
 		co_await db
 			.query(
-				"SELECT best_extension FROM mime JOIN file_info USING (mime_id) WHERE file_info.record_id = $1",
+				//language=postgresql
+				R"SQL(
+					SELECT
+					    best_extension
+					FROM mime
+					    JOIN file_info USING (mime_id)
+					WHERE file_info.record_id = $1
+				)SQL",
 				std::move( bindings ) )
 			.rows< std::optional< std::string > >()
 	};
@@ -156,36 +178,81 @@ struct ImportTarget
 	co_return std::get< 0 >( rows.row( 0 ) ).value_or( std::string {} );
 }
 
-[[nodiscard]] static std::expected< void, ImportError > writeFileToCluster(
-	const std::filesystem::path& cluster_path,
-	const bool read_only,
-	const SHA256& sha256,
-	const std::span< const std::byte > data,
-	const std::string_view extension )
+[[nodiscard]] static std::array< timespec, 2 > fileMtimeOnly( const std::chrono::system_clock::time_point file_mtime )
 {
-	if ( read_only ) return std::unexpected( ImportError { 500, "Refusing to write into a read-only cluster" } );
+	const auto since_epoch { file_mtime.time_since_epoch() };
+	const auto seconds { std::chrono::floor< std::chrono::seconds >( since_epoch ) };
+	const auto nanoseconds { std::chrono::duration_cast< std::chrono::nanoseconds >( since_epoch - seconds ) };
+
+	return { {
+		{ .tv_sec = 0, .tv_nsec = UTIME_OMIT },
+		{ .tv_sec = seconds.count(), .tv_nsec = nanoseconds.count() },
+	} };
+}
+
+[[nodiscard]] static runtime::Task< std::expected< filesystem::FileTimes, ImportError > > writeFileToCluster(
+	const std::filesystem::path cluster_path,
+	const bool read_only,
+	const SHA256 sha256,
+	const std::span< const std::byte > data,
+	const std::string extension,
+	const std::optional< std::chrono::system_clock::time_point > remote_mtime )
+{
+	if ( read_only ) co_return std::unexpected( ImportError { 500, "Refusing to write into a read-only cluster" } );
 
 	const auto path {
 		std::filesystem::absolute( cluster_path ) / filesystem::getClusterRelativePath( sha256, extension )
 	};
 
-	std::error_code error_code {};
-	std::filesystem::create_directories( path.parent_path(), error_code );
-	if ( error_code )
-		return std::unexpected(
-			ImportError { 500, std::format( "Failed to create cluster directory: {}", error_code.message() ) } );
+	int created { co_await IOUring::getInstance().createDirectories( path.parent_path() ) };
 
-	std::ofstream stream( path, std::ios::binary );
-	if ( !stream )
-		return std::unexpected(
-			ImportError { 500, std::format( "Failed to open file {} for writing!", path.string() ) } );
+	if ( created < 0 )
+		co_return std::unexpected(
+			ImportError { 500, std::format( "Failed to create cluster directory: {}", std::strerror( -created ) ) } );
 
-	stream.write( reinterpret_cast< const char* >( data.data() ), static_cast< std::streamsize >( data.size() ) );
-	stream.close();
-	if ( !stream )
-		return std::unexpected( ImportError { 500, std::format( "Failed to write file {}", path.string() ) } );
+	auto file_mtime { remote_mtime };
+	const auto replaced { filesystem::getFileTimes( path ) };
+	const bool replaced_is_older { replaced && ( !file_mtime || replaced->mtime < *file_mtime ) };
+	if ( replaced_is_older ) file_mtime = replaced->mtime;
 
-	return {};
+	int descriptor { co_await IOUring::getInstance().openFile( path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666 ) };
+
+	if ( descriptor < 0 )
+		co_return std::unexpected(
+			ImportError {
+				500,
+				std::format(
+					"Failed to open file {} for writing: {}", path.string(), std::strerror( -descriptor ) ) } );
+
+	FileIOUring file { descriptor, 0, FileIOUring::ReadWrite };
+	try
+	{
+		co_await file.write( data );
+	}
+	catch ( const std::exception& error )
+	{
+		co_return std::unexpected(
+			ImportError { 500, std::format( "Failed to write file {}: {}", path.string(), error.what() ) } );
+	}
+
+	if ( file_mtime )
+	{
+		const auto file_times { fileMtimeOnly( *file_mtime ) };
+		if ( ::futimens( descriptor, file_times.data() ) != 0 )
+			log::warn( "Could not set the modified time of {}: {}", path.string(), std::strerror( errno ) );
+	}
+
+	int closed { co_await file.close() };
+
+	if ( closed < 0 )
+		co_return std::unexpected(
+			ImportError {
+				500, std::format( "Failed to close file {}: {}", path.string(), std::strerror( -closed ) ) } );
+
+	const auto times { filesystem::getFileTimes( path ) };
+	if ( !times ) co_return std::unexpected( ImportError { 500, std::format( "Cannot stat {}", path.string() ) } );
+
+	co_return *times;
 }
 
 [[nodiscard]] static runtime::Task< std::expected< void, ImportError > > storeRecordFile(
@@ -193,15 +260,21 @@ struct ImportTarget
 	const RecordID record_id,
 	const SHA256& sha256,
 	const std::span< const std::byte > data,
-	const ImportTarget& target )
+	const ImportTarget& target,
+	const std::optional< std::chrono::system_clock::time_point > remote_mtime )
 {
 	db::DBBindings current_bindings {};
 	current_bindings.bind( record_id );
 	const auto current {
 		co_await db
 			.query(
-				"SELECT cluster_id FROM file_info "
-				"WHERE file_info.record_id = $1",
+				//language=postgresql
+				R"SQL(
+					SELECT
+					    cluster_id
+					FROM file_info
+					WHERE file_info.record_id = $1
+				)SQL",
 				std::move( current_bindings ) )
 			.rows< std::optional< ClusterID > >()
 	};
@@ -226,19 +299,31 @@ struct ImportTarget
 	auto extension_e { co_await recordBestExtension( db, record_id ) };
 	if ( !extension_e ) co_return std::unexpected( std::move( extension_e.error() ) );
 
-	const auto valid_before_write { target.access.verify() };
+	const auto valid_before_write { target.access.verifySync() };
 	if ( !valid_before_write ) co_return std::unexpected( ImportError { 503, valid_before_write.error() } );
 
-	auto written { writeFileToCluster( target.access.root(), target.access.readonly(), sha256, data, *extension_e ) };
+	auto written { co_await writeFileToCluster(
+		target.access.root(), target.access.readonly(), sha256, data, *extension_e, remote_mtime ) };
 	if ( !written ) co_return std::unexpected( std::move( written.error() ) );
 
 	db::DBBindings update_bindings {};
 	update_bindings.bind( record_id );
 	update_bindings.bind( target.id );
+	update_bindings.bind( filesystem::toMicroseconds( written->mtime ) );
+	update_bindings.bind( filesystem::toMicroseconds( written->btime ) );
 	co_await db
 		.query(
-			"UPDATE file_info SET cluster_store_time = now(), cluster_id = $2, cluster_delete_time = NULL "
-			"WHERE record_id = $1",
+			//language=postgresql
+			R"SQL(
+				UPDATE
+				    file_info
+				SET cluster_store_time = now(),
+				    cluster_id = $2,
+				    cluster_delete_time = NULL,
+				    file_mtime = TIMESTAMP 'epoch' + $3::bigint * INTERVAL '1 microsecond',
+				    file_ctime = TIMESTAMP 'epoch' + $4::bigint * INTERVAL '1 microsecond'
+				WHERE record_id = $1
+			)SQL",
 			std::move( update_bindings ) )
 		.result();
 
@@ -247,9 +332,11 @@ struct ImportTarget
 
 runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 	const std::span< const std::byte > data,
+	const std::optional< int > descriptor,
 	const SHA256& sha256,
 	std::string filename,
 	const bool force_import,
+	const std::optional< std::chrono::system_clock::time_point > remote_mtime,
 	db::DBContext& db )
 {
 	if ( data.empty() ) co_return std::unexpected( ImportError { 400, "No file data supplied" } );
@@ -270,9 +357,14 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 			const auto timestamps {
 				co_await db
 					.query(
-						"SELECT cluster_delete_time IS NULL, "
-						"extract(epoch FROM cluster_delete_time)::bigint "
-						"FROM file_info WHERE record_id = $1",
+						//language=postgresql
+						R"SQL(
+							SELECT
+							    cluster_delete_time IS NULL,
+							    extract(epoch FROM cluster_delete_time)::bigint
+							FROM file_info
+							WHERE record_id = $1
+						)SQL",
 						std::move( ts_bindings ) )
 					.rows< bool, std::optional< std::int64_t > >()
 			};
@@ -294,7 +386,7 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 		}
 	}
 
-	const auto mime_id { co_await mime::identifyMime( data, filename ) };
+	const auto mime_id { co_await mime::identifyMime( data, filename, descriptor ) };
 
 	if ( mime_id == mime_ids::UNKNOWN && !force_import )
 		co_return ImportOutcome { .status = Failed, .failure = UnknownMime };
@@ -308,27 +400,26 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 	auto target_cluster_e { co_await findBestFolderForImport( db, record_id ) };
 	if ( !target_cluster_e ) co_return std::unexpected( std::move( target_cluster_e.error() ) );
 
-	db::DBBindings insert_bindings {};
-	insert_bindings.bind( record_id );
-	insert_bindings.bind( mime_id );
-	insert_bindings.bind( static_cast< std::int64_t >( data.size() ) );
-	insert_bindings.bind( target_cluster_e->id );
-	co_await db
-		.query(
-			"INSERT INTO file_info (record_id, mime_id, size, cluster_id, file_mtime) "
-			"VALUES ($1, $2, $3, $4, now()) ON CONFLICT DO NOTHING",
-			std::move( insert_bindings ) )
-		.result();
-
-	db::DBBindings ts_bindings {};
-	ts_bindings.bind( record_id );
+	db::DBBindings bindings {};
+	bindings.bind( record_id );
+	bindings.bind( mime_id );
+	bindings.bind( static_cast< std::int64_t >( data.size() ) );
+	bindings.bind( target_cluster_e->id );
 	const auto timestamps {
 		co_await db
 			.query(
-				"SELECT cluster_delete_time IS NULL, cluster_store_time IS NULL, "
-				"extract(epoch FROM cluster_delete_time)::bigint "
-				"FROM file_info WHERE record_id = $1",
-				std::move( ts_bindings ) )
+				//language=postgresql
+				R"SQL(
+					INSERT INTO file_info (record_id, mime_id, size, cluster_id, file_mtime)
+					    VALUES ($1, $2, $3, $4, now())
+					ON CONFLICT (record_id)
+					    DO SELECT
+					RETURNING
+					    cluster_delete_time IS NULL,
+					    cluster_store_time IS NULL,
+					    extract(epoch FROM cluster_delete_time)::bigint
+				)SQL",
+				std::move( bindings ) )
 			.rows< bool, bool, std::optional< std::int64_t > >()
 	};
 
@@ -355,7 +446,7 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 
 	if ( should_store )
 	{
-		auto stored { co_await storeRecordFile( db, record_id, sha256, data, *target_cluster_e ) };
+		auto stored { co_await storeRecordFile( db, record_id, sha256, data, *target_cluster_e, remote_mtime ) };
 		if ( !stored ) co_return std::unexpected( std::move( stored.error() ) );
 
 		if ( missing_record ) notifications::onFileFound( *missing_record );

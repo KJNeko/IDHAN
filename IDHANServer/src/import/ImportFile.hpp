@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -24,8 +25,7 @@ class DBContext;
 namespace idhan::imports
 {
 
-//! Carries the status the route layer should answer with, so that sharing this logic with the
-//! downloader does not flatten the 400s and 500s it used to return into a single code.
+//! Carries the HTTP status and message for an import failure.
 struct ImportError
 {
 	std::uint16_t status {};
@@ -41,12 +41,15 @@ struct ImportOutcome
 };
 
 //! Imports already-buffered file bytes: dedupes on the hash, creates the record, writes the file
-//! into a cluster and scans its metadata. Shared by the /file/import route and the downloader.
+//! into a cluster and scans its metadata.
+//! `descriptor` must contain `data` and remain valid until the task completes.
 [[nodiscard]] runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 	std::span< const std::byte > data,
+	std::optional< int > descriptor,
 	const SHA256& sha256,
 	std::string filename,
 	bool force_import,
+	std::optional< std::chrono::system_clock::time_point > remote_mtime,
 	db::DBContext& db );
 
 } // namespace idhan::imports

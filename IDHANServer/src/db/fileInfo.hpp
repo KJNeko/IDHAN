@@ -13,6 +13,16 @@
 namespace idhan::db
 {
 class DBContext;
+class DBTransaction;
+
+struct UrlRecordLookup
+{
+	std::optional< std::string > type {};
+	bool previously_imported {};
+	std::vector< RecordID > stored_record_ids {};
+};
+
+[[nodiscard]] runtime::Task< UrlRecordLookup > recordsForUrl( DBContext& db, std::string url );
 
 struct RecordFileState
 {
@@ -39,14 +49,9 @@ struct ClusterRecordFile
 	DBContext& db,
 	const SHA256& hash );
 
-// At least one equivalent URL must be classified as 'file'; all equivalent mappings
-// must identify the same stored record, including aliases of other URL types.
-[[nodiscard]] runtime::Task< std::optional< RecordID > > findStoredDirectRecordByUrl(
+[[nodiscard]] runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrls(
 	DBContext& db,
-	std::string url,
-	std::vector< std::string > ephemeral_query = {} );
-
-[[nodiscard]] runtime::Task< void > markDirectUrls( DBContext& db, std::vector< std::string > urls );
+	std::vector< std::string > urls );
 
 [[nodiscard]] runtime::Task< std::optional< RecordID > > findMissingRecordForHash( DBContext& db, const SHA256& hash );
 
@@ -63,7 +68,11 @@ struct ClusterRecordFile
 	std::string extension,
 	filesystem::FileTimes times );
 
-// Keyset pagination bounds preflight memory without keeping a database connection leased during I/O.
+[[nodiscard]] runtime::Task< void > updateRecordFileTimes(
+	DBTransaction& transaction,
+	RecordID record_id,
+	filesystem::FileTimes times );
+
 [[nodiscard]] runtime::Task< std::vector< ClusterRecordFile > > clusterRecordFiles(
 	DBContext& db,
 	ClusterID cluster_id,

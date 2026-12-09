@@ -41,6 +41,4 @@ struct SortKeySpec
 
 [[nodiscard]] SortKeyColumn emptyColumnLike( const SortKeyColumn& like );
 
-[[nodiscard]] SortKeyType columnType( const SortKeyColumn& column );
-
 } // namespace idhan::search
