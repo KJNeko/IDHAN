@@ -24,7 +24,8 @@ export interface IDHANEvent {
 export interface AuthEvent extends IDHANEvent {
 	type: "auth";
 	authed: boolean;
-	session_id: number;
+	session_id?: string;
+	resumed?: boolean;
 }
 
 interface PendingReqeust {
