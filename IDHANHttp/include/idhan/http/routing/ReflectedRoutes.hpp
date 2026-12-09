@@ -98,6 +98,66 @@ RouteDefinition reflectedRoute(
 	         { return invokeReflected< handler, Arguments >( dependency, std::move( context ) ); } };
 }
 
+template < typename Argument, typename Dependency >
+decltype( auto ) webSocketArgument( RequestContext& context, WebSocket& socket, Dependency& dependency )
+{
+	if constexpr ( std::same_as< Argument, RequestContext > )
+		return std::move( context );
+	else if constexpr ( std::same_as< Argument, WebSocket > )
+		return std::move( socket );
+	else if constexpr ( std::same_as< Argument, Dependency& > )
+		return dependency;
+	else
+		static_assert( false, "WebSocket handlers only take the dependency, RequestContext, and WebSocket" );
+}
+
+template < auto Handler, typename Arguments, typename Dependency, std::size_t... Index >
+HTTPTask<> invokeWebSocket(
+	Dependency& dependency,
+	RequestContext& context,
+	WebSocket& socket,
+	std::index_sequence< Index... > )
+{
+	return Handler( webSocketArgument< std::tuple_element_t< Index, Arguments > >( context, socket, dependency )... );
+}
+
+template < std::meta::info Function, std::meta::info Annotation, typename Dependency >
+RouteDefinition reflectedWebSocketRoute( Dependency& dependency, std::vector< RequestValidation > validations = {} )
+{
+	using RawEndpointType = [:std::meta::type_of( Annotation ):];
+	using EndpointType = std::remove_cvref_t< RawEndpointType >;
+	constexpr auto endpoint { std::meta::extract< EndpointType >( Annotation ) };
+	constexpr auto handler { &[:Function:] };
+	using Arguments = typename HandlerArguments< decltype( +handler ) >::Tuple;
+	RouteMetadata metadata {
+		proxygen::HTTPMethod::GET,
+		std::string { endpoint.path.view() },
+		reflectedPathParameters( endpoint.path.view() ),
+		std::move( validations )
+	};
+	if constexpr ( !std::meta::annotations_of_with_type( Function, ^^Public ).empty() ) metadata.before_body.clear();
+
+	template for ( constexpr auto annotation : std::define_static_array( std::meta::annotations_of( Function ) ) )
+	{
+		using RawOption = [:std::meta::type_of( annotation ):];
+		using Option = std::remove_cvref_t< RawOption >;
+		constexpr auto option { std::meta::extract< Option >( annotation ) };
+		if constexpr (
+			isAnnotationSpecialization( annotation, ^^Validation )
+		    || isAnnotationSpecialization( annotation, ^^Before ) )
+			option.configure( metadata, dependency );
+	}
+
+	return { std::move( metadata ),
+	         []( RequestContext ) -> HTTPTask< Response >
+	         { co_return Response::error( 426, "This route only accepts WebSocket upgrades" ); },
+	         [ dependency = &dependency ]( RequestContext context, WebSocket socket )
+	         {
+				 return invokeWebSocket< handler, Arguments >(
+					 *dependency, context, socket, std::make_index_sequence< std::tuple_size_v< Arguments > > {} );
+			 } };
+}
+
 template < std::meta::info MemberSnapshot, typename Dependency >
 std::vector< RouteDefinition > reflectedRoutes(
 	Dependency& dependency,
@@ -111,6 +171,8 @@ std::vector< RouteDefinition > reflectedRoutes(
 		{
 			if constexpr ( isEndpointAnnotation( annotation ) )
 				routes.push_back( reflectedRoute< member, annotation >( dependency, validations, common_query ) );
+			else if constexpr ( isWebSocketEndpointAnnotation( annotation ) )
+				routes.push_back( reflectedWebSocketRoute< member, annotation >( dependency, validations ) );
 		}
 	}
 	return routes;

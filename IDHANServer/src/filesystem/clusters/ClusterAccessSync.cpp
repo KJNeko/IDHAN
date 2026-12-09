@@ -1,7 +1,5 @@
 #include "ClusterAccess.hpp"
 
-#include <boost/uuid/uuid_io.hpp>
-
 #include <fcntl.h>
 #include <format>
 
@@ -10,7 +8,7 @@
 namespace idhan::filesystem
 {
 
-ClusterAccess::ClusterAccess( folly::File root, const boost::uuids::uuid uuid, const bool readonly ) :
+ClusterAccess::ClusterAccess( folly::File root, const Uuid uuid, const bool readonly ) :
   m_root( std::move( root ) ),
   m_uuid( uuid ),
   m_readonly( readonly )
@@ -18,7 +16,7 @@ ClusterAccess::ClusterAccess( folly::File root, const boost::uuids::uuid uuid, c
 
 std::expected< ClusterAccess, std::string > ClusterAccess::openSync(
 	const std::filesystem::path& root,
-	const boost::uuids::uuid& expected,
+	const Uuid& expected,
 	const bool readonly )
 {
 	auto file { folly::File::makeFile( root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC ) };
@@ -49,8 +47,7 @@ std::expected< void, std::string > ClusterAccess::verifyMarker( const std::optio
 	}
 
 	if ( marker.value().uuid != m_uuid )
-		return std::unexpected(
-			std::format( "Cluster marker UUID does not match expected {}", boost::uuids::to_string( m_uuid ) ) );
+		return std::unexpected( std::format( "Cluster marker UUID does not match expected {}", m_uuid.toString() ) );
 	return {};
 }
 

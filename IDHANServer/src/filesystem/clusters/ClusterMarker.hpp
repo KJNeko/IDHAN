@@ -1,8 +1,7 @@
 #pragma once
 
-#include <boost/uuid/uuid.hpp>
-
 #include "idhan/runtime/Task.hpp"
+#include "idhan/runtime/Uuid.hpp"
 #include <json/value.h>
 
 #include <expected>
@@ -16,7 +15,7 @@ inline constexpr std::string_view clusterMarkerFilename { ".idhan-cluster.json" 
 
 struct ClusterMarker
 {
-	boost::uuids::uuid uuid;
+	Uuid uuid;
 	Json::Value document;
 };
 
@@ -27,6 +26,5 @@ struct ClusterMarker
 //! Installs a complete marker atomically without replacing any existing entry.
 //! A racing creator's valid marker is returned instead of being overwritten.
 [[nodiscard]] std::expected< ClusterMarker, std::string > initializeClusterMarker(
-	int root_fd,
-	const boost::uuids::uuid& uuid );
+	int root_fd, const Uuid& uuid );
 } // namespace idhan::filesystem

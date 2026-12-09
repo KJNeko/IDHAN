@@ -8,6 +8,7 @@
 #include "idhan/http/request/ParameterRules.hpp"
 #include "idhan/http/request/RequestContext.hpp"
 #include "idhan/http/response/Response.hpp"
+#include "idhan/http/websocket/WebSocket.hpp"
 
 namespace idhan::http
 {
@@ -30,10 +31,13 @@ struct RouteMetadata
 	std::optional< ParameterRules > parameters {};
 };
 
+using WebSocketHandler = std::function< HTTPTask<>( RequestContext, WebSocket ) >;
+
 struct RouteDefinition
 {
 	RouteMetadata metadata;
 	std::function< HTTPTask< Response >( RequestContext ) > invoke;
+	WebSocketHandler accept {};
 };
 
 } // namespace idhan::http

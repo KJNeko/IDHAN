@@ -1,5 +1,6 @@
 #include "idhan/http/server/HTTPServer.hpp"
 
+#include <folly/coro/Collect.h>
 #include <folly/synchronization/Baton.h>
 #include <proxygen/lib/http/coro/HTTPFixedSource.h>
 #include <proxygen/lib/http/coro/filters/CompressionFilterFactory.h>
@@ -14,6 +15,7 @@
 #include <utility>
 
 #include "idhan/http/request/UploadPipeline.hpp"
+#include "idhan/http/websocket/WebSocketBodySource.hpp"
 
 namespace idhan::http
 {
@@ -212,6 +214,58 @@ static void addCorsHeaders( proxygen::HTTPMessage& message )
 	co_return makeResponseSource( std::move( response ), head );
 }
 
+[[nodiscard]] static std::optional< Response > webSocketUpgradeRejection( const proxygen::HTTPMessage& request )
+{
+	const auto& headers { request.getHeaders() };
+	const bool supported_version { headers.getSingleOrEmpty( "Sec-WebSocket-Version" ) == "13" };
+	const bool has_key { !headers.getSingleOrEmpty( "Sec-WebSocket-Key" ).empty() };
+
+	if ( !request.isIngressWebsocketUpgrade() || !supported_version )
+	{
+		auto response { Response::error( 426, "This route only accepts WebSocket version 13 upgrades" ) };
+		response.message.getHeaders().set( "Upgrade", "websocket" );
+		response.message.getHeaders().set( "Sec-WebSocket-Version", "13" );
+		return response;
+	}
+
+	if ( !has_key ) return Response::error( 400, "Missing Sec-WebSocket-Key" );
+
+	return std::nullopt;
+}
+
+[[nodiscard]] static HTTPTask<> runWebSocketHandler(
+	WebSocketHandler handler,
+	RequestContext context,
+	std::shared_ptr< WebSocketConnection > connection )
+{
+	try
+	{
+		co_await handler( std::move( context ), WebSocket { connection } );
+	}
+	catch ( const std::exception& error )
+	{
+		spdlog::error( "httpapi: unhandled exception in WebSocket {}: {}", connection->id().toString(), error.what() );
+		connection->close( WebSocketCloseCode::internal_error, "Internal server error" );
+	}
+	catch ( ... )
+	{
+		spdlog::error( "httpapi: unhandled non-standard exception in WebSocket {}", connection->id().toString() );
+		connection->close( WebSocketCloseCode::internal_error, "Internal server error" );
+	}
+
+	co_await connection->finish();
+}
+
+[[nodiscard]] static HTTPTask<> runWebSocket(
+	WebSocketHandler handler,
+	RequestContext context,
+	std::shared_ptr< WebSocketConnection > connection,
+	[[maybe_unused]] runtime::WorkRegistration work )
+{
+	co_await folly::coro::collectAll(
+		runWebSocketHandler( std::move( handler ), std::move( context ), connection ), connection->heartbeat() );
+}
+
 [[nodiscard]] static proxygen::coro::HTTPSourceHolder rejectRequest(
 	Response response,
 	const bool http1,
@@ -293,6 +347,24 @@ void HTTPServer::stopAdmission()
 {
 	m_drain.closeAdmission();
 	if ( m_started ) m_server->drain();
+	closeWebSockets();
+}
+
+void HTTPServer::trackWebSocket( const std::shared_ptr< WebSocketConnection >& connection )
+{
+	std::lock_guard lock { m_websocket_mutex };
+	std::erase_if( m_websockets, []( const auto& socket ) { return socket.expired(); } );
+	m_websockets.push_back( connection );
+}
+
+void HTTPServer::closeWebSockets()
+{
+	std::lock_guard lock { m_websocket_mutex };
+	for ( const auto& socket : m_websockets )
+	{
+		if ( auto connection { socket.lock() } )
+			connection->close( WebSocketCloseCode::going_away, "Server is shutting down" );
+	}
 }
 
 HTTPTask<> HTTPServer::drain()
@@ -394,8 +466,18 @@ HTTPTask< proxygen::coro::HTTPSourceHolder > HTTPServer::handleMatched(
 	}
 	if ( rejection ) co_return rejectRequest( std::move( *rejection ), http1, head );
 
+	auto websocket_handler { m_routes.webSocketHandler( match ) };
+	if ( websocket_handler )
+	{
+		if ( auto upgrade_rejection { webSocketUpgradeRejection( *request ) } )
+			co_return rejectRequest( std::move( *upgrade_rejection ), http1, head );
+	}
+
 	auto work { m_drain.admit() };
 	if ( !work ) co_return rejectRequest( Response::error( 503, "Server is shutting down" ), http1, head );
+
+	std::optional< runtime::WorkRegistration > socket_work {};
+	if ( websocket_handler ) socket_work = work->child();
 
 	RequestContext context {
 		m_next_request_id.fetch_add( 1 ),
@@ -405,9 +487,32 @@ HTTPTask< proxygen::coro::HTTPSourceHolder > HTTPServer::handleMatched(
 		std::move( *work )
 	};
 
+	if ( websocket_handler )
+		co_return co_await acceptWebSocket(
+			std::move( *websocket_handler ), std::move( context ), std::move( source ), std::move( *socket_work ) );
+
 	auto response { readBodyAndDispatch(
 		m_routes, match, std::move( context ), std::move( source ), end_of_message, m_config, m_body_executor ) };
 
 	co_return co_await std::move( response );
+}
+
+HTTPTask< proxygen::coro::HTTPSourceHolder > HTTPServer::acceptWebSocket(
+	WebSocketHandler handler,
+	RequestContext context,
+	proxygen::coro::HTTPSourceHolder source,
+	runtime::WorkRegistration work )
+{
+	source.setReadTimeout( std::chrono::milliseconds { 0 } );
+	auto connection { std::make_shared< WebSocketConnection >( std::move( source ), m_config.websocket ) };
+	trackWebSocket( connection );
+
+	auto* event_base_executor { co_await folly::coro::co_current_executor };
+	folly::coro::co_withExecutor(
+		folly::getKeepAliveToken( event_base_executor ),
+		runWebSocket( std::move( handler ), std::move( context ), connection, std::move( work ) ) )
+		.start( []( folly::Try< void >&& ) {} );
+
+	co_return proxygen::coro::HTTPSourceHolder { new WebSocketBodySource { std::move( connection ) } };
 }
 } // namespace idhan::http
