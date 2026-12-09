@@ -69,7 +69,7 @@ TEST( HostLanes, AppliesParserManifestRates )
 	const ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
 	const auto lanes { registry.hostLanes() };
 
-	for ( const auto* host : { "www.pixiv.net", "i.pximg.net", "app-api.pixiv.net", "oauth.secure.pixiv.net" } )
+	for ( const auto* host : { "www.pixiv.net", "i.pximg.net" } )
 	{
 		const auto pixiv { lanes.resolve( host ).policy };
 		ASSERT_TRUE( pixiv.rate.has_value() ) << host;

@@ -1,7 +1,7 @@
-import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
+import {applyOptions, generator, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues, URLClassPolicy} from "../packages/sdk/url-class.js";
+import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
 import * as v from "../packages/sdk/validation.js";
 import {
 	type Artwork,
@@ -11,8 +11,8 @@ import {
 	fetchArtworkPages,
 	fetchDirectArtwork,
 	fetchUgoiraFile,
+	PixivRateLimitError,
 } from "./api.js";
-import {type AppArtwork, appReferer, fetchAppArtist, fetchAppArtwork, mayUseAjax, oauth, tryAppApi} from "./oauth.js";
 
 const idParameter = {
 	// Decimal ID in https://www.pixiv.net/artworks/123 or https://www.pixiv.net/users/123.
@@ -48,7 +48,7 @@ const fileCacheLifetimeSeconds = 30 * 24 * 60 * 60;
 
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:158.0) Gecko/20100101 Firefox/158.0";
 
-const parserClasses = [
+export const urlClasses = [
 	{
 		id: "pixiv",
 		version: 1,
@@ -109,15 +109,6 @@ const parserClasses = [
 	},
 ] as const satisfies readonly BoundURLClass<typeof parameters>[];
 
-const apiHosts = {
-	id: "pixiv-api",
-	version: 1,
-	hosts: ["app-api.pixiv.net", "oauth.secure.pixiv.net"],
-	requestRate: {requests: 1, seconds: 5},
-} as const satisfies URLClassPolicy;
-
-export const urlClasses = [...parserClasses, apiHosts] as const;
-
 function inputId(params: {
 	id: string;
 	locale?: string
@@ -156,25 +147,14 @@ async function artworkFiles(artwork: Artwork, source: URL, session: Session): Pr
 	return fetchArtworkPages(session, artwork, source);
 }
 
-async function importSource(
-	artwork: Artwork, source: URL, session: Session, app?: AppArtwork,
-): Promise<{ files: URL[]; referer: string }> {
-	if (app?.files.length) return {files: app.files, referer: appReferer};
-	return {files: await artworkFiles(artwork, source, session), referer: source.href};
-}
-
 @parser(
 	{
 		id: parserId,
 		version: 1,
-		oauth,
 	}
 )
 export default class Pixiv {
 	declare static readonly metadata: ParserMetadata;
-
-	@option({type: "boolean", default: true, description: "Use the Pixiv OAuth app API."})
-	accessor oauth = true;
 
 	constructor(site: DomainContext) {
 		applyOptions(this, site.options);
@@ -203,8 +183,7 @@ export default class Pixiv {
 	): Promise<void> {
 		const artistId = inputId(input.params);
 		const source = new URL(`/users/${artistId}/illustrations`, input.domain);
-		const appWorks = this.oauth ? await tryAppApi(fetchAppArtist(session, artistId)) : undefined;
-		const ids = appWorks ? appWorks.keys() : await fetchArtistArtworkIds(session, artistId, source);
+		const ids = await fetchArtistArtworkIds(session, artistId, source);
 
 		const failures: unknown[] = [];
 		for (const id of ids) {
@@ -212,14 +191,13 @@ export default class Pixiv {
 			try {
 				if (session.isSubscription && await isArtworkStored(post, session)) continue;
 
-				const app = appWorks?.get(id);
-				const artwork = app?.artwork ?? await fetchArtworkDetails(session, id, post);
-				const {files, referer} = await importSource(artwork, post, session, app);
+				const artwork = await fetchArtworkDetails(session, id, post);
+				const files = await artworkFiles(artwork, post, session);
 
 				session.kv.set(post.href, files.map(file => file.href), fileCacheLifetimeSeconds);
-				await this.importArtwork(artwork, post, session, files, session.isSubscription, referer);
+				await this.importArtwork(artwork, post, session, files, session.isSubscription);
 			} catch (error) {
-				if (!mayUseAjax(error)) throw error;
+				if (error instanceof PixivRateLimitError) throw error;
 				failures.push(error);
 			}
 		}
@@ -235,18 +213,12 @@ export default class Pixiv {
 	): Promise<void> {
 		const id = inputId(input.params);
 		const source = artworkPage(id, input.domain);
-		const app = this.oauth ? await tryAppApi(fetchAppArtwork(session, id)) : undefined;
-		if (app) {
-			const {files, referer} = await importSource(app.artwork, source, session, app);
-			await this.importArtwork(app.artwork, source, session, files, false, referer);
-			return;
-		}
 
 		let artwork: Artwork;
 		try {
 			artwork = await fetchDirectArtwork(session, id, source);
 		} catch (error) {
-			if (!mayUseAjax(error)) throw error;
+			if (error instanceof PixivRateLimitError) throw error;
 			artwork = await fetchArtworkDetails(session, id, source);
 		}
 		const files = await artworkFiles(artwork, source, session);
@@ -254,7 +226,7 @@ export default class Pixiv {
 	}
 
 	private async importArtwork(
-		artwork: Artwork, source: URL, session: Session, files: readonly URL[], skipStored = false, referer = source.href,
+		artwork: Artwork, source: URL, session: Session, files: readonly URL[], skipStored = false,
 	): Promise<void> {
 		const {author} = artwork;
 		const tags = [...new Set([
@@ -280,7 +252,7 @@ export default class Pixiv {
 		for (const [page, file] of files.entries()) {
 			try {
 				if (skipStored && (await session.urlInfo(file.href)).imported) continue;
-				await session.import({url: file.href, referer}, {
+				await session.import({url: file.href, referer: source.href}, {
 					filename: v.filename(file),
 					urls: v.postFileUrls(source, file),
 					discoveredUrls: [],
