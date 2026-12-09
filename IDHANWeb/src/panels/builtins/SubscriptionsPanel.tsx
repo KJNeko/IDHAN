@@ -35,6 +35,15 @@ export function isFailing(subscription: SubscriptionStatus): boolean {
 	return !subscription.dead && subscription.last_error !== null;
 }
 
+function subscriptionOrder(subscription: SubscriptionStatus, groupEnabled: boolean): [priority: number, nextCheck: number] {
+	if (subscription.active) return [0, 0];
+	if (subscription.dead) return [5, 0];
+	if (!groupEnabled || !subscription.enabled) return [4, 0];
+	if (isFailing(subscription)) return [1, 0];
+	if (subscription.run_requested) return [2, 0];
+	return [3, subscription.next_run_at];
+}
+
 export function subscriptionState(subscription: SubscriptionStatus, groupEnabled = true): {
 	label: string;
 	tone: string
@@ -407,11 +416,11 @@ function GroupDetail({group, generator, onChanged, host}: {
 		void update('Delete', () => api.subscriptions.removeGroup(group.id));
 	}
 
-	const ordered = group.items.toSorted((left, right) =>
-		Number(right.active) - Number(left.active)
-		|| Number(isFailing(right)) - Number(isFailing(left))
-		|| Number(right.run_requested) - Number(left.run_requested)
-		|| left.id - right.id);
+	const ordered = group.items.toSorted((left, right) => {
+		const [leftPriority, leftNextCheck] = subscriptionOrder(left, group.enabled);
+		const [rightPriority, rightNextCheck] = subscriptionOrder(right, group.enabled);
+		return leftPriority - rightPriority || leftNextCheck - rightNextCheck || left.id - right.id;
+	});
 
 	return (
 		<div className="item-history">
