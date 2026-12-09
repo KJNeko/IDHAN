@@ -159,14 +159,11 @@ function decodeArtist(value: unknown, label: string): string[] {
 function decodeArtwork(value: unknown, label: string) {
 	const details = v.object(resultBody(value, label).illust_details, `${label}.illust_details`);
 	const author = v.object(details.author_details, "author_details");
-
-	if (details.ugoira_meta !== null) {
-		v.object(details.ugoira_meta, "ugoira_meta");
-	}
+	const ugoira = v.nullish(details.ugoira_meta, v.object, "ugoira_meta");
 
 	return {
 		id: v.id(details.id, "illust_details.id"),
-		animated: details.ugoira_meta !== null,
+		animated: ugoira !== null || details.illust_type === 2 || details.illust_type === "2",
 		mask: v.nullish(details.mask_reason, v.string, "mask_reason"),
 		original: v.nullish(details.url_big, v.string, "url_big"),
 		pageCount: v.nullish(details.page_count, v.id, "page_count"),
@@ -181,6 +178,19 @@ function decodeArtwork(value: unknown, label: string) {
 		rating: v.nullish(details.x_restrict, v.numeric, "x_restrict"),
 		aiType: v.nullish(details.ai_type, v.numeric, "ai_type"),
 	};
+}
+
+function decodeUgoiraUrl(value: unknown, label: string): URL {
+	const body = resultBody(value, label);
+	const source = v.nullish(body.originalSrc, v.string, `${label}.body.originalSrc`);
+	const url = new URL(source?.trim() || v.nonempty(body.src, `${label}.body.src`));
+
+	if (url.origin !== "https://i.pximg.net" || url.username || url.password ||
+		!url.pathname.startsWith("/img-zip-ugoira/") || !url.pathname.endsWith(".zip")) {
+		throw new Error(`${label} returned an invalid Pixiv frame ZIP URL`);
+	}
+
+	return url;
 }
 
 function pageUrl(original: string, page: number): URL {
@@ -299,15 +309,59 @@ export default class Pixiv {
 		}
 
 
-		if (found.animated) {
-			throw new Error(`Pixiv artwork ${id} is an unsupported ugoira`);
-		}
-
-
 		if (found.mask === "login_only") {
 			throw new Error(`Pixiv artwork ${id} requires login`);
 		}
 
+		const tags = [...new Set([
+			...found.tags,
+			`creator:${found.author.name}`,
+			`pixiv id:${found.author.id}`
+		])];
+
+		const importPage = (file: URL, page: number, pageCount: number) => session.import(
+			{url: file.href, referer: source.href},
+			{
+				filename: v.filename(file),
+				urls: v.postFileUrls(source, file),
+				discoveredUrls: [],
+				tags: {pixiv: tags},
+				recommendedSubscriptions: [{
+					generator: "user",
+					params: {id: found.author.id},
+					label: found.author.name
+				}],
+				metadata: {
+					site: "pixiv",
+					postId: id,
+					page,
+					pageCount,
+					title: found.title,
+					authorId: found.author.id,
+					authorName: found.author.name,
+					authorAccount: found.author.account,
+					uploadedAt: found.uploaded,
+					rating: found.rating,
+					aiType: found.aiType,
+				},
+			}
+		);
+
+		if (found.animated) {
+			const file = await v.requestJson(
+				session,
+				{
+					url: new URL(`/ajax/illust/${id}/ugoira_meta`, site).href,
+					responseType: "text",
+					referer: source.href,
+				},
+				decodeUgoiraUrl,
+				"Pixiv ugoira API"
+			);
+
+			await importPage(file, 0, 1);
+			return;
+		}
 
 		if (!found.original?.trim()) {
 			throw new Error(`Pixiv artwork ${id} has no downloadable pages`);
@@ -319,45 +373,11 @@ export default class Pixiv {
 			throw new Error(`Invalid page count for artwork ${id}`);
 		}
 
-		const tags = [...new Set([
-			...found.tags,
-			`creator:${found.author.name}`,
-			`pixiv id:${found.author.id}`
-		])];
-
 		const failures: unknown[] = [];
 		for (let page = 0; page < pageCount; ++page) {
 			const file = pageUrl(found.original, page);
 			try {
-				await session.import(
-					{url: file.href, referer: source.href},
-					{
-						filename: v.filename(file),
-						urls: v.postFileUrls(source, file),
-						discoveredUrls: [],
-						tags: {
-							pixiv: tags
-						},
-						recommendedSubscriptions: [{
-							generator: "user",
-							params: {id: found.author.id},
-							label: found.author.name
-						}],
-						metadata: {
-							site: "pixiv",
-							postId: id,
-							page,
-							pageCount,
-							title: found.title,
-							authorId: found.author.id,
-							authorName: found.author.name,
-							authorAccount: found.author.account,
-							uploadedAt: found.uploaded,
-							rating: found.rating,
-							aiType: found.aiType,
-						},
-					}
-				);
+				await importPage(file, page, pageCount);
 			} catch (error) {
 				failures.push(error);
 			}
