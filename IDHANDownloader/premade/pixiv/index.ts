@@ -233,6 +233,7 @@ export default class Pixiv {
 			try {
 				await session.import({url: file.href, referer: source.href}, {
 					filename: v.filename(file),
+					postedAt: artwork.uploadedAt === null ? undefined : Number(artwork.uploadedAt),
 					urls: v.postFileUrls(source, file),
 					discoveredUrls: [],
 					tags: {pixiv: tags},

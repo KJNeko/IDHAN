@@ -97,7 +97,8 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 	const [name, setName] = useState('');
 	const [generatorKey, setGeneratorKey] = useState('');
 	const [site, setSite] = useState('');
-	const [intervalSeconds, setIntervalSeconds] = useState(86400);
+	const [intervalSeconds, setIntervalSeconds] = useState(30 * 86400);
+	const [targetFiles, setTargetFiles] = useState(4);
 	const [maxRunning, setMaxRunning] = useState(2);
 	const [idleSeconds, setIdleSeconds] = useState(0);
 	const [busy, setBusy] = useState(false);
@@ -119,6 +120,7 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 				generator: generator.generator,
 				site_id: site || null,
 				interval_seconds: intervalSeconds,
+				target_files_per_check: targetFiles,
 				max_running: maxRunning,
 				idle_seconds: idleSeconds,
 				enabled: true,
@@ -165,8 +167,14 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 					</label>
 				)}
 				<label>
-					<span>Check every</span>
-					<IntervalInput seconds={intervalSeconds} disabled={busy} onChange={setIntervalSeconds}/>
+					<span>Maximum time between checks</span>
+					<IntervalInput seconds={intervalSeconds} label="Maximum time between checks" disabled={busy}
+					               onChange={setIntervalSeconds}/>
+				</label>
+				<label>
+					<span>Target files per check</span>
+					<input type="number" min={1} max={2147483647} required value={targetFiles} disabled={busy}
+						   onChange={(event) => setTargetFiles(Number(event.target.value))}/>
 				</label>
 				<label>
 					<span>Simultaneous checks</span>
@@ -401,14 +409,15 @@ function GroupDetail({group, generator, onChanged, host}: {
 	host: HostApi;
 }) {
 	const [intervalSeconds, setIntervalSeconds] = useState(group.interval_seconds);
+	const [targetFiles, setTargetFiles] = useState(group.target_files_per_check);
 	const [maxRunning, setMaxRunning] = useState(group.max_running);
 	const [idleSeconds, setIdleSeconds] = useState(group.idle_seconds);
 	const [addOpen, setAddOpen] = useState(group.items.length === 0);
 
 	const scheduleChanged = intervalSeconds !== group.interval_seconds || maxRunning !== group.max_running
-		|| idleSeconds !== group.idle_seconds;
+		|| targetFiles !== group.target_files_per_check || idleSeconds !== group.idle_seconds;
 	const scheduleValid = intervalSeconds >= 60 && Number.isInteger(maxRunning) && maxRunning >= 1 && maxRunning <= 100
-		&& idleSeconds >= 0;
+		&& Number.isInteger(targetFiles) && targetFiles >= 1 && targetFiles <= 2147483647 && idleSeconds >= 0;
 
 	async function update(label: string, action: () => Promise<void>) {
 		try {
@@ -465,13 +474,20 @@ function GroupDetail({group, generator, onChanged, host}: {
 					void update('Update', () =>
 						api.subscriptions.updateGroup(group.id, {
 							interval_seconds: intervalSeconds,
+							target_files_per_check: targetFiles,
 							max_running: maxRunning,
 							idle_seconds: idleSeconds
 						}));
 				}}>
 					<label>
-						<span>Check every</span>
-						<IntervalInput seconds={group.interval_seconds} onChange={setIntervalSeconds}/>
+						<span>Maximum time between checks</span>
+						<IntervalInput seconds={group.interval_seconds} label="Maximum time between checks"
+									   onChange={setIntervalSeconds}/>
+					</label>
+					<label>
+						<span>Target files per check</span>
+						<input type="number" min={1} max={2147483647} required value={targetFiles}
+							   onChange={(event) => setTargetFiles(Number(event.target.value))}/>
 					</label>
 					<label>
 						<span>Simultaneous checks</span>
@@ -635,7 +651,7 @@ function SubscriptionsPanel({host}: PanelProps) {
                                     </span>
 									<Facts>{[
 										`${count.toLocaleString()} ${count === 1 ? 'subscription' : 'subscriptions'}`,
-										`Every ${formatInterval(group.interval_seconds)}`,
+										`Up to ${formatInterval(group.interval_seconds)} between checks`,
 										group.idle_seconds > 0 && `Idle ${formatInterval(group.idle_seconds)} between checks`,
 										group.idle_until !== null &&
                                         <Time seconds={group.idle_until} prefix="Idle, next start"/>,

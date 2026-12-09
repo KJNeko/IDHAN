@@ -119,6 +119,12 @@ export interface Session extends DomainContext {
 	/** True for a scheduled subscription check after the subscription's first complete sync. */
 	readonly isSubscription: boolean;
 
+	/** Present for subscription work, including the first sync. */
+	readonly subscription?: {
+		/** The previous successful run's start in Unix seconds, or null when there is no prior success. */
+		readonly last_run: number | null;
+	};
+
 	/** Present for any work in a subscription's session, including its syncs. Cleared when the subscription's parameters change. */
 	readonly subscriptionKv?: SubscriptionKeyValueStore;
 

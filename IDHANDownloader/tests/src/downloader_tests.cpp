@@ -39,6 +39,7 @@ class RecordingHost final : public ParserHost
 	std::string looked_up;
 	std::string seen_query;
 	bool subscription {};
+	std::optional< std::int64_t > last_subscription_run {};
 	std::vector< std::string > followed;
 	Json::Value follow_tags;
 	std::string reused_url;
@@ -101,6 +102,11 @@ class RecordingHost final : public ParserHost
 	bool isSubscription() const override { return subscription; }
 
 	bool hasSubscriptionValues() const override { return subscription_values.has_value(); }
+
+	folly::coro::Task< std::optional< std::int64_t > > subscriptionLastRun() override
+	{
+		co_return last_subscription_run;
+	}
 
 	folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string key ) override
 	{
@@ -380,7 +386,7 @@ export default class Fixture {
 		std::invalid_argument );
 }
 
-TEST( Downloader, GivesSubscriptionWorkAPersistentKeyValueStore )
+TEST( Downloader, GivesSubscriptionWorkTheLastRunAndPersistentKeyValueStore )
 {
 	folly::SingletonVault::singleton()->registrationComplete();
 	const ParserDirectory parsers;
@@ -395,9 +401,12 @@ export default class Fixture {
     async remember(input, session) {
         const store = session.subscriptionKv;
         if (store === undefined) {
+            if (session.subscription !== undefined) throw new Error("Unexpected subscription context");
             await session.queueFollow(input.domain + "/no-store");
             return;
         }
+        const expected = session.isSubscription ? 1700000000 : null;
+        if (session.subscription?.last_run !== expected) throw new Error("Wrong subscription timestamp");
         const before = await store.get("seen");
         if (before !== undefined) throw new Error("Unexpected stored value " + JSON.stringify(before));
 
@@ -451,6 +460,12 @@ export default class Fixture {
 		*subscribed->subscription_values, ( std::map< std::string, std::string > { { "seen", R"(["101","102"])" } } ) );
 	EXPECT_EQ( subscribed->subscription_lifetimes.at( "seen" ), std::nullopt );
 	EXPECT_EQ( subscribed->subscription_lifetimes.at( "temporary" ), std::chrono::seconds { 60 } );
+
+	const auto returning { std::make_shared< RecordingHost >() };
+	returning->subscription = true;
+	returning->subscription_values.emplace();
+	returning->last_subscription_run = 1700000000;
+	EXPECT_EQ( run( returning ), true );
 }
 
 TEST( Downloader, RunsQueuedImportsAtTheSameTime )

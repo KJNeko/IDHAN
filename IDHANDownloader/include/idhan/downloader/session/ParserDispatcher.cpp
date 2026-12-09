@@ -263,7 +263,10 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 	co_return entry;
 }
 
-js::JSValueHandle ParserDispatcher::sessionFor( const ParserDispatchSite& site, const ada::url_aggregator& url ) const
+js::JSValueHandle ParserDispatcher::sessionFor(
+	const ParserDispatchSite& site,
+	const ada::url_aggregator& url,
+	const std::optional< std::int64_t > last_run ) const
 {
 	const auto context { m_parser->runtime()->sharedContext() };
 	const auto session { objectOf( wrapNative( context, std::make_shared< ParserSession >( site.native, url ) ) ) };
@@ -274,6 +277,13 @@ js::JSValueHandle ParserDispatcher::sessionFor( const ParserDispatchSite& site, 
 
 	if ( m_host->hasSubscriptionValues() )
 	{
+		const auto subscription { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
+		const js::JSValueHandle last_run_value {
+			context, last_run ? JS_NewInt64( context.get(), *last_run ) : JS_NULL
+		};
+		js::requireJS( subscription.defineProperty( "last_run", last_run_value, read_only_flags ) );
+		js::requireJS( session.defineProperty( "subscription", subscription.duplicate(), read_only_flags ) );
+
 		const auto values { std::make_shared< SubscriptionKeyValueStore >( m_host ) };
 		js::requireJS( session.defineProperty( "subscriptionKv", wrapNative( context, values ), read_only_flags ) );
 	}
@@ -292,6 +302,9 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 	{
 		const auto entry { co_await prepare( domain, std::move( options ) ) };
 		const auto& site { entry->second };
+		std::optional< std::int64_t > last_run;
+		if ( m_host->hasSubscriptionValues() ) last_run = co_await m_host->subscriptionLastRun();
+
 		m_parser->runtime()->enter();
 
 		const auto context { m_parser->runtime()->sharedContext() };
@@ -300,7 +313,7 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 
 		if ( extend_input ) extend_input( input );
 
-		const auto session { sessionFor( site, url ? *url : domain ) };
+		const auto session { sessionFor( site, url ? *url : domain, last_run ) };
 		const auto handler { findMethod( objectOf( site.parser.duplicate() ), method.c_str() ) };
 		if ( !handler ) throw std::runtime_error { "Parser method is missing" };
 

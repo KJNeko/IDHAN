@@ -322,8 +322,8 @@ static runtime::Task< UrlSurvivorPreparation > prepareUrlSurvivor(
 	co_return UrlSurvivorPreparation { winner, collision };
 }
 
-//! Each transaction moves at most 1000 mappings. Parent row locks prevent new
-//! references to the loser while its last mappings and URL row are removed.
+//! Each transaction moves up to 1000 record mappings and 1000 session references.
+//! Parent row locks prevent new references to the loser while it is removed.
 static runtime::Task<> mergeUrlInChunks(
 	db::DBContext& db,
 	const UrlID survivor,
@@ -385,7 +385,32 @@ static runtime::Task<> mergeUrlInChunks(
 				.rows< std::int64_t >()
 		};
 		const auto moved_count { std::get< 0 >( moved.row( 0 ) ) };
-		const bool finished { moved_count < 1000 };
+		db::DBBindings work_bindings {};
+		work_bindings.bind( survivor );
+		work_bindings.bind( loser );
+		const auto moved_work {
+			co_await transaction
+				.query(
+					R"SQL(
+						WITH batch AS (
+						    SELECT session_url_id
+						    FROM session_urls_status
+						    WHERE url_id = $2
+						    ORDER BY session_url_id
+						    LIMIT 1000
+						), moved AS (
+						    UPDATE session_urls_status AS work SET url_id = $1
+						    FROM batch
+						    WHERE work.session_url_id = batch.session_url_id AND work.url_id = $2
+						    RETURNING work.session_url_id
+						)
+						SELECT count(*) FROM moved
+					)SQL",
+					std::move( work_bindings ) )
+				.rows< std::int64_t >()
+		};
+		const auto moved_work_count { std::get< 0 >( moved_work.row( 0 ) ) };
+		const bool finished { moved_count < 1000 && moved_work_count < 1000 };
 		if ( finished )
 		{
 			db::DBBindings type_bindings {};
@@ -423,6 +448,24 @@ static runtime::Task<> mergeUrlInChunks(
 						    WHERE EXCLUDED.source_time < url_times.source_time
 					)SQL",
 					std::move( time_bindings ) )
+				.result();
+
+			db::DBBindings post_bindings {};
+			post_bindings.bind( survivor );
+			post_bindings.bind( loser );
+			co_await transaction
+				.query(
+					R"SQL(
+						INSERT INTO url_post_times (url_id, posted_at)
+						SELECT $1, times.posted_at
+						FROM url_post_times AS times
+						JOIN urls AS survivor ON survivor.url_id = $1 AND survivor.url_type = 'post'
+						WHERE times.url_id = $2
+						ON CONFLICT (url_id) DO UPDATE
+						    SET posted_at = EXCLUDED.posted_at
+						    WHERE EXCLUDED.posted_at < url_post_times.posted_at
+					)SQL",
+					std::move( post_bindings ) )
 				.result();
 
 			db::DBBindings delete_url {};

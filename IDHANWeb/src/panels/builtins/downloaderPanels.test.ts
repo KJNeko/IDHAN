@@ -70,7 +70,7 @@ describe('download sessions', () => {
 		};
 		const subscriptions = subscriptionsBySession([{
 			id: 2, name: 'Pixiv artists', generator: 'pixiv:user', site_id: null, interval_seconds: 86400,
-			max_running: 1, idle_seconds: 3600, idle_until: null, enabled: true,
+			target_files_per_check: 4, max_running: 1, idle_seconds: 3600, idle_until: null, enabled: true,
 			items: [
 				{...scheduled, id: 9, session_id: 12, parameters: {id: '123', locale: 'en'}},
 				{...scheduled, id: 10, session_id: null},

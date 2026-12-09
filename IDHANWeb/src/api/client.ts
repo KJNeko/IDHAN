@@ -171,6 +171,9 @@ export const api = {
 		retry(sessionId: number, itemId: number, signal?: AbortSignal): Promise<void> {
 			return request(`/downloader/session/${sessionId}/urls/${itemId}/retry`, {method: 'POST', signal});
 		},
+		retryFailed(sessionId: number): Promise<{ queued: number }> {
+			return request(`/downloader/session/${sessionId}/retry-failed`, {method: 'POST'});
+		},
 	},
 
 	subscriptions: {

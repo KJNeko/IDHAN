@@ -451,6 +451,7 @@ export interface SubscriptionGroup {
 	generator: string;
 	site_id: string | null;
 	interval_seconds: number;
+	target_files_per_check: number;
 	max_running: number;
 	idle_seconds: number;
 	/** When the idle period after the group's last run ends, while it is still idling. */
@@ -465,6 +466,7 @@ export interface SubscriptionGroupCreate {
 	generator: string;
 	site_id?: string | null;
 	interval_seconds: number;
+	target_files_per_check?: number;
 	max_running: number;
 	idle_seconds: number;
 	enabled: boolean;
@@ -475,6 +477,7 @@ export interface SubscriptionGroupUpdate {
 	/** An empty string lets a generator with one site choose it automatically. */
 	site_id?: string;
 	interval_seconds?: number;
+	target_files_per_check?: number;
 	max_running?: number;
 	idle_seconds?: number;
 	enabled?: boolean;

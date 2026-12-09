@@ -285,6 +285,25 @@ runtime::Task< RetryDownloadWorkResult > ServerDownloadSessions::retryWorkOnExec
 	co_return RetryDownloadWorkResult::accepted;
 }
 
+runtime::Task< std::expected< std::int64_t, AddDownloadWorkError > > ServerDownloadSessions::retryFailed(
+	const DownloadSessionID session )
+{
+	co_return co_await folly::coro::co_withExecutor( m_executor, retryFailedOnExecutor( session ) );
+}
+
+runtime::Task< std::expected< std::int64_t, AddDownloadWorkError > > ServerDownloadSessions::retryFailedOnExecutor(
+	const DownloadSessionID session )
+{
+	if ( m_stopping ) co_return std::unexpected { AddDownloadWorkError::unavailable };
+
+	auto work { co_await db::retryFailedDownloadWork( m_db, session ) };
+	if ( !work ) co_return std::unexpected { AddDownloadWorkError::missing_session };
+	if ( work->empty() ) co_return 0;
+
+	schedule( *work, work->front().subscription, work->front().subscription_synced );
+	co_return static_cast< std::int64_t >( work->size() );
+}
+
 runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSession( const DownloadSessionID id )
 {
 	co_return co_await folly::coro::co_withExecutor( m_executor, deleteSessionOnExecutor( id ) );
@@ -533,10 +552,14 @@ SessionEntry ServerDownloadSessions::makeEntry(
 
 	const auto kind { url_import ? "file_import" : work.generator ? "generator" : "url" };
 	auto spellings { helpers::urlSpellings( work.url ) };
+	std::optional< std::string > canonical;
+	if ( !work.url.empty() )
+		if ( auto url { helpers::canonicalizeUrl( work.url ) }; url ) canonical = std::move( *url );
 	Session::Completion complete {
 		[ this,
 		  id = work.session,
 		  entry = work.id,
+		  canonical = std::move( canonical ),
 		  queued,
 		  release = std::move( release ),
 		  stage,
@@ -558,7 +581,13 @@ SessionEntry ServerDownloadSessions::makeEntry(
 				co_return;
 			}
 			co_await finish(
-				id, entry, queued, operation, stage->load( std::memory_order_relaxed ), std::move( result ) );
+				id,
+				entry,
+				canonical,
+				queued,
+				operation,
+				stage->load( std::memory_order_relaxed ),
+				std::move( result ) );
 		}
 	};
 	return {
@@ -679,6 +708,7 @@ runtime::Task< std::shared_ptr< QueuedImport > > ServerDownloadSessions::queueIm
 runtime::Task<> ServerDownloadSessions::finish(
 	const DownloadSessionID session,
 	const SessionUrlID item,
+	const std::optional< std::string >& canonical_url,
 	std::shared_ptr< QueuedImport > queued,
 	const std::string_view operation,
 	const std::string_view stage,
@@ -708,7 +738,8 @@ runtime::Task<> ServerDownloadSessions::finish(
 			log::warn( "Download session {} work item {} failed: {}", session, item, *error );
 		}
 
-		if ( const auto saved { co_await db::finishDownloadWork( m_db, session, item, std::move( error ) ) }; saved )
+		const auto saved { co_await db::finishDownloadWork( m_db, session, item, std::move( error ), canonical_url ) };
+		if ( saved )
 		{
 			if ( queued )
 				queued->settle(

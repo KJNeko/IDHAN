@@ -212,6 +212,14 @@ INSTANTIATE_TEST_SUITE_P(
 			"wolf" },
 		URLCase { "E621Post", "https://e621.net/posts/123?q=wolf", "e621", "Post", "post", "id", "123" },
 		URLCase { "E621Search", "https://e621.net/posts?tags=wolf", "e621", "Tag search", "search", "tags", "wolf" },
+		URLCase {
+			"E621PostPreview",
+			"https://static1.e621.net/data/preview/61/ce/61cebe17f99f37ea9288b0f922abc46c.jpg",
+			"e621-files",
+			"Post Preview",
+			"preview",
+			"md5",
+			"61cebe17f99f37ea9288b0f922abc46c" },
 		URLCase { "PixivArtwork", "https://www.pixiv.net/artworks/123", "pixiv", "Artwork", "post", "id", "123" },
 		URLCase {
 			"PixivLocalizedArtwork",

@@ -62,6 +62,7 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 			  .generator = std::move( group.generator ),
 			  .site_id = group.origin.empty() ? std::nullopt : std::optional { std::move( group.origin ) },
 			  .interval_seconds = group.interval_seconds,
+			  .target_files_per_check = group.target_files_per_check,
 			  .max_running = group.max_running,
 			  .idle_seconds = group.idle_seconds,
 			  .idle_until = group.idle_until,
@@ -214,6 +215,7 @@ http::HTTPTask< http::JsonResult< CreatedSubscriptionGroupResponse, 201 > > crea
 		.generator = generatorKey( request.parser, request.generator ),
 		.origin = std::move( request.site_id ).value_or( "" ),
 		.interval_seconds = request.interval_seconds,
+		.target_files_per_check = request.target_files_per_check,
 		.max_running = request.max_running,
 		.idle_seconds = request.idle_seconds,
 		.enabled = request.enabled
@@ -248,6 +250,7 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > upd
 		.name = std::move( request.name ),
 		.origin = std::move( request.site_id ),
 		.interval_seconds = request.interval_seconds,
+		.target_files_per_check = request.target_files_per_check,
 		.max_running = request.max_running,
 		.idle_seconds = request.idle_seconds,
 		.enabled = request.enabled
@@ -439,6 +442,22 @@ http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > ret
 
 	if ( result == RetryDownloadWorkResult::not_retryable )
 		co_return http::Response::error( 409, std::format( "URL ID {} in session {} cannot be retried", id, session ) );
+
+	co_return http::Response::error( 503, "Downloader is shutting down" );
+}
+
+http::HTTPTask< http::JsonResult< RetryFailedSessionResponse, 202 > > retryFailedDownloaderSession(
+	http::RequestContext context )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
+
+	const auto session { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	const auto result { co_await service->retryFailed( session ) };
+	if ( result ) co_return http::JsonResponse< RetryFailedSessionResponse, 202 > { { *result } };
+
+	if ( result.error() == downloader::AddDownloadWorkError::missing_session )
+		co_return http::Response::error( 404, "Download session not found" );
 
 	co_return http::Response::error( 503, "Downloader is shutting down" );
 }

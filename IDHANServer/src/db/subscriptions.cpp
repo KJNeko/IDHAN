@@ -211,32 +211,77 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 	const SubscriptionID id,
 	const std::chrono::days dead_after )
 {
+	auto transaction { co_await db.transaction() };
 	DBBindings bindings;
 	bindings.bind( id );
+	// Schedule edits also lock the group before updating its subscriptions.
+	co_await transaction
+		.query(
+			"SELECT g.subscription_group_id FROM subscription_groups AS g "
+			"JOIN subscriptions AS s USING (subscription_group_id) WHERE s.subscription_id = $1 "
+			"FOR NO KEY UPDATE OF g",
+			bindings )
+		.result();
+
 	bindings.bind( static_cast< std::int64_t >( dead_after.count() ) );
 	auto rows {
-		co_await db
+		co_await transaction
 			.query(
 				R"SQL(
 		WITH finished AS (
-		    SELECT s.subscription_id, s.subscription_group_id, s.session_id, check_root.root_id, summary.error,
+		    SELECT s.subscription_id, s.subscription_group_id, s.session_id, check_root.root_id, check_root.created_at AS started_at,
+		           summary.error,
 		           summary.discovered_count,
 		           (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id)
 		               AS previous_download_count,
-		           GREATEST(s.latest_post_at, posts.latest_post_at) AS latest_post_at
+		           GREATEST(s.latest_post_at, posts.latest_post_at) AS latest_post_at,
+		           CASE WHEN posts.oldest_recent_post < posts.latest_post_at THEN
+		               extract(epoch FROM ((now() AT TIME ZONE 'UTC') - posts.oldest_recent_post))
+		                   / NULLIF(posts.recent_count - 1, 0)
+		           END AS seconds_per_post
 		    FROM subscriptions AS s
 		    CROSS JOIN LATERAL (
-		        SELECT session_url_id AS root_id, created_at
-		        FROM session_urls_status
-		        WHERE session_id = s.session_id AND parent_id IS NULL
-		        ORDER BY session_url_id DESC
+		        SELECT root.session_url_id AS root_id, root.created_at, generator.payload
+		        FROM session_urls_status AS root
+		        LEFT JOIN session_generator_invocation AS generator USING (session_url_id)
+		        WHERE root.session_id = s.session_id AND root.parent_id IS NULL
+		        ORDER BY root.session_url_id DESC
 		        LIMIT 1
 		    ) AS check_root
 		    CROSS JOIN LATERAL (
-		        SELECT max(records.posted_at) AS latest_post_at
-		        FROM session_urls_status AS work
-		        JOIN session_url_records AS records USING (session_url_id)
-		        WHERE work.session_id = s.session_id AND work.session_url_id >= check_root.root_id
+		        SELECT max(observed.posted_at) AS latest_post_at,
+		               min(observed.posted_at) FILTER (WHERE recent) AS oldest_recent_post,
+		               count(*) FILTER (WHERE recent) AS recent_count
+		        FROM (
+		            SELECT DISTINCT times.url_id, times.posted_at,
+		                   times.posted_at >= (now() AT TIME ZONE 'UTC') - interval '30 days' AS recent
+		            FROM session_urls_status AS work
+		            JOIN session_url_records AS result USING (session_url_id)
+		            CROSS JOIN LATERAL (
+		                SELECT generator.payload
+		                FROM session_urls_status AS root
+		                LEFT JOIN session_generator_invocation AS generator USING (session_url_id)
+		                WHERE root.session_id = work.session_id AND root.parent_id IS NULL
+		                  AND root.session_url_id <= work.session_url_id
+		                ORDER BY root.session_url_id DESC
+		                LIMIT 1
+		            ) AS run
+		            CROSS JOIN LATERAL (
+		                SELECT url_id
+		                FROM (
+		                    SELECT u.url_id, (u.url_id = work.url_id OR u.url = work.url) AS matches_work,
+		                           count(*) OVER () AS post_count
+		                    FROM url_mappings AS mapping
+		                    JOIN urls AS u USING (url_id)
+		                    WHERE mapping.record_id = result.record_id AND u.url_type = 'post'
+		                ) AS candidates
+		                WHERE matches_work OR post_count = 1
+		            ) AS post
+		            JOIN url_post_times AS times ON times.url_id = post.url_id
+		            WHERE work.session_id = s.session_id
+		              AND run.payload = check_root.payload
+		              AND times.posted_at <= now() AT TIME ZONE 'UTC'
+		        ) AS observed
 		    ) AS posts
 		    CROSS JOIN LATERAL (
 		        SELECT count(*) FILTER (WHERE status IN ('pending', 'active')) AS remaining,
@@ -268,14 +313,21 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		)
 		UPDATE subscriptions AS s
 		SET last_finished_at = now(), last_error = finished.error,
+		    last_successful_run_started_at = CASE WHEN finished.error IS NULL THEN finished.started_at
+		                                         ELSE s.last_successful_run_started_at END,
 		    initial_sync_complete = s.initial_sync_complete OR finished.error IS NULL,
 		    latest_post_at = finished.latest_post_at,
+		    seconds_per_post = CASE WHEN finished.error IS NULL THEN finished.seconds_per_post END,
 		    dead = CASE WHEN s.run_requested OR finished.error IS NOT NULL THEN s.dead
 		                ELSE COALESCE(
 		                    finished.latest_post_at <= (now() AT TIME ZONE 'UTC') - $2::bigint * interval '1 day',
 		                    false) END,
 		    next_run_at = CASE WHEN s.run_requested THEN now()
-		                       ELSE now() + g.interval_seconds * interval '1 second' END
+		                       WHEN finished.error IS NOT NULL OR finished.seconds_per_post IS NULL
+		                            THEN now() + g.interval_seconds * interval '1 second'
+		                       ELSE now() + interval '1 second' * LEAST(g.interval_seconds,
+		                            GREATEST(60, ceil(finished.seconds_per_post * g.target_files_per_check)))
+		                  END
 		FROM finished, subscription_groups AS g
 		WHERE s.subscription_id = finished.subscription_id AND g.subscription_group_id = s.subscription_group_id
 		RETURNING s.session_id, finished.root_id, floor(extract(epoch FROM s.next_run_at))::bigint,
@@ -295,6 +347,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 				std::string,
 				std::string >()
 	};
+	co_await transaction.commit();
 	if ( rows.empty() ) co_return std::nullopt;
 
 	auto [ session, root, next_run_at, synced, dead, error, discovered, previous, generator, parameters ] {
@@ -312,6 +365,23 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		std::move( generator ),
 		std::move( parameters )
 	};
+}
+
+runtime::Task< std::optional< std::int64_t > > subscriptionLastRun( DBContext& db, const SubscriptionID id )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	const auto rows {
+		co_await db
+			.query(
+				"SELECT floor(extract(epoch FROM last_successful_run_started_at))::bigint "
+				"FROM subscriptions WHERE subscription_id = $1",
+				std::move( bindings ) )
+			.rows< std::optional< std::int64_t > >()
+	};
+	if ( rows.empty() ) co_return std::nullopt;
+
+	co_return std::get< 0 >( rows.row( 0 ) );
 }
 
 runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
@@ -351,7 +421,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 			.query(
 				std::format(
 					R"SQL(
-		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.max_running,
+		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.target_files_per_check, g.max_running,
 		       g.idle_seconds,
 		       CASE WHEN g.last_run_finished_at + g.idle_seconds * interval '1 second' > now() AT TIME ZONE 'UTC'
 		            THEN floor(extract(epoch FROM g.last_run_finished_at + g.idle_seconds * interval '1 second'))::bigint
@@ -381,6 +451,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				std::string,
 				std::int64_t,
 				std::int32_t,
+				std::int32_t,
 				std::int64_t,
 				std::optional< std::int64_t >,
 				bool,
@@ -404,6 +475,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	        generator,
 	        origin,
 	        interval_seconds,
+	        target_files_per_check,
 	        max_running,
 	        idle_seconds,
 	        idle_until,
@@ -428,6 +500,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				  .generator = std::move( generator ),
 				  .origin = std::move( origin ),
 				  .interval_seconds = interval_seconds,
+				  .target_files_per_check = target_files_per_check,
 				  .max_running = max_running,
 				  .idle_seconds = idle_seconds,
 				  .idle_until = idle_until,
@@ -494,12 +567,14 @@ runtime::Task< SubscriptionGroupID > createSubscriptionGroup( DBContext& db, New
 	bindings.bind( group.enabled );
 	bindings.bind( group.max_running );
 	bindings.bind( group.idle_seconds );
+	bindings.bind( group.target_files_per_check );
 	const auto rows {
 		co_await db
 			.query(
 				R"SQL(
-		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled, max_running, idle_seconds)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled, max_running, idle_seconds,
+		                                 target_files_per_check)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING subscription_group_id
 	)SQL",
 				std::move( bindings ) )
@@ -521,6 +596,7 @@ runtime::Task< bool > updateSubscriptionGroup(
 	bindings.bind( changes.enabled );
 	bindings.bind( changes.max_running );
 	bindings.bind( changes.idle_seconds );
+	bindings.bind( changes.target_files_per_check );
 	const auto rows {
 		co_await db
 			.query(
@@ -530,15 +606,21 @@ runtime::Task< bool > updateSubscriptionGroup(
 		    SET name = COALESCE($2::text, name), origin = COALESCE($3::text, origin),
 		        interval_seconds = COALESCE($4::bigint, interval_seconds), enabled = COALESCE($5::boolean, enabled),
 		        max_running = COALESCE($6::integer, max_running),
-		        idle_seconds = COALESCE($7::bigint, idle_seconds)
+		        idle_seconds = COALESCE($7::bigint, idle_seconds),
+		        target_files_per_check = COALESCE($8::integer, target_files_per_check)
 		    WHERE subscription_group_id = $1
-		    RETURNING subscription_group_id, interval_seconds
+		    RETURNING subscription_group_id, interval_seconds, target_files_per_check
 		), rescheduled AS (
 		    UPDATE subscriptions AS s
-		    SET next_run_at = s.last_finished_at + changed.interval_seconds * interval '1 second'
+		    SET next_run_at = s.last_finished_at + interval '1 second' * CASE
+		        WHEN s.last_error IS NOT NULL OR s.seconds_per_post IS NULL THEN changed.interval_seconds
+		        ELSE LEAST(changed.interval_seconds, GREATEST(60, ceil(s.seconds_per_post *
+		             changed.target_files_per_check))) END
 		    FROM changed
-		    WHERE $4::bigint IS NOT NULL AND s.subscription_group_id = changed.subscription_group_id
-		      AND s.last_finished_at IS NOT NULL
+		    WHERE ($4::bigint IS NOT NULL OR $8::integer IS NOT NULL)
+		      AND s.subscription_group_id = changed.subscription_group_id
+		      AND s.last_finished_at IS NOT NULL AND NOT s.run_requested
+		      AND (s.initial_sync_complete OR s.last_error IS NOT NULL)
 		)
 		SELECT subscription_group_id FROM changed
 	)SQL",
@@ -711,6 +793,8 @@ runtime::Task< SubscriptionChange > updateSubscription(
 		    values = CASE WHEN $4::boolean THEN $2::json ELSE values END,
 		    initial_sync_complete = initial_sync_complete AND NOT $4::boolean,
 		    latest_post_at = CASE WHEN $4::boolean THEN NULL ELSE latest_post_at END,
+		    seconds_per_post = CASE WHEN $4::boolean THEN NULL ELSE seconds_per_post END,
+		    last_successful_run_started_at = CASE WHEN $4::boolean THEN NULL ELSE last_successful_run_started_at END,
 		    last_error = CASE WHEN $4::boolean THEN NULL ELSE last_error END,
 		    dead = dead AND NOT $4::boolean,
 		    next_run_at = CASE WHEN $4::boolean THEN now() ELSE next_run_at END

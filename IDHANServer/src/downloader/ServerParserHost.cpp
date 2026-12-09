@@ -14,6 +14,7 @@
 #include "db/records.hpp"
 #include "db/subscriptionRecommendations.hpp"
 #include "db/subscriptionValues.hpp"
+#include "db/subscriptions.hpp"
 #include "filesystem/hashFile.hpp"
 #include "filesystem/recordFilePath.hpp"
 #include "httpapi/ImportBody.hpp"
@@ -38,9 +39,11 @@ static runtime::Task<> associateUrls(
 	const RecordID record,
 	const Json::Value& metadata,
 	const std::string& direct_url,
+	const std::optional< std::chrono::system_clock::time_point > posted_at,
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
 	std::vector< helpers::CanonicalUrl > urls;
+	std::vector< std::string > post_urls;
 	const auto registry { helpers::urlClassRegistry() };
 	const auto canonicalize = [ &registry ]( const std::string_view value, const std::string_view field )
 	{
@@ -60,7 +63,13 @@ static runtime::Task<> associateUrls(
 	if ( associated.isArray() )
 	{
 		for ( const auto& entry : associated )
-			if ( entry.isObject() ) append( entry[ "url" ], "metadata.urls[].url" );
+		{
+			if ( !entry.isObject() || !entry[ "url" ].isString() ) continue;
+
+			auto url { canonicalize( entry[ "url" ].asString(), "metadata.urls[].url" ) };
+			if ( url.type == URLType::post ) post_urls.push_back( url.url );
+			urls.push_back( std::move( url ) );
+		}
 	}
 
 	const auto& discovered { metadata[ "discoveredUrls" ] };
@@ -74,16 +83,19 @@ static runtime::Task<> associateUrls(
 	{
 		auto direct { canonicalize( direct_url, "import URL" ) };
 		canonical_direct = direct.url;
+		if ( post_urls.empty() && direct.type == URLType::post ) post_urls.push_back( direct.url );
 		urls.push_back( std::move( direct ) );
 	}
 
 	co_await httpapi::mapRecordUrls( db, record, urls );
 
-	if ( canonical_direct.empty() ) co_return;
+	if ( canonical_direct.empty() && ( !posted_at || post_urls.empty() ) ) co_return;
 
 	db::DBBindings bindings {};
 	bindings.bind( canonical_direct );
 	bindings.bind( filesystem::toMicroseconds( source_time ) );
+	bindings.bind( std::move( post_urls ) );
+	bindings.bind( filesystem::toMicroseconds( posted_at ) );
 	co_await db
 		.query(
 			//language=postgresql
@@ -93,14 +105,23 @@ static runtime::Task<> associateUrls(
 				         UPDATE urls SET url_type = 'file'
 				         FROM direct
 				         WHERE urls.url_id = direct.url_id AND urls.url_type = 'unknown'
+				     ), direct_time AS (
+				         INSERT INTO url_times (url_id, source_time)
+				         SELECT url_id, TIMESTAMP 'epoch' + $2::bigint * INTERVAL '1 microsecond'
+				         FROM direct
+				         WHERE $2::bigint IS NOT NULL
+				         ON CONFLICT (url_id) DO UPDATE
+				             SET source_time = EXCLUDED.source_time
+				             WHERE EXCLUDED.source_time < url_times.source_time
 				     )
-				INSERT INTO url_times (url_id, source_time)
-				SELECT url_id, TIMESTAMP 'epoch' + $2::bigint * INTERVAL '1 microsecond'
-				FROM direct
-				WHERE $2::bigint IS NOT NULL
+				INSERT INTO url_post_times (url_id, posted_at)
+				SELECT url_id, TIMESTAMP 'epoch' + $4::bigint * INTERVAL '1 microsecond'
+				FROM urls
+				WHERE url = ANY ($3::text[]) AND url_type = 'post' AND $4::bigint IS NOT NULL
+				ORDER BY url_id
 				ON CONFLICT (url_id) DO UPDATE
-				    SET source_time = EXCLUDED.source_time
-				    WHERE EXCLUDED.source_time < url_times.source_time
+				    SET posted_at = EXCLUDED.posted_at
+				    WHERE EXCLUDED.posted_at < url_post_times.posted_at
 			)SQL",
 			std::move( bindings ) )
 		.result();
@@ -257,6 +278,13 @@ class ServerParserHost final : public ParserHost
 	}
 
 	[[nodiscard]] bool hasSubscriptionValues() const override { return m_subscription.has_value(); }
+
+	folly::coro::Task< std::optional< std::int64_t > > subscriptionLastRun() override
+	{
+		if ( !m_subscription ) co_return std::nullopt;
+
+		co_return co_await db::subscriptionLastRun( m_db, *m_subscription );
+	}
 
 	folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string key ) override
 	{
@@ -457,7 +485,7 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	const std::optional< std::chrono::system_clock::time_point > posted_at,
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
-	const bool linked { co_await db::addDownloadSessionRecord( m_db, m_item, record, existing, posted_at ) };
+	const bool linked { co_await db::addDownloadSessionRecord( m_db, m_item, record, existing ) };
 	ImportOutcome outcome { .existing = existing || !linked, .record_id = record };
 
 	try
@@ -474,7 +502,7 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 			}
 		}
 
-		co_await associateUrls( m_db, record, metadata, source_url, source_time );
+		co_await associateUrls( m_db, record, metadata, source_url, posted_at, source_time );
 		co_await associateDomainTags( m_db, record, tags );
 	}
 	catch ( const std::exception& error )

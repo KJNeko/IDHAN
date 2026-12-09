@@ -4,6 +4,7 @@
 #include <json/json.h>
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -77,6 +78,12 @@ class ParserHost : public BrowserCookieStore
 	[[nodiscard]] virtual folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) = 0;
 
 	[[nodiscard]] virtual bool isSubscription() const { return false; }
+
+	//! Start of the previous successful subscription run in Unix seconds.
+	[[nodiscard]] virtual folly::coro::Task< std::optional< std::int64_t > > subscriptionLastRun()
+	{
+		co_return std::nullopt;
+	}
 
 	[[nodiscard]] virtual ProgressObserver progressObserver() const { return {}; }
 

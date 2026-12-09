@@ -16,7 +16,7 @@ vi.mock('../../api/client', async importOriginal => {
 			downloader: {...original.api.downloader, generators: vi.fn()},
 			downloadSessions: {
 				...original.api.downloadSessions,
-				list: vi.fn(), get: vi.fn(), create: vi.fn(), add: vi.fn(),
+				list: vi.fn(), get: vi.fn(), create: vi.fn(), add: vi.fn(), retryFailed: vi.fn(),
 			},
 		},
 		watchEvents: vi.fn(),
@@ -199,6 +199,31 @@ describe('import storage availability', () => {
 });
 
 describe('download item tree', () => {
+	it('retries failed items from a collapsed session row', async () => {
+		const session = {
+			id: 3, name: 'Creator downloads', is_subscription: false, active: false,
+			pending: 0, running: 0, completed: 1, failed: 2, canceled: 1, skipped: 0,
+		};
+		const clean = {...session, id: 4, name: 'Other downloads', failed: 0};
+		vi.mocked(api.downloadSessions.list)
+		.mockResolvedValueOnce([session, clean])
+		.mockResolvedValue([{...session, failed: 0, pending: 2}, clean]);
+		vi.mocked(api.downloadSessions.retryFailed).mockResolvedValue({queued: 2});
+
+		const {container, host} = await mount(storageFetch(() => [{readonly: false}]), downloadsPanel.component);
+		const button = buttonNamed(container, 'Retry all failed');
+		const details = button.closest('details')!;
+		expect(details.open).toBe(false);
+
+		await act(() => button.click());
+
+		expect(api.downloadSessions.retryFailed).toHaveBeenCalledExactlyOnceWith(session.id);
+		expect(api.downloadSessions.get).not.toHaveBeenCalled();
+		expect(details.open).toBe(false);
+		expect(host.ui.toast).toHaveBeenCalledWith('Queued 2 failed items for retry.', {kind: 'success'});
+		expect(buttonNamed(container, 'Retry all failed')).toBeUndefined();
+	});
+
 	it('draws one line per item and shows the records below a clicked item', async () => {
 		const store = useLayoutStore.getState();
 		useLayoutStore.setState({addPanel: vi.fn().mockReturnValue('downloads-panel')});

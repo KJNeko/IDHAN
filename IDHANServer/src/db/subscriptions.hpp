@@ -75,6 +75,7 @@ struct SubscriptionGroupStatus
 	std::string generator;
 	std::string origin;
 	std::int64_t interval_seconds;
+	std::int32_t target_files_per_check;
 	std::int32_t max_running;
 	std::int64_t idle_seconds;
 	std::optional< std::int64_t > idle_until;
@@ -88,6 +89,7 @@ struct NewSubscriptionGroup
 	std::string generator;
 	std::string origin;
 	std::int64_t interval_seconds;
+	std::int32_t target_files_per_check;
 	std::int32_t max_running;
 	std::int64_t idle_seconds;
 	bool enabled;
@@ -98,6 +100,7 @@ struct SubscriptionGroupChanges
 	std::optional< std::string > name;
 	std::optional< std::string > origin;
 	std::optional< std::int64_t > interval_seconds;
+	std::optional< std::int32_t > target_files_per_check;
 	std::optional< std::int32_t > max_running;
 	std::optional< std::int64_t > idle_seconds;
 	std::optional< bool > enabled;
@@ -150,6 +153,7 @@ enum class SubscriptionRunRequest
 	DBContext& db,
 	SubscriptionID id,
 	std::chrono::days dead_after );
+[[nodiscard]] runtime::Task< std::optional< std::int64_t > > subscriptionLastRun( DBContext& db, SubscriptionID id );
 [[nodiscard]] runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
 	DBContext& db,
 	SubscriptionID id,

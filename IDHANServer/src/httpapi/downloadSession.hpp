@@ -61,6 +61,11 @@ struct RunSubscriptionQuery
 	bool force_sync { false };
 };
 
+struct RetryFailedSessionResponse
+{
+	std::int64_t queued;
+};
+
 struct DownloaderSessionStatusResponse
 {
 	DownloadSessionID id;
@@ -141,6 +146,7 @@ struct SubscriptionGroupResponse
 	std::string generator;
 	std::optional< std::string > site_id;
 	std::int64_t interval_seconds;
+	std::int32_t target_files_per_check;
 	std::int32_t max_running;
 	std::int64_t idle_seconds;
 	//! When the group's idle period after its last run ends, while it is still idling.
@@ -155,7 +161,9 @@ struct CreateSubscriptionGroupRequest
 	std::string parser;
 	std::string generator;
 	std::optional< std::string > site_id;
-	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::int64_t interval_seconds { 86400 };
+	//! Maximum time between scheduled checks.
+	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::int64_t interval_seconds { 2592000 };
+	[[= http::Minimum { 1 }]] std::int32_t target_files_per_check { 4 };
 	//! How many subscriptions in the group may run at once.
 	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::int32_t max_running { 2 };
 	//! How long the group stays idle after a run finishes before it starts the next one. Above zero, its
@@ -174,7 +182,9 @@ struct UpdateSubscriptionGroupRequest
 	std::optional< std::string > name;
 	//! An empty string lets a generator with one site choose it automatically.
 	std::optional< std::string > site_id;
+	//! Maximum time between scheduled checks.
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > interval_seconds;
+	[[= http::Minimum { 1 }]] std::optional< std::int32_t > target_files_per_check;
 	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::optional< std::int32_t > max_running;
 	[[= http::Minimum { 0 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > idle_seconds;
 	std::optional< bool > enabled;
@@ -251,6 +261,15 @@ addDownloaderSessionWork( http::RequestContext context, http::JsonBody< AddDownl
 [[= http::Output< http::ErrorResponse >{503}]]
 http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > >
 retryDownloaderSessionUrl( http::RequestContext context );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/session/{id}/retry-failed"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Queues all currently failed work items in a download session again."}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< http::JsonResult< RetryFailedSessionResponse, 202 > > retryFailedDownloaderSession(
+	http::RequestContext context );
 
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/session/{id}/rename"}]]
 [[= http::Group{"Downloader"}]]

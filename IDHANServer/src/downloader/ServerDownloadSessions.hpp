@@ -177,6 +177,8 @@ class ServerDownloadSessions
 		std::vector< std::string > urls,
 		std::vector< GeneratorRequest > generators );
 	runtime::Task< RetryDownloadWorkResult > retryWorkOnExecutor( DownloadSessionID session, SessionUrlID id );
+	runtime::Task< std::expected< std::int64_t, AddDownloadWorkError > > retryFailedOnExecutor(
+		DownloadSessionID session );
 	runtime::Task<> follow(
 		std::weak_ptr< Session > session,
 		DownloadSessionID id,
@@ -193,6 +195,7 @@ class ServerDownloadSessions
 	runtime::Task<> finish(
 		DownloadSessionID session,
 		SessionUrlID item,
+		const std::optional< std::string >& canonical_url,
 		std::shared_ptr< QueuedImport > queued,
 		std::string_view operation,
 		std::string_view stage,
@@ -237,6 +240,8 @@ class ServerDownloadSessions
 		std::vector< std::string > urls,
 		std::vector< GeneratorRequest > generators );
 	[[nodiscard]] runtime::Task< RetryDownloadWorkResult > retryWork( DownloadSessionID session, SessionUrlID id );
+	[[nodiscard]] runtime::Task< std::expected< std::int64_t, AddDownloadWorkError > > retryFailed(
+		DownloadSessionID session );
 	[[nodiscard]] runtime::Task< db::DownloadRemoval > deleteSession( DownloadSessionID id );
 	[[nodiscard]] runtime::Task< SubscriptionGroupID > createSubscriptionGroup( db::NewSubscriptionGroup group );
 	[[nodiscard]] runtime::Task< bool > updateSubscriptionGroup(

@@ -20,6 +20,7 @@ function group(id: number, generator: string, site_id: string | null): Subscript
 		generator,
 		site_id,
 		interval_seconds: 86400,
+		target_files_per_check: 4,
 		max_running: 2,
 		idle_seconds: 0,
 		idle_until: null,
@@ -136,7 +137,7 @@ describe('recommended subscriptions', () => {
 				form.dispatchEvent(new SubmitEvent('submit', {bubbles: true, cancelable: true}));
 			});
 			expect(createGroup).toHaveBeenCalledWith(expect.objectContaining({
-				name: 'gelbooru.com', site_id: recommendation.site_id, interval_seconds: 86400,
+				name: 'gelbooru.com', site_id: recommendation.site_id, interval_seconds: 30 * 86400,
 			}));
 			expect(add).toHaveBeenCalledWith(11, {parameters: recommendation.parameters, enabled: true});
 			expect(shown(view)).toEqual([]);

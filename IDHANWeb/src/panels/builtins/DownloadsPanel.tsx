@@ -672,6 +672,42 @@ function SessionDetail({
 	);
 }
 
+function RetryFailedButton({sessionId, onChanged, host}: {
+	sessionId: number;
+	onChanged: () => void;
+	host: HostApi;
+}) {
+	const [busy, setBusy] = useState(false);
+
+	async function retryFailed() {
+		setBusy(true);
+		try {
+			const {queued} = await api.downloadSessions.retryFailed(sessionId);
+			if (queued === 0) {
+				host.ui.toast('No failed items to retry.');
+			} else {
+				host.ui.toast(`Queued ${queued.toLocaleString()} failed ${queued === 1 ? 'item' : 'items'} for retry.`,
+					{kind: 'success'});
+			}
+		} catch (caught) {
+			host.ui.toast(`Retry failed: ${errorText(caught)}`, {kind: 'error'});
+		} finally {
+			setBusy(false);
+			onChanged();
+		}
+	}
+
+	return (
+		<button type="button" disabled={busy} onClick={(event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			void retryFailed();
+		}}>
+			{busy ? 'Queueing retries…' : 'Retry all failed'}
+		</button>
+	);
+}
+
 function DownloadsPanel({host}: PanelProps) {
 	const storage = useImportStorage(host);
 	const [sessions, setSessions] = useState<DownloadSessionStatus[] | null>(null);
@@ -833,6 +869,11 @@ function DownloadsPanel({host}: PanelProps) {
                                         <strong title={session.name}>{heading.title}</strong>
 										<Badge label={status.label} tone={status.tone}/>
 										{session.is_subscription && <Badge label="Subscription" tone="neutral"/>}
+										{session.failed > 0 && (
+											<RetryFailedButton sessionId={session.id}
+		                                                       onChanged={() => changed(session.id)}
+															   host={host}/>
+										)}
                                     </span>
 									<Facts>{[`#${session.id}`, ...heading.facts, ...sessionCounts(session)]}</Facts>
 								</summary>

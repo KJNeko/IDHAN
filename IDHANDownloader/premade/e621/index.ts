@@ -1,11 +1,12 @@
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues, URLClassPolicy} from "../packages/sdk/url-class.js";
+import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
 import {collectHttpUrls} from "../packages/sdk/urls.js";
 import * as v from "../packages/sdk/validation.js";
 
 const PAGE_SIZE = 200;
+const NEWEST_POST_KEY = "newestPostId";
 
 export const parameters = {
 	search: {
@@ -22,6 +23,13 @@ export const parameters = {
 			name: "Post ID",
 			type: "string",
 			pattern: "^\\d+$"
+		},
+	},
+	preview: {
+		md5: {
+			name: "Post MD5",
+			type: "string",
+			pattern: "^[0-9a-fA-F]{32}$"
 		},
 	},
 } as const satisfies Record<string, ParameterDefinitions>;
@@ -78,7 +86,16 @@ export const urlClasses = [
 		hosts: ["static1.e621.net"],
 		sortQueryParameters: true,
 		requestRate: {requests: 1, seconds: 1},
+		parser: parserId,
 		url_patterns: [
+			{
+				name: "Post Preview",
+				type: "file",
+				generator: "preview",
+				patterns: [
+					{pathname: "/data/preview/:first([0-9a-fA-F]{2})/:second([0-9a-fA-F]{2})/:md5([0-9a-fA-F]{32}).:ext(jpg|webp)"}
+				]
+			},
 			{
 				name: "File",
 				type: "file",
@@ -89,12 +106,12 @@ export const urlClasses = [
 			},
 		],
 	}
-] as const satisfies readonly (BoundURLClass<typeof parameters> | URLClassPolicy)[];
+] as const satisfies readonly BoundURLClass<typeof parameters>[];
 
 function decodeGallery(value: unknown, label: string): string[] {
 	return v.array(
 		value,
-		(entry, path) => v.id(v.object(entry, path).id, `${path}.id`),
+		(entry, path) => v.decimalId(v.object(entry, path).id, `${path}.id`),
 		label
 	);
 }
@@ -175,6 +192,9 @@ export default class E621 {
 	}
 
 	async configure(): Promise<void> {
+		// Preview resolution uses the public hash lookup. The post itself runs on the authenticated site.
+		if (new URL(this.site.domain).hostname === "static1.e621.net") return;
+
 		v.requiredSecrets(this.site.secrets, ["username", "apiKey"]);
 
 		await this.site.setBasicAuth(
@@ -189,17 +209,25 @@ export default class E621 {
 		session: Session
 	): Promise<void> {
 		const site = new URL(input.domain);
+		const postSite = site.hostname === "e621.net" ? new URL("https://e621.net") : site;
+		const tags = input.params.tags ?? "";
 		const url = new URL("/posts.json", site);
 		url.search = new URLSearchParams(
 			{
-				tags: input.params.tags ?? "",
+				tags,
 				limit: String(PAGE_SIZE)
 			}
 		).toString();
 
 		const source = new URL("/posts", site);
-		source.searchParams.set("tags", input.params.tags ?? "");
+		source.searchParams.set("tags", tags);
 
+		// A newest-ID cutoff is safe only for the default newest-first search.
+		const customOrder = /\border:/i.test(tags);
+		const store = customOrder ? undefined : session.subscriptionKv;
+		const stored = session.isSubscription ? await store?.get<string>(NEWEST_POST_KEY) : undefined;
+		const known = stored === undefined ? undefined : BigInt(v.decimalId(stored, NEWEST_POST_KEY));
+		let newest = known;
 		let previousLastId: string | null = null;
 
 		while (true) {
@@ -214,24 +242,32 @@ export default class E621 {
 				"e621 gallery API"
 			);
 
-			for (const id of ids) {
-				await session.queueFollow(
-					{
-						url: postUrl(site, id).href
+			if (store) {
+				let before = previousLastId === null ? undefined : BigInt(previousLastId);
+				for (const id of ids) {
+					const postId = BigInt(id);
+					if (before !== undefined && postId >= before) {
+						throw new Error("e621 search did not return strictly decreasing post IDs");
 					}
-				);
+					before = postId;
+					if (newest === undefined || postId > newest) newest = postId;
+				}
 			}
 
-			if (ids.length < PAGE_SIZE) {
-				return;
+			let reachedKnown = false;
+			for (const id of ids) {
+				if (known !== undefined && BigInt(id) <= known) {
+					reachedKnown = true;
+					break;
+				}
+
+				const post = postUrl(postSite, id).href;
+				if (session.isSubscription && await session.seenUrl(post)) continue;
+				await session.queueFollow({url: post});
 			}
 
 			const last = ids.at(-1);
-
-			if (last === undefined) {
-				return;
-			}
-
+			if (reachedKnown || ids.length < PAGE_SIZE || last === undefined) break;
 
 			if (last === previousLastId) {
 				throw new Error(`e621 pagination repeated post ${last}`);
@@ -240,6 +276,26 @@ export default class E621 {
 			previousLastId = last;
 			url.searchParams.set("page", `b${last}`);
 		}
+
+		if (store && newest !== undefined) await store.set(NEWEST_POST_KEY, String(newest));
+	}
+
+	@generator("preview", parameters.preview, {urlOnly: true})
+	async preview(
+		input: GeneratorInput<ParameterValues<typeof parameters.preview>>,
+		session: Session
+	): Promise<void> {
+		const site = new URL("https://e621.net");
+		const lookup = new URL("/posts.json", site);
+		lookup.searchParams.set("md5", input.params.md5.toLowerCase());
+
+		const id = await v.requestJson(
+			session,
+			{url: lookup.href, responseType: "text", referer: site.href},
+			(value, label) => v.decimalId(v.object(value, label).id, `${label}.id`),
+			"e621 preview post lookup"
+		);
+		await session.queueFollow({url: postUrl(site, id).href});
 	}
 
 	@generator("post", parameters.post)

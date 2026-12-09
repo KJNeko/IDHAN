@@ -194,12 +194,14 @@ struct FollowedUrlImport
 	DBContext& db,
 	DownloadSessionID session,
 	SessionUrlID id );
+[[nodiscard]] runtime::Task< std::optional< std::vector< PendingDownloadWork > > > retryFailedDownloadWork(
+	DBContext& db,
+	DownloadSessionID session );
 [[nodiscard]] runtime::Task< bool > addDownloadSessionRecord(
 	DBContext& db,
 	SessionUrlID item,
 	RecordID record,
-	bool existing,
-	std::optional< std::chrono::system_clock::time_point > posted_at );
+	bool existing );
 [[nodiscard]] runtime::Task< std::optional< RecordID > > findDownloadSessionRecordByHash(
 	DBContext& db,
 	SessionUrlID item,
@@ -222,7 +224,8 @@ struct FinishedDownloadWork
 	DBContext& db,
 	DownloadSessionID session,
 	SessionUrlID id,
-	std::optional< std::string > error );
+	std::optional< std::string > error,
+	std::optional< std::string > canonical_url );
 [[nodiscard]] runtime::Task<> requeueDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
 
 } // namespace idhan::db
