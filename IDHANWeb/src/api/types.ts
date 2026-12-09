@@ -339,6 +339,18 @@ export interface JobDispatch {
 	record_count?: number;
 }
 
+export interface DownloaderOAuthProvider {
+	parser: string;
+	hostname: string;
+	setup_instructions?: string | null;
+}
+
+export interface DownloaderOAuthAttempt {
+	id: string;
+	authorization_url: string;
+	callback_url: string;
+}
+
 export interface DownloaderSecretHosts {
 	hostnames: string[];
 }
@@ -415,12 +427,6 @@ export interface DownloadSessionDetails {
 	items?: DownloadSessionItem[];
 }
 
-export interface DownloadSessionError {
-	id: number;
-	url: string | null;
-	error_message: string | null;
-}
-
 /** Timestamps are Unix seconds. */
 export interface SubscriptionStatus {
 	id: number;
@@ -432,6 +438,8 @@ export interface SubscriptionStatus {
 	next_run_at: number;
 	session_id: number | null;
 	active: boolean;
+	/** Due for a check or initial sync and waiting to start. */
+	pending: boolean;
 	last_finished_at: number | null;
 	last_error: string | null;
 	record_ids: number[];
@@ -444,6 +452,9 @@ export interface SubscriptionGroup {
 	site_id: string | null;
 	interval_seconds: number;
 	max_running: number;
+	idle_seconds: number;
+	/** When the idle period after the group's last run ends, while it is still idling. */
+	idle_until: number | null;
 	enabled: boolean;
 	items: SubscriptionStatus[];
 }
@@ -455,6 +466,7 @@ export interface SubscriptionGroupCreate {
 	site_id?: string | null;
 	interval_seconds: number;
 	max_running: number;
+	idle_seconds: number;
 	enabled: boolean;
 }
 
@@ -464,6 +476,7 @@ export interface SubscriptionGroupUpdate {
 	site_id?: string;
 	interval_seconds?: number;
 	max_running?: number;
+	idle_seconds?: number;
 	enabled?: boolean;
 }
 

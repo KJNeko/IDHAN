@@ -17,6 +17,7 @@
 #include "db/downloadSessions.hpp"
 #include "db/downloaderUserAgents.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
+#include "idhan/downloader/OAuthAuthorizationRequired.hpp"
 #include "idhan/downloader/session/QueuedImport.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "logging/log.hpp"
@@ -92,6 +93,7 @@ ServerDownloadSessions::ServerDownloadSessions(
 	std::shared_ptr< ParserRegistry > registry,
 	js::JSExecutors executors ) :
   m_db( db ),
+  m_discard_seen_follows( config::getSilentDefault< bool >( "downloader", "discard_seen_follows", true ) ),
   m_executor( executors.js ),
   m_downloader( std::move( registry ), std::move( executors ) ),
   m_values( createServerParserValues() ),
@@ -292,7 +294,10 @@ runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSessionOnExec
 {
 	if ( m_active.contains( id ) ) co_return db::DownloadRemoval::busy;
 
-	co_return co_await db::deleteDownloadSession( m_db, id );
+	const auto removed { co_await db::deleteDownloadSession( m_db, id ) };
+	if ( removed == db::DownloadRemoval::removed )
+		std::erase_if( m_auth_deferred, [ id ]( const auto& entry ) { return entry.second.work.session == id; } );
+	co_return removed;
 }
 
 runtime::Task< std::vector< DownloadSessionID > > ServerDownloadSessions::activeSessions() const
@@ -472,6 +477,27 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	const bool subscription_check { active != m_active.end() && active->second.subscription_check };
 	const bool subscription_session { active != m_active.end() && active->second.subscription };
 	const auto stage { std::make_shared< std::atomic< const char* > >( "routing" ) };
+	std::shared_ptr< DeferredWork > deferred;
+	std::shared_ptr< ParserAuthorization > authorization;
+	if ( !url_import )
+	{
+		const auto parser { work.generator ? work.generator->parser : m_downloader.identify( work.url ).parser };
+		if ( const auto oauth { m_downloader.oauthFor( parser ) } )
+		{
+			const bool enabled { oauthEnabled( parser, *oauth ) };
+			authorization = std::make_shared< ParserAuthorization >( ParserAuthorization {
+				parser, oauth->credentials_host, {}, enabled } );
+			if ( enabled )
+				deferred = std::make_shared< DeferredWork >( DeferredWork {
+					work,
+					active == m_active.end() ? std::nullopt : active->second.subscription,
+					subscription_check,
+					active == m_active.end() ? std::nullopt : active->second.subscription_run,
+					parser,
+				} );
+		}
+	}
+
 	auto progress { downloadProgress( work.session, work.id ) };
 	auto host { createServerParserHost(
 		m_db,
@@ -494,7 +520,8 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			if ( type == "item.request.started" && data[ "file_download" ].asBool() )
 				stage->store( "downloading", std::memory_order_relaxed );
 			progress( type, std::move( data ) );
-		} ) };
+		},
+		authorization ) };
 	std::string operation;
 	if ( work.generator )
 		operation = generatorKey( work.generator->parser, work.generator->generator );
@@ -512,9 +539,24 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		  queued,
 		  release = std::move( release ),
 		  stage,
-		  operation = std::move( operation ) ]( folly::Try< bool > result )
+		  deferred,
+		  authorization,
+		  operation = std::move( operation ) ]( folly::Try< bool > result ) -> runtime::Task<>
 		{
-			return finish(
+			if ( deferred && result.hasException()
+		         && result.exception().is_compatible_with< OAuthAuthorizationRequired >() )
+			{
+				auto& state { m_oauth.at( deferred->parser ) };
+				if ( state.access_token == authorization->access_token )
+				{
+					state.access_token.clear();
+					state.retry_at = std::chrono::steady_clock::now() + std::chrono::seconds { 5 };
+				}
+				co_await db::requeueDownloadWork( m_db, id, entry );
+				if ( !m_stopping ) deferAuthorization( *deferred );
+				co_return;
+			}
+			co_await finish(
 				id, entry, queued, operation, stage->load( std::memory_order_relaxed ), std::move( result ) );
 		}
 	};
@@ -532,8 +574,21 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			  spellings = std::move( spellings ),
 			  kind,
 			  stage,
+			  deferred,
+			  authorization,
 			  queued ]() -> runtime::Task< bool >
 		{
+			if ( deferred )
+			{
+				const auto token { co_await folly::coro::co_awaitTry( oauthAccessToken( deferred->parser ) ) };
+				if ( m_stopping ) co_return false;
+				if ( token.hasException() || token.value().empty() )
+				{
+					deferAuthorization( *deferred );
+					co_return false;
+				}
+				authorization->access_token = token.value();
+			}
 			stage->store( "starting", std::memory_order_relaxed );
 			const auto start { co_await db::startDownloadWork( m_db, session_id, item_id, spellings ) };
 
@@ -571,8 +626,8 @@ runtime::Task<> ServerDownloadSessions::follow(
 	auto active { session.lock() };
 	if ( !active ) throw std::logic_error { "The download session has ended" };
 
-	auto child { co_await db::addFollowedDownloadUrl( m_db, id, parent, std::move( url ), std::move( tags ), Json::Value {} )
-	};
+	auto child { co_await db::addFollowedDownloadUrl(
+		m_db, id, parent, std::move( url ), std::move( tags ), Json::Value {}, m_discard_seen_follows ) };
 	if ( child ) co_await active->enqueue( makeEntry( active, std::move( *child ) ) );
 }
 
@@ -686,6 +741,7 @@ runtime::Task<> ServerDownloadSessions::finish(
 runtime::Task<> ServerDownloadSessions::stopAdmission()
 {
 	m_stopping = true;
+	m_oauth_cancellation.requestCancellation();
 	m_subscription_wake.requestCancellation();
 	for ( const auto& active : m_active | std::views::values ) active.session->stopStartingRoots();
 

@@ -10,6 +10,7 @@
 #include "ParserDiscovery.hpp"
 #include "ParserHandler.hpp"
 #include "ParserOption.hpp"
+#include "ParserOAuth.hpp"
 
 struct ParserManifest
 {
@@ -27,4 +28,5 @@ struct ParserManifest
 	std::vector< ParserDiscovery > m_discoveries {};
 	std::vector< ParserCookie > m_cookies {};
 	std::vector< std::string > m_sensitive_query {};
+	std::optional< ParserOAuth > m_oauth {};
 };

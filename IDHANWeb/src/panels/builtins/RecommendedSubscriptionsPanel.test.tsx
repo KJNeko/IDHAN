@@ -21,6 +21,8 @@ function group(id: number, generator: string, site_id: string | null): Subscript
 		site_id,
 		interval_seconds: 86400,
 		max_running: 2,
+		idle_seconds: 0,
+		idle_until: null,
 		enabled: true,
 		items: []
 	};

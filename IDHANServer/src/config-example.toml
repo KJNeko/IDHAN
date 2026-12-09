@@ -61,6 +61,8 @@ scan_concurrency = 12
 
 [downloader]
 #enabled = true
+# Set to false to allow duplicate follow entries in the session history.
+#discard_seen_follows = true
 #force_download = false
 #parser_path = "./downloaders/parsers"
 #watch_scripts = true

@@ -347,6 +347,7 @@ export interface ParserDefinition {
 	readonly version: number;
 	readonly cookies?: ParserMetadata[ 'cookies' ];
 	readonly sensitiveQuery?: ParserMetadata[ 'sensitiveQuery' ];
+	readonly oauth?: ParserMetadata['oauth'];
 }
 
 /** Collects method declarations at module evaluation, without constructing a parser instance. */
@@ -386,6 +387,7 @@ export function parser(definition: ParserDefinition) {
 			discoveries,
 			...(definition.cookies === undefined ? {} : {cookies: definition.cookies}),
 			...(definition.sensitiveQuery === undefined ? {} : {sensitiveQuery: definition.sensitiveQuery}),
+			...(definition.oauth === undefined ? {} : {oauth: definition.oauth}),
 		};
 		Object.defineProperty(constructor, 'metadata', {value: Object.freeze(metadata), enumerable: true});
 		classOptions.set(constructor, options);

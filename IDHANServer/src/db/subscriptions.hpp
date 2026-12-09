@@ -64,6 +64,7 @@ struct SubscriptionStatus
 	std::optional< DownloadSessionID > session_id;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
+	bool ready;
 	std::vector< RecordID > record_ids;
 };
 
@@ -75,6 +76,8 @@ struct SubscriptionGroupStatus
 	std::string origin;
 	std::int64_t interval_seconds;
 	std::int32_t max_running;
+	std::int64_t idle_seconds;
+	std::optional< std::int64_t > idle_until;
 	bool enabled;
 	std::vector< SubscriptionStatus > items;
 };
@@ -86,6 +89,7 @@ struct NewSubscriptionGroup
 	std::string origin;
 	std::int64_t interval_seconds;
 	std::int32_t max_running;
+	std::int64_t idle_seconds;
 	bool enabled;
 };
 
@@ -95,6 +99,7 @@ struct SubscriptionGroupChanges
 	std::optional< std::string > origin;
 	std::optional< std::int64_t > interval_seconds;
 	std::optional< std::int32_t > max_running;
+	std::optional< std::int64_t > idle_seconds;
 	std::optional< bool > enabled;
 };
 

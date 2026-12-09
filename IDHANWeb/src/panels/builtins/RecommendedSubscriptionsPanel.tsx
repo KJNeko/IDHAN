@@ -66,7 +66,11 @@ function RecommendationRow({recommendation, groups, generator, onSubscribed, onC
 		try {
 			({id} = await api.subscriptions.createGroup({
 				name, parser: generator.parser, generator: generator.generator,
-				site_id: recommendation.site_id, interval_seconds: 86400, max_running: 2, enabled: true,
+				site_id: recommendation.site_id,
+				interval_seconds: 86400,
+				max_running: 2,
+				idle_seconds: 0,
+				enabled: true,
 			}));
 		} catch (caught) {
 			host.ui.toast(`Could not create the group: ${errorText(caught)}`, {kind: 'error'});
@@ -76,7 +80,7 @@ function RecommendationRow({recommendation, groups, generator, onSubscribed, onC
 		setChosenGroupId(id);
 		onGroupCreated({
 			id, name, generator: generator.key, site_id: recommendation.site_id,
-			interval_seconds: 86400, max_running: 2, enabled: true, items: [],
+			interval_seconds: 86400, max_running: 2, idle_seconds: 0, idle_until: null, enabled: true, items: [],
 		});
 		await subscribe(id);
 	}

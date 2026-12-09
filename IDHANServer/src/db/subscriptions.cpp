@@ -1,6 +1,7 @@
 #include "subscriptions.hpp"
 
 #include <algorithm>
+#include <format>
 #include <utility>
 
 #include "idhan/db/DBContext.hpp"
@@ -8,6 +9,18 @@
 
 namespace idhan::db
 {
+
+static constexpr auto readySubscription { R"SQL(
+	s.enabled AND g.enabled
+	AND NOT EXISTS (
+	    SELECT 1 FROM session_urls_status AS work
+	    WHERE work.session_id = s.session_id AND work.status IN ('pending', 'active')
+	)
+	AND (s.run_requested
+	     OR (NOT s.dead AND (s.next_run_at <= now() OR (NOT s.initial_sync_complete AND s.last_error IS NULL))
+	         AND (g.last_run_finished_at IS NULL
+	              OR g.last_run_finished_at + g.idle_seconds * interval '1 second' <= now() AT TIME ZONE 'UTC')))
+)SQL" };
 
 runtime::Task< std::optional< DueSubscription > > nextSubscription(
 	DBTransaction& transaction,
@@ -20,7 +33,8 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 	auto rows {
 		co_await transaction
 			.query(
-				R"SQL(
+				std::format(
+					R"SQL(
 		WITH busy AS (
 		    SELECT subscription_group_id, count(*) AS running
 		    FROM subscriptions
@@ -34,18 +48,14 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 		JOIN subscription_groups AS g USING (subscription_group_id)
 		LEFT JOIN busy USING (subscription_group_id)
 		WHERE NOT s.subscription_id = ANY ($1::integer[]) AND NOT s.subscription_id = ANY ($2::integer[])
-		  AND s.enabled AND g.enabled
 		  AND COALESCE(busy.running, 0) < g.max_running
-		  AND NOT EXISTS (
-		      SELECT 1 FROM session_urls_status AS work
-		      WHERE work.session_id = s.session_id AND work.status IN ('pending', 'active')
-		  )
-		  AND (s.run_requested
-		       OR (NOT s.dead AND (s.next_run_at <= now() OR (NOT s.initial_sync_complete AND s.last_error IS NULL))))
+		  AND (s.run_requested OR g.idle_seconds = 0 OR busy.running IS NULL)
+		  AND ({})
 		ORDER BY s.run_requested DESC, s.next_run_at, s.subscription_id
 		LIMIT 1
 		FOR UPDATE OF s SKIP LOCKED
 	)SQL",
+					readySubscription ),
 				std::move( bindings ) )
 			.rows<
 				SubscriptionID,
@@ -209,7 +219,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 			.query(
 				R"SQL(
 		WITH finished AS (
-		    SELECT s.subscription_id, s.session_id, check_root.root_id, summary.error,
+		    SELECT s.subscription_id, s.subscription_group_id, s.session_id, check_root.root_id, summary.error,
 		           summary.discovered_count,
 		           (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id)
 		               AS previous_download_count,
@@ -250,6 +260,11 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		        SELECT 1 FROM subscriptions_log AS logged
 		        WHERE logged.subscription_id = finished.subscription_id AND logged.record_id = records.record_id
 		    )
+		), group_finished AS (
+		    UPDATE subscription_groups AS g
+		    SET last_run_finished_at = now() AT TIME ZONE 'UTC'
+		    FROM finished
+		    WHERE g.subscription_group_id = finished.subscription_group_id
 		)
 		UPDATE subscriptions AS s
 		SET last_finished_at = now(), last_error = finished.error,
@@ -333,11 +348,17 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 {
 	const auto rows {
 		co_await db
-			.query( R"SQL(
-		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.max_running, g.enabled,
-		       s.subscription_id, s.values::text, s.enabled AND g.enabled,
+			.query(
+				std::format(
+					R"SQL(
+		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.max_running,
+		       g.idle_seconds,
+		       CASE WHEN g.last_run_finished_at + g.idle_seconds * interval '1 second' > now() AT TIME ZONE 'UTC'
+		            THEN floor(extract(epoch FROM g.last_run_finished_at + g.idle_seconds * interval '1 second'))::bigint
+		       END,
+		       g.enabled, s.subscription_id, s.values::text, s.enabled AND g.enabled,
 		       s.dead, s.run_requested, s.initial_sync_complete, floor(extract(epoch FROM s.next_run_at))::bigint,
-		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error,
+		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error, ({}) IS TRUE,
 		       ARRAY(
 		           SELECT logged.record_id
 		           FROM subscriptions_log AS logged
@@ -351,7 +372,8 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 		       )
 		FROM subscription_groups AS g LEFT JOIN subscriptions AS s USING (subscription_group_id)
 		ORDER BY g.subscription_group_id, s.subscription_id
-	)SQL" )
+	)SQL",
+					readySubscription ) )
 			.rows<
 				SubscriptionGroupID,
 				std::string,
@@ -359,6 +381,8 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				std::string,
 				std::int64_t,
 				std::int32_t,
+				std::int64_t,
+				std::optional< std::int64_t >,
 				bool,
 				std::optional< SubscriptionID >,
 				std::optional< std::string >,
@@ -370,6 +394,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				std::optional< DownloadSessionID >,
 				std::optional< std::int64_t >,
 				std::optional< std::string >,
+				bool,
 				std::vector< RecordID > >()
 	};
 	std::vector< SubscriptionGroupStatus > groups;
@@ -380,6 +405,8 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	        origin,
 	        interval_seconds,
 	        max_running,
+	        idle_seconds,
+	        idle_until,
 	        group_enabled,
 	        id,
 	        parameters,
@@ -391,6 +418,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 	        session,
 	        finished,
 	        error,
+	        ready,
 	        record_ids ] : rows )
 	{
 		if ( groups.empty() || groups.back().id != group_id )
@@ -401,6 +429,8 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 				  .origin = std::move( origin ),
 				  .interval_seconds = interval_seconds,
 				  .max_running = max_running,
+				  .idle_seconds = idle_seconds,
+				  .idle_until = idle_until,
 				  .enabled = group_enabled,
 				  .items = {} } );
 
@@ -417,6 +447,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus( DBCo
 			  .session_id = session,
 			  .last_finished_at = finished,
 			  .last_error = std::move( error ),
+			  .ready = ready,
 			  .record_ids = std::move( record_ids ) } );
 	}
 
@@ -462,12 +493,13 @@ runtime::Task< SubscriptionGroupID > createSubscriptionGroup( DBContext& db, New
 	bindings.bind( group.interval_seconds );
 	bindings.bind( group.enabled );
 	bindings.bind( group.max_running );
+	bindings.bind( group.idle_seconds );
 	const auto rows {
 		co_await db
 			.query(
 				R"SQL(
-		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled, max_running)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled, max_running, idle_seconds)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING subscription_group_id
 	)SQL",
 				std::move( bindings ) )
@@ -488,6 +520,7 @@ runtime::Task< bool > updateSubscriptionGroup(
 	bindings.bind( changes.interval_seconds );
 	bindings.bind( changes.enabled );
 	bindings.bind( changes.max_running );
+	bindings.bind( changes.idle_seconds );
 	const auto rows {
 		co_await db
 			.query(
@@ -496,7 +529,8 @@ runtime::Task< bool > updateSubscriptionGroup(
 		    UPDATE subscription_groups
 		    SET name = COALESCE($2::text, name), origin = COALESCE($3::text, origin),
 		        interval_seconds = COALESCE($4::bigint, interval_seconds), enabled = COALESCE($5::boolean, enabled),
-		        max_running = COALESCE($6::integer, max_running)
+		        max_running = COALESCE($6::integer, max_running),
+		        idle_seconds = COALESCE($7::bigint, idle_seconds)
 		    WHERE subscription_group_id = $1
 		    RETURNING subscription_group_id, interval_seconds
 		), rescheduled AS (

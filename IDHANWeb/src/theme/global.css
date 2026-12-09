@@ -422,16 +422,6 @@ details.event > summary {
     overflow-wrap: anywhere;
 }
 
-.session-items {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-}
-
-.session-items li {
-    padding: .4rem 0;
-}
-
 .parameter-list {
     display: grid;
     grid-template-columns: fit-content(40%) minmax(0, 1fr);
@@ -517,13 +507,8 @@ details.event > summary {
     grid-column: 1 / -1;
 }
 
-.process-list > li:hover,
-.session-items > li:hover {
+.process-list > li:hover {
     background: color-mix(in srgb, CanvasText 3%, Canvas);
-}
-
-.session-items > li + li {
-    border-top: 1px solid var(--border);
 }
 
 .process > * + * {

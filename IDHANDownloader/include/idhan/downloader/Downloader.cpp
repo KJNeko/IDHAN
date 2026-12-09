@@ -400,6 +400,12 @@ URLIdentity Downloader::identify( const std::string_view url ) const
 	return m_state->registry->identify( parseHttpUrl( url ) );
 }
 
+std::optional< ParserOAuth > Downloader::oauthFor( const std::string_view parser ) const
+{
+	const auto registered { m_state->registry->findParser( parser ) };
+	return registered ? registered->manifest.m_oauth : std::nullopt;
+}
+
 folly::coro::Task< bool > Downloader::run(
 	std::string url,
 	std::shared_ptr< ParserHost > host,

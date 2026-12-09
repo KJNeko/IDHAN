@@ -1,8 +1,18 @@
-import {applyOptions, generator, parser} from "../packages/sdk/decorators.js";
+import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
+import type {BoundURLClass, ParameterDefinitions, ParameterValues, URLClassPolicy} from "../packages/sdk/url-class.js";
 import * as v from "../packages/sdk/validation.js";
+import {
+	type Artwork,
+	availableOriginal,
+	fetchArtistArtworkIds,
+	fetchArtworkDetails,
+	fetchArtworkPages,
+	fetchDirectArtwork,
+	fetchUgoiraFile,
+} from "./api.js";
+import {type AppArtwork, appReferer, fetchAppArtist, fetchAppArtwork, mayUseAjax, oauth, tryAppApi} from "./oauth.js";
 
 const idParameter = {
 	// Decimal ID in https://www.pixiv.net/artworks/123 or https://www.pixiv.net/users/123.
@@ -20,15 +30,11 @@ const localeParameter = {
 	default: "en",
 } as const;
 
+const localizedIdParameters = {id: idParameter, locale: localeParameter} as const;
+
 export const parameters = {
-	post: {
-		id: idParameter,
-		locale: localeParameter
-	},
-	user: {
-		id: idParameter,
-		locale: localeParameter
-	},
+	post: localizedIdParameters,
+	user: localizedIdParameters,
 	image: {
 		path: {
 			name: "Original image path",
@@ -38,10 +44,11 @@ export const parameters = {
 } as const satisfies Record<string, ParameterDefinitions>;
 
 const parserId = "pixiv";
+const fileCacheLifetimeSeconds = 30 * 24 * 60 * 60;
 
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:158.0) Gecko/20100101 Firefox/158.0";
 
-export const urlClasses = [
+const parserClasses = [
 	{
 		id: "pixiv",
 		version: 1,
@@ -56,13 +63,8 @@ export const urlClasses = [
 				type: "post",
 				generator: "post",
 				patterns: [
-					{
-						pathname: "/artworks/:id"
-					},
-					// Locale-prefixed artwork, e.g. https://www.pixiv.net/en/artworks/123.
-					{
-						pathname: "/:locale([a-z]{2})/artworks/:id"
-					},
+					{pathname: "/artworks/:id"},
+					{pathname: "/:locale([a-z]{2})/artworks/:id"},
 				]
 			},
 			{
@@ -70,22 +72,11 @@ export const urlClasses = [
 				type: "gallery",
 				generator: "user",
 				patterns: [
-					{
-						pathname: "/users/:id"
-					},
-					{
-						pathname: "/users/:id/illustrations"
-					},
-					// Locale-prefixed creator pages, e.g. https://www.pixiv.net/en/users/123/illustrations.
-					{
-						pathname: "/:locale([a-z]{2})/users/:id"
-					},
-					{
-						pathname: "/:locale([a-z]{2})/users/:id/illustrations"
-					},
-					{
-						pathname: "/:locale([a-z]{2})/users/:id/artworks"
-					},
+					{pathname: "/users/:id"},
+					{pathname: "/users/:id/illustrations"},
+					{pathname: "/:locale([a-z]{2})/users/:id"},
+					{pathname: "/:locale([a-z]{2})/users/:id/illustrations"},
+					{pathname: "/:locale([a-z]{2})/users/:id/artworks"},
 				]
 			},
 		],
@@ -103,11 +94,7 @@ export const urlClasses = [
 				name: "Original image",
 				type: "file",
 				generator: "image",
-				patterns: [
-					{
-						pathname: "/img-original/:path*"
-					}
-				]
+				patterns: [{pathname: "/img-original/:path*"}],
 			},
 			{
 				name: "Image file",
@@ -119,93 +106,17 @@ export const urlClasses = [
 				]
 			}
 		],
-	}
+	},
 ] as const satisfies readonly BoundURLClass<typeof parameters>[];
 
-function resultBody(value: unknown, label: string): Record<string, unknown> {
-	const result = v.object(value, label);
-	const error = v.boolean(result.error, `${label}.error`);
-	const message = v.nullish(result.message, v.string, `${label}.message`);
+const apiHosts = {
+	id: "pixiv-api",
+	version: 1,
+	hosts: ["app-api.pixiv.net", "oauth.secure.pixiv.net"],
+	requestRate: {requests: 1, seconds: 5},
+} as const satisfies URLClassPolicy;
 
-	if (error) {
-		throw new Error(`${label} rejected the request: ${message ?? "unknown error"}`);
-	}
-
-	return v.object(result.body, `${label}.body`);
-}
-
-function workIds(value: unknown, label: string): string[] {
-	if (value == null) {
-		return [];
-	}
-
-
-	if (Array.isArray(value)) {
-		return v.array(value, v.id, label);
-	}
-
-	return Object.keys(v.object(value, label));
-}
-
-function decodeArtist(value: unknown, label: string): string[] {
-	const body = resultBody(value, label);
-
-	return [...new Set([
-		...workIds(body.illusts, "illusts"),
-		...workIds(body.manga, "manga")
-	])];
-}
-
-function decodeArtwork(value: unknown, label: string) {
-	const details = v.object(resultBody(value, label).illust_details, `${label}.illust_details`);
-	const author = v.object(details.author_details, "author_details");
-	const ugoira = v.nullish(details.ugoira_meta, v.object, "ugoira_meta");
-
-	return {
-		id: v.id(details.id, "illust_details.id"),
-		animated: ugoira !== null || details.illust_type === 2 || details.illust_type === "2",
-		mask: v.nullish(details.mask_reason, v.string, "mask_reason"),
-		original: v.nullish(details.url_big, v.string, "url_big"),
-		pageCount: v.nullish(details.page_count, v.id, "page_count"),
-		tags: details.tags == null ? [] : v.array(details.tags, v.string, "tags"),
-		title: v.string(details.title, "title"),
-		author: {
-			id: v.id(author.user_id, "author.user_id"),
-			name: v.string(author.user_name, "author.user_name"),
-			account: v.string(author.user_account, "author.user_account"),
-		},
-		uploaded: v.nullish(details.upload_timestamp, v.id, "upload_timestamp"),
-		rating: v.nullish(details.x_restrict, v.numeric, "x_restrict"),
-		aiType: v.nullish(details.ai_type, v.numeric, "ai_type"),
-	};
-}
-
-function decodeUgoiraUrl(value: unknown, label: string): URL {
-	const body = resultBody(value, label);
-	const source = v.nullish(body.originalSrc, v.string, `${label}.body.originalSrc`);
-	const url = new URL(source?.trim() || v.nonempty(body.src, `${label}.body.src`));
-
-	if (url.origin !== "https://i.pximg.net" || url.username || url.password ||
-		!url.pathname.startsWith("/img-zip-ugoira/") || !url.pathname.endsWith(".zip")) {
-		throw new Error(`${label} returned an invalid Pixiv frame ZIP URL`);
-	}
-
-	return url;
-}
-
-function pageUrl(original: string, page: number): URL {
-	const url = new URL(original);
-	// Matches the first-page suffix in https://i.pximg.net/img-original/img/123_p0.jpg.
-	const match = /_p0(\.[a-zA-Z0-9]+)$/.exec(url.pathname);
-
-	if (match === null || match[1] === undefined) {
-		throw new Error(`Unexpected Pixiv original URL: ${original}`);
-	}
-
-	url.pathname = `${url.pathname.slice(0, match.index)}_p${page}${match[1]}`;
-
-	return url;
-}
+export const urlClasses = [...parserClasses, apiHosts] as const;
 
 function inputId(params: {
 	id: string;
@@ -221,14 +132,49 @@ function inputId(params: {
 	return v.decimalId(params.id, "Pixiv ID");
 }
 
+function artworkPage(id: string, site: string): URL {
+	return new URL(`/artworks/${id}`, site);
+}
+
+async function isArtworkStored(source: URL, session: Session): Promise<boolean> {
+	const files = session.kv.get<readonly string[]>(source.href);
+	if (!files?.length) return false;
+
+	// Cached URLs can refer to queued or partially imported work.
+	for (const file of files) {
+		if (!(await session.urlInfo(file)).imported) return false;
+	}
+	return true;
+}
+
+async function artworkFiles(artwork: Artwork, source: URL, session: Session): Promise<URL[]> {
+	if (artwork.animated) {
+		return [await fetchUgoiraFile(session, artwork.id, source)];
+	}
+	const original = artwork.pageCount === 1 ? availableOriginal(artwork.original) : undefined;
+	if (original) return [original];
+	return fetchArtworkPages(session, artwork, source);
+}
+
+async function importSource(
+	artwork: Artwork, source: URL, session: Session, app?: AppArtwork,
+): Promise<{ files: URL[]; referer: string }> {
+	if (app?.files.length) return {files: app.files, referer: appReferer};
+	return {files: await artworkFiles(artwork, source, session), referer: source.href};
+}
+
 @parser(
 	{
 		id: parserId,
 		version: 1,
+		oauth,
 	}
 )
 export default class Pixiv {
 	declare static readonly metadata: ParserMetadata;
+
+	@option({type: "boolean", default: true, description: "Use the Pixiv OAuth app API."})
+	accessor oauth = true;
 
 	constructor(site: DomainContext) {
 		applyOptions(this, site.options);
@@ -247,11 +193,7 @@ export default class Pixiv {
 			throw new Error("Image filename has no Pixiv artwork ID");
 		}
 
-		await session.queueFollow(
-			{
-				url: new URL(`/artworks/${match[1]}`, "https://www.pixiv.net").href
-			}
-		);
+		await session.queueFollow({url: artworkPage(match[1], "https://www.pixiv.net").href});
 	}
 
 	@generator("user", parameters.user)
@@ -259,26 +201,30 @@ export default class Pixiv {
 		input: GeneratorInput<ParameterValues<typeof parameters.user>>,
 		session: Session
 	): Promise<void> {
-		const id = inputId(input.params);
-		const site = new URL(input.domain);
-		const source = new URL(`/users/${id}/illustrations`, site);
-		const ids = await v.requestJson(
-			session,
-			{
-				url: new URL(`/ajax/user/${id}/profile/all`, site).href,
-				responseType: "text",
-				referer: source.href,
-			},
-			decodeArtist,
-			"Pixiv artist API"
-		);
+		const artistId = inputId(input.params);
+		const source = new URL(`/users/${artistId}/illustrations`, input.domain);
+		const appWorks = this.oauth ? await tryAppApi(fetchAppArtist(session, artistId)) : undefined;
+		const ids = appWorks ? appWorks.keys() : await fetchArtistArtworkIds(session, artistId, source);
 
+		const failures: unknown[] = [];
 		for (const id of ids) {
-			await session.queueFollow(
-				{
-					url: new URL(`/artworks/${v.decimalId(id, "Artwork ID")}`, site).href
-				}
-			);
+			const post = artworkPage(id, input.domain);
+			try {
+				if (session.isSubscription && await isArtworkStored(post, session)) continue;
+
+				const app = appWorks?.get(id);
+				const artwork = app?.artwork ?? await fetchArtworkDetails(session, id, post);
+				const {files, referer} = await importSource(artwork, post, session, app);
+
+				session.kv.set(post.href, files.map(file => file.href), fileCacheLifetimeSeconds);
+				await this.importArtwork(artwork, post, session, files, session.isSubscription, referer);
+			} catch (error) {
+				if (!mayUseAjax(error)) throw error;
+				failures.push(error);
+			}
+		}
+		if (failures.length > 0) {
+			throw new AggregateError(failures, `${failures.length} Pixiv artworks failed: ${String(failures[0])}`);
 		}
 	}
 
@@ -288,96 +234,60 @@ export default class Pixiv {
 		session: Session
 	): Promise<void> {
 		const id = inputId(input.params);
-		const site = new URL(input.domain);
-		const source = new URL(`/artworks/${id}`, site);
-		const url = new URL("/touch/ajax/illust/details", site);
-		url.searchParams.set("illust_id", id);
-
-		const found = await v.requestJson(
-			session,
-			{
-				url: url.href,
-				responseType: "text",
-				referer: source.href,
-			},
-			decodeArtwork,
-			"Pixiv artwork API"
-		);
-
-		if (found.id !== id) {
-			throw new Error(`Pixiv returned artwork ${found.id} instead of ${id}`);
-		}
-
-
-		if (found.mask === "login_only") {
-			throw new Error(`Pixiv artwork ${id} requires login`);
-		}
-
-		const tags = [...new Set([
-			...found.tags,
-			`creator:${found.author.name}`,
-			`pixiv id:${found.author.id}`
-		])];
-
-		const importPage = (file: URL, page: number, pageCount: number) => session.import(
-			{url: file.href, referer: source.href},
-			{
-				filename: v.filename(file),
-				urls: v.postFileUrls(source, file),
-				discoveredUrls: [],
-				tags: {pixiv: tags},
-				recommendedSubscriptions: [{
-					generator: "user",
-					params: {id: found.author.id},
-					label: found.author.name
-				}],
-				metadata: {
-					site: "pixiv",
-					postId: id,
-					page,
-					pageCount,
-					title: found.title,
-					authorId: found.author.id,
-					authorName: found.author.name,
-					authorAccount: found.author.account,
-					uploadedAt: found.uploaded,
-					rating: found.rating,
-					aiType: found.aiType,
-				},
-			}
-		);
-
-		if (found.animated) {
-			const file = await v.requestJson(
-				session,
-				{
-					url: new URL(`/ajax/illust/${id}/ugoira_meta`, site).href,
-					responseType: "text",
-					referer: source.href,
-				},
-				decodeUgoiraUrl,
-				"Pixiv ugoira API"
-			);
-
-			await importPage(file, 0, 1);
+		const source = artworkPage(id, input.domain);
+		const app = this.oauth ? await tryAppApi(fetchAppArtwork(session, id)) : undefined;
+		if (app) {
+			const {files, referer} = await importSource(app.artwork, source, session, app);
+			await this.importArtwork(app.artwork, source, session, files, false, referer);
 			return;
 		}
 
-		if (!found.original?.trim()) {
-			throw new Error(`Pixiv artwork ${id} has no downloadable pages`);
+		let artwork: Artwork;
+		try {
+			artwork = await fetchDirectArtwork(session, id, source);
+		} catch (error) {
+			if (!mayUseAjax(error)) throw error;
+			artwork = await fetchArtworkDetails(session, id, source);
 		}
+		const files = await artworkFiles(artwork, source, session);
+		await this.importArtwork(artwork, source, session, files);
+	}
 
-		const pageCount = Number(found.pageCount);
-
-		if (!Number.isSafeInteger(pageCount) || pageCount < 1) {
-			throw new Error(`Invalid page count for artwork ${id}`);
-		}
+	private async importArtwork(
+		artwork: Artwork, source: URL, session: Session, files: readonly URL[], skipStored = false, referer = source.href,
+	): Promise<void> {
+		const {author} = artwork;
+		const tags = [...new Set([
+			...artwork.tags,
+			`creator:${author.name}`,
+			`pixiv id:${author.id}`,
+		])];
+		const recommendation = {generator: "user", params: {id: author.id}, label: author.name};
+		const metadata = {
+			site: "pixiv",
+			postId: artwork.id,
+			pageCount: files.length,
+			title: artwork.title,
+			authorId: author.id,
+			authorName: author.name,
+			authorAccount: author.account,
+			uploadedAt: artwork.uploadedAt,
+			rating: artwork.rating,
+			aiType: artwork.aiType,
+		};
 
 		const failures: unknown[] = [];
-		for (let page = 0; page < pageCount; ++page) {
-			const file = pageUrl(found.original, page);
+		for (const [page, file] of files.entries()) {
 			try {
-				await importPage(file, page, pageCount);
+				if (skipStored && (await session.urlInfo(file.href)).imported) continue;
+				await session.import({url: file.href, referer}, {
+					filename: v.filename(file),
+					urls: v.postFileUrls(source, file),
+					discoveredUrls: [],
+					tags: {pixiv: tags},
+					recommendedSubscriptions: [recommendation],
+					metadata: {...metadata, page},
+				});
 			} catch (error) {
 				failures.push(error);
 			}

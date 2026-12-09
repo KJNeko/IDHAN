@@ -20,6 +20,8 @@
 #include "FetchHTTPFixture.hpp"
 #include "idhan/downloader/Downloader.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
+#include "idhan/downloader/OAuthAuthorizationRequired.hpp"
+#include "idhan/downloader/OAuthCodeFlow.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
 #include "idhan/downloader/session/QueuedImport.hpp"
@@ -148,6 +150,86 @@ class ParserDirectory
 
 	const std::filesystem::path& path() const { return m_path; }
 };
+
+TEST( DownloaderOAuth, UsesTheRFC7636ChallengeAndUnpaddedRandomVerifiers )
+{
+	EXPECT_EQ(
+		oauthCodeChallenge( "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" ),
+		"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" );
+	const auto verifier { randomOAuthValue() };
+	EXPECT_EQ( verifier.size(), 43u );
+	EXPECT_EQ(
+		verifier.find_first_not_of( "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" ),
+		std::string::npos );
+	EXPECT_NE( randomOAuthValue(), verifier );
+}
+
+TEST( DownloaderOAuth, BindsManualCallbacksToTheExpectedRedirectAndState )
+{
+	constexpr std::string_view redirect { "https://auth.fixture.test/callback" };
+	EXPECT_EQ(
+		oauthCallbackCode( "https://auth.fixture.test/callback?state=expected&code=a%2Bb%3Dc", redirect, "expected" ),
+		"a+b=c" );
+	EXPECT_EQ(
+		oauthCallbackCode( "https://auth.fixture.test/callback?state=provider&code=valid", redirect, "" ), "valid" );
+	EXPECT_FALSE(
+		oauthCallbackCode( "https://auth.fixture.test/callback?state=wrong&code=valid", redirect, "expected" ) );
+	EXPECT_FALSE( oauthCallbackCode( "https://auth.fixture.test/callback?code=first&code=second", redirect, "" ) );
+	EXPECT_FALSE(
+		oauthCallbackCode( "https://auth.fixture.test/callback?code=valid&error=access_denied", redirect, "" ) );
+	EXPECT_FALSE( oauthCallbackCode( "https://auth.fixture.test/callback?code=invalid%0A", redirect, "" ) );
+	EXPECT_FALSE( oauthCallbackCode( "https://auth.fixture.test/callback-extra?code=valid", redirect, "" ) );
+	EXPECT_FALSE( oauthCallbackCode( "https://other.fixture.test/callback?code=valid", redirect, "" ) );
+	EXPECT_FALSE( oauthCallbackCode( "http://auth.fixture.test/callback?code=valid", redirect, "" ) );
+}
+
+TEST( Downloader, ReadsProviderOAuthMetadataAndPropagatesAuthorizationDeferral )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	const ParserDirectory parsers;
+	{
+		std::ofstream module { parsers.path() / "fixture.mjs" };
+		module << R"js(
+export const urlClasses = [{id: "fixture", version: 1, hosts: ["fixture.test"], parser: "fixture",
+    url_patterns: [{name: "Post", generator: "post", patterns: [{pathname: "/post"}]}]}];
+export default class Fixture {
+    static metadata = {formatVersion: 1, sdkVersion: "test", id: "fixture", version: 1, discoveries: [],
+        options: [{name: "oauth", type: "boolean", default: true, description: "Enable OAuth"}],
+        handlers: [{id: "post", method: "post", parameters: {}}],
+        oauth: {tokenUrl: "https://auth.fixture.test/token", credentialsHost: "fixture.test",
+            headers: {"X-Provider": "fixture"}, tokenParameters: {scope: "read"},
+            authorization: {url: "https://auth.fixture.test/login", redirectUri: "https://auth.fixture.test/callback",
+                parameters: {response_type: "code"}, exchangeParameters: {confirm: "true"}}}};
+    async post() {
+        const error = new Error("Authorization expired");
+        error.name = "OAuthAuthorizationRequired";
+        throw error;
+    }
+}
+)js";
+		ASSERT_TRUE( module );
+	}
+
+	folly::CPUThreadPoolExecutor pool { 2 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const Downloader downloader { parsers.path(), js::JSExecutors { folly::SerialExecutor::create( work ), work } };
+	const auto oauth { downloader.oauthFor( "fixture" ) };
+	ASSERT_TRUE( oauth );
+	EXPECT_TRUE( oauth->enabled_by_default );
+	EXPECT_EQ( oauth->token_url, "https://auth.fixture.test/token" );
+	EXPECT_EQ( oauth->credentials_host, "fixture.test" );
+	EXPECT_EQ( oauth->headers, ( ParserOAuth::Fields { { "X-Provider", "fixture" } } ) );
+	EXPECT_EQ( oauth->token_parameters, ( ParserOAuth::Fields { { "scope", "read" } } ) );
+	ASSERT_TRUE( oauth->authorization );
+	EXPECT_EQ( oauth->authorization->url, "https://auth.fixture.test/login" );
+	EXPECT_EQ( oauth->authorization->redirect_uri, "https://auth.fixture.test/callback" );
+	EXPECT_EQ( oauth->authorization->parameters, ( ParserOAuth::Fields { { "response_type", "code" } } ) );
+	EXPECT_EQ( oauth->authorization->exchange_parameters, ( ParserOAuth::Fields { { "confirm", "true" } } ) );
+	EXPECT_TRUE( oauth->authorization->send_state );
+	EXPECT_THROW(
+		folly::coro::blockingWait( downloader.run( "https://fixture.test/post", std::make_shared< RecordingHost >() ) ),
+		OAuthAuthorizationRequired );
+}
 
 TEST( Downloader, RunsGeneratorResolvedByQualifiedKey )
 {

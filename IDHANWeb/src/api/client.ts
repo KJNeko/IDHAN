@@ -4,10 +4,11 @@ import type {
 	ClearedRelationship,
 	DatabaseStats,
 	DownloaderGenerator,
+	DownloaderOAuthAttempt,
+	DownloaderOAuthProvider,
 	DownloaderSecretHosts,
 	DownloaderSecrets,
 	DownloadSessionDetails,
-	DownloadSessionError,
 	DownloadSessionStatus,
 	DownloadSessionWork,
 	FileRelationships,
@@ -126,6 +127,15 @@ export const api = {
 	},
 
 	downloader: {
+		oauthProviders(signal?: AbortSignal): Promise<DownloaderOAuthProvider[]> {
+			return request('/downloader/oauth/providers', {signal});
+		},
+		startOAuth(parser: string): Promise<DownloaderOAuthAttempt> {
+			return request('/downloader/oauth/start', {method: 'POST', body: {parser}});
+		},
+		completeOAuth(id: string, callback_url: string): Promise<{ hostname: string }> {
+			return request('/downloader/oauth/complete', {method: 'POST', body: {id, callback_url}});
+		},
 		secrets(signal?: AbortSignal): Promise<DownloaderSecretHosts> {
 			return request<DownloaderSecretHosts>('/downloader/secrets', {signal});
 		},
@@ -161,9 +171,6 @@ export const api = {
 		retry(sessionId: number, itemId: number, signal?: AbortSignal): Promise<void> {
 			return request(`/downloader/session/${sessionId}/urls/${itemId}/retry`, {method: 'POST', signal});
 		},
-		errors(sessionId: number, signal?: AbortSignal): Promise<DownloadSessionError[]> {
-			return request<DownloadSessionError[]>(`/downloader/session/${sessionId}/errors`, {signal});
-		},
 	},
 
 	subscriptions: {
@@ -191,9 +198,6 @@ export const api = {
 		/** Rejects with 409 while the subscription is running. */
 		run(subscriptionId: number, forceSync: boolean, signal?: AbortSignal): Promise<void> {
 			return request(`/subscriptions/${subscriptionId}/run?force_sync=${forceSync}`, {method: 'POST', signal});
-		},
-		errors(subscriptionId: number, signal?: AbortSignal): Promise<DownloadSessionError[]> {
-			return request<DownloadSessionError[]>(`/subscriptions/${subscriptionId}/errors`, {signal});
 		},
 		/** Most recommending records first; recommendations an existing subscription covers are left out. */
 		recommendations(includeDisabled: boolean, signal?: AbortSignal): Promise<SubscriptionRecommendation[]> {

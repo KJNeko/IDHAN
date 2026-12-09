@@ -6,6 +6,8 @@ import type {
 	DownloadSessionItem,
 	DownloadSessionStatus,
 	DownloadSessionWork,
+	GeneratorParameters,
+	SubscriptionGroup,
 } from '../../api/types';
 import type {HostApi, PanelProps} from '../../host/types';
 import {useLayoutStore} from '../../layout/store';
@@ -13,6 +15,7 @@ import {DownloaderRuntime, type SessionQueueStats, SessionQueues, useDownloaderS
 import {Badge, errorText, Facts, Time} from './downloaderUi';
 import {
 	defaultParameters,
+	formatParameters,
 	GeneratorParameterFields,
 	generatorLabel,
 	parseParameters,
@@ -48,6 +51,41 @@ const REFRESH_DELAY_MS = 750;
 type StatusFilter = 'all' | keyof typeof ITEM_STATUS;
 
 const useDownloadTarget = create<{ target: { id: number; filter: StatusFilter } | null }>(() => ({target: null}));
+
+export interface SessionSubscription {
+	groupName: string;
+	generator: string;
+	parameters: GeneratorParameters;
+}
+
+export function subscriptionsBySession(groups: readonly SubscriptionGroup[]): Map<number, SessionSubscription> {
+	const bySession = new Map<number, SessionSubscription>();
+	for (const group of groups) {
+		for (const item of group.items) {
+			if (item.session_id === null) continue;
+			bySession.set(item.session_id, {
+				groupName: group.name,
+				generator: group.generator,
+				parameters: item.parameters
+			});
+		}
+	}
+	return bySession;
+}
+
+/** Subscription sessions are named after the subscription's parameters, not the generated session name. */
+export function sessionHeading(
+	session: DownloadSessionStatus,
+	subscription: SessionSubscription | undefined,
+	generators: readonly DownloaderGenerator[],
+): { title: string; facts: string[] } {
+	if (!subscription) return {title: session.name, facts: []};
+
+	const generator = generators.find((entry) => entry.key === subscription.generator);
+	const title = formatParameters(subscription.parameters, generator?.parameters) || 'Default settings';
+	const source = generator ? generatorLabel(generator) : subscription.generator;
+	return {title, facts: [subscription.groupName, source]};
+}
 
 export function openSubscriptionDownloads(id: number, failedOnly: boolean) {
 	const panel = useLayoutStore.getState().addPanel('downloads');
@@ -626,6 +664,7 @@ function DownloadsPanel({host}: PanelProps) {
 	const [sessions, setSessions] = useState<DownloadSessionStatus[] | null>(null);
 	const [showSubscriptions, setShowSubscriptions] = useState(true);
 	const [generators, setGenerators] = useState<DownloaderGenerator[]>([]);
+	const [subscriptions, setSubscriptions] = useState<ReadonlyMap<number, SessionSubscription>>(new Map());
 	const [openIds, setOpenIds] = useState<ReadonlySet<number>>(new Set());
 	const target = useDownloadTarget((state) => state.target);
 	const [filterRequest, setFilterRequest] = useState<{
@@ -685,6 +724,20 @@ function DownloadsPanel({host}: PanelProps) {
 		api.downloader.generators(controller.signal).then(setGenerators).catch(() => setGenerators([]));
 		return () => controller.abort();
 	}, []);
+
+	const unmatchedSubscriptionSessions = (sessions ?? [])
+	.filter((session) => session.is_subscription && !subscriptions.has(session.id))
+	.map((session) => session.id)
+	.join(',');
+	useEffect(() => {
+		if (!unmatchedSubscriptionSessions) return;
+
+		const controller = new AbortController();
+		api.subscriptions.list(controller.signal)
+		.then((groups) => setSubscriptions(subscriptionsBySession(groups)))
+		.catch(() => undefined);
+		return () => controller.abort();
+	}, [unmatchedSubscriptionSessions]);
 
 	useEffect(() => watchEvents({
 		onOpen: () => scheduleList(0),
@@ -757,17 +810,18 @@ function DownloadsPanel({host}: PanelProps) {
 			<ul className="process-list">
 				{ordered.map(({session, active, status}) => {
 					const open = openIds.has(session.id);
+					const heading = sessionHeading(session, subscriptions.get(session.id), generators);
 					return (
 						<li className="event" key={session.id}
 						    ref={filterRequest?.id === session.id ? targetRow : undefined}>
 							<details open={open} onToggle={(event) => toggle(session.id, event.currentTarget.open)}>
 								<summary>
                                     <span className="summary-title">
-                                        <strong>{session.name}</strong>
+                                        <strong title={session.name}>{heading.title}</strong>
 										<Badge label={status.label} tone={status.tone}/>
 										{session.is_subscription && <Badge label="Subscription" tone="neutral"/>}
                                     </span>
-									<Facts>{[`#${session.id}`, ...sessionCounts(session)]}</Facts>
+									<Facts>{[`#${session.id}`, ...heading.facts, ...sessionCounts(session)]}</Facts>
 								</summary>
 								{open && (
 									<SessionDetail

@@ -1,5 +1,11 @@
 import {describe, expect, it} from 'vitest';
-import {type HostLaneStats, laneNeedsAttention, parseDownloaderStats} from './downloaderStats';
+import {
+	formatEta,
+	type HostLaneStats,
+	laneEtaMs,
+	laneNeedsAttention,
+	parseDownloaderStats,
+} from './downloaderStats';
 
 const now = 1_700_000_000_000;
 
@@ -49,7 +55,7 @@ describe('downloader stats', () => {
 		expect(session.imports.activeItemIds).toEqual([39, 40]);
 
 		expect(stats.lanes.map((entry) => entry.host)).toEqual(['e621.net', 'idle.test']);
-		expect(stats.lanes[0]!.rate).toEqual({requests: 1, windowSeconds: 2});
+		expect(stats.lanes[0]!.rate).toEqual({requests: 1, windowSeconds: 2, spread: true});
 	});
 
 	it('tolerates a sparse payload', () => {
@@ -67,5 +73,30 @@ describe('downloader stats', () => {
 		expect(laneNeedsAttention(lane({}), now)).toBe(false);
 		expect(laneNeedsAttention(lane({pausedUntilMs: now - 1000}), now)).toBe(false);
 		expect(laneNeedsAttention(lane({backoffMs: 5000, readyAtMs: now - 1}), now)).toBe(false);
+	});
+
+	it('guesses an ETA from whole rate windows, after any pause or backoff', () => {
+		const burst = {rate: {requests: 3, windowSeconds: 10, spread: false}, queued: 30};
+		const spread = {rate: {requests: 3, windowSeconds: 10, spread: true}, queued: 30};
+
+		expect(laneEtaMs(lane(burst), now)).toBe(90_000);
+		expect(laneEtaMs(lane({...burst, queued: 3}), now)).toBe(0);
+		expect(laneEtaMs(lane({...burst, queued: 4}), now)).toBe(10_000);
+		expect(laneEtaMs(lane(spread), now)).toBeCloseTo(96_666.67, 1);
+
+		expect(laneEtaMs(lane({...burst, backoffMs: 5000, readyAtMs: now + 5000}), now)).toBe(95_000);
+		expect(laneEtaMs(lane({...burst, pausedUntilMs: now + 10_000}), now)).toBe(100_000);
+
+		expect(laneEtaMs(lane({queued: 30}), now)).toBeNull();
+		expect(laneEtaMs(lane({...burst, queued: 0}), now)).toBeNull();
+		expect(laneEtaMs(lane({...burst, rate: {requests: 0, windowSeconds: 10, spread: false}}), now)).toBeNull();
+	});
+
+	it('formats rough ETAs', () => {
+		expect(formatEta(400)).toBe('1s');
+		expect(formatEta(45_000)).toBe('45s');
+		expect(formatEta(12 * 60_000)).toBe('12m');
+		expect(formatEta(3 * 3_600_000)).toBe('3h');
+		expect(formatEta(3 * 3_600_000 + 20 * 60_000)).toBe('3h 20m');
 	});
 });

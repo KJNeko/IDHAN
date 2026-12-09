@@ -39,6 +39,7 @@ static GeneratorParameters subscriptionParameters( const std::string& text )
 runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 {
 	std::vector< SubscriptionID > skipped_subscriptions;
+	std::map< std::string, bool, std::less<> > authorized;
 	while ( !m_stopping )
 	{
 		auto transaction { co_await m_db.transaction() };
@@ -75,6 +76,24 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 				notifyProgress(
 					subscriptionProgress( due->id, due->session_id ), "subscription.error", std::move( data ) );
 			}
+			continue;
+		}
+
+		const auto& parser { invocation->parser };
+		const auto known { authorized.find( parser ) };
+		const bool checked { known != authorized.end() };
+		const bool needs_token { !checked && enabledOAuth( parser ).has_value() };
+		if ( needs_token || ( checked && !known->second ) )
+		{
+			co_await transaction.rollback();
+			bool ready {};
+			if ( needs_token )
+			{
+				const auto token { co_await folly::coro::co_awaitTry( oauthAccessToken( parser ) ) };
+				ready = token.hasValue() && !token.value().empty();
+				authorized.emplace( parser, ready );
+			}
+			if ( !ready ) skipped_subscriptions.push_back( due->id );
 			continue;
 		}
 
@@ -154,6 +173,8 @@ runtime::Task<> ServerDownloadSessions::runSubscriptions()
 	{
 		try
 		{
+			const auto authorization { co_await folly::coro::co_awaitTry( resumeAuthorizedWork() ) };
+			if ( authorization.hasException() ) log::warn( "Could not resume work waiting for OAuth authorization" );
 			co_await publishSubscriptionProgress();
 			co_await checkSubscriptions();
 		}

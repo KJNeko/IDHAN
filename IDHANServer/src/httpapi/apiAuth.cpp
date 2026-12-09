@@ -31,6 +31,18 @@ namespace idhan::httpapi
 }
 #endif
 
+std::string apiRequestKey( const proxygen::HTTPMessage& message, const http::RequestParameters& parameters )
+{
+#ifdef IDHAN_DISABLE_API_AUTH
+	(void)message;
+	(void)parameters;
+	return {};
+#else
+	const auto key { parameters.optional< std::string >( "idhan_key" ) };
+	return key && *key && !( *key )->empty() ? **key : headerKey( message );
+#endif
+}
+
 http::HTTPTask< http::JsonResult< AuthenticationResponse > > verifyAuthentication( http::RequestContext )
 {
 	co_return http::JsonResponse< AuthenticationResponse > {};
@@ -68,7 +80,7 @@ http::RequestValidation apiAuthValidation( db::DBContext& db )
 		const auto param_e { parameters.optional< std::string >( "idhan_key" ) };
 		if ( !param_e ) co_return http::Response::error( 400, param_e.error().message );
 
-		const auto key { ( *param_e && !( *param_e )->empty() ) ? **param_e : headerKey( message ) };
+		const auto key { apiRequestKey( message, parameters ) };
 
 		if ( key.empty() )
 			co_return http::Response::error( 400, "idhan_key parameter not provided in parameters or header" );

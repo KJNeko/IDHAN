@@ -5,6 +5,7 @@
 #include <json/json.h>
 
 #include <expected>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -47,6 +48,40 @@ enum class RetryDownloadWorkResult
 	unavailable
 };
 
+enum class OAuthLoginError
+{
+	unavailable,
+	unknown_provider,
+	missing_client,
+	invalid_callback,
+	expired,
+	busy,
+	rejected,
+	upstream,
+};
+
+struct OAuthProvider
+{
+	std::string parser;
+	std::string hostname;
+	std::optional< std::string > setup_instructions;
+};
+
+struct OAuthLogin
+{
+	std::string id;
+	std::string authorization_url;
+	std::string callback_url;
+};
+
+struct OAuthClient
+{
+	std::string id;
+	std::string secret;
+
+	bool operator==( const OAuthClient& ) const = default;
+};
+
 class ServerDownloadSessions
 {
 	struct ActiveSession
@@ -57,7 +92,38 @@ class ServerDownloadSessions
 		std::optional< db::SubscriptionRunCounts > subscription_run {};
 	};
 
+	struct DeferredWork
+	{
+		db::PendingDownloadWork work;
+		std::optional< SubscriptionID > subscription;
+		bool subscription_check {};
+		std::optional< db::SubscriptionRunCounts > subscription_run;
+		std::string parser;
+	};
+
+	struct OAuthState
+	{
+		Json::Value credentials;
+		std::string token_url;
+		std::string access_token;
+		std::chrono::steady_clock::time_point expires {};
+		std::chrono::steady_clock::time_point retry_at {};
+		bool refreshing {};
+	};
+
+	struct OAuthAttempt
+	{
+		std::string parser;
+		std::string owner;
+		std::string verifier;
+		std::string state;
+		ParserOAuth provider;
+		OAuthClient client;
+		std::chrono::steady_clock::time_point expires;
+	};
+
 	db::DBContext& m_db;
+	const bool m_discard_seen_follows;
 	folly::Executor::KeepAlive< folly::SequencedExecutor > m_executor;
 	Downloader m_downloader;
 	std::shared_ptr< ServerParserValues > m_values;
@@ -66,6 +132,11 @@ class ServerDownloadSessions
 	std::unordered_map< SessionUrlID, std::shared_ptr< QueuedImport > > m_imports {};
 	folly::coro::AsyncScope m_work;
 	std::map< DownloadSessionID, ActiveSession > m_active;
+	std::map< SessionUrlID, DeferredWork > m_auth_deferred;
+	std::map< std::string, OAuthState, std::less<> > m_oauth;
+	std::map< std::string, OAuthAttempt, std::less<> > m_oauth_attempts;
+	mutable std::map< std::string, std::optional< bool >, std::less<> > m_oauth_settings;
+	folly::CancellationSource m_oauth_cancellation {};
 	bool m_stopping {};
 	folly::CancellationSource m_subscription_wake {};
 
@@ -73,6 +144,25 @@ class ServerDownloadSessions
 	runtime::Task<> checkSubscriptions();
 	runtime::Task<> publishSubscriptionProgress();
 	runtime::Task<> runSubscriptions();
+	[[nodiscard]] std::optional< ParserOAuth > enabledOAuth( std::string_view parser ) const;
+	[[nodiscard]] bool oauthEnabled( std::string_view parser, const ParserOAuth& oauth ) const;
+	runtime::Task< std::string > oauthAccessToken( std::string parser );
+	runtime::Task<> refreshOAuthToken( std::string parser, ParserOAuth config );
+	void activateOAuthToken(
+		OAuthState& state,
+		const ParserOAuth& config,
+		Json::Value credentials,
+		std::string token,
+		std::chrono::seconds lifetime );
+	runtime::Task< std::expected< OAuthLogin, OAuthLoginError > > beginOAuthOnExecutor(
+		std::string parser,
+		std::string owner );
+	runtime::Task< std::expected< std::string, OAuthLoginError > > completeOAuthOnExecutor(
+		std::string id,
+		std::string callback,
+		std::string owner );
+	runtime::Task<> resumeAuthorizedWork();
+	void deferAuthorization( const DeferredWork& work );
 	runtime::Task< db::SubscriptionRunRequest > requestSubscriptionOnExecutor( SubscriptionID id, bool force_sync );
 	void schedule(
 		std::span< db::PendingDownloadWork > work,
@@ -165,6 +255,14 @@ class ServerDownloadSessions
 	[[nodiscard]] runtime::Task< std::vector< DownloadSessionID > > activeSessions() const;
 	[[nodiscard]] runtime::Task< bool > isActive( DownloadSessionID id ) const;
 	[[nodiscard]] runtime::Task< std::vector< GeneratorInfo > > generators() const;
+	[[nodiscard]] runtime::Task< std::vector< OAuthProvider > > oauthProviders() const;
+	[[nodiscard]] runtime::Task< std::expected< OAuthLogin, OAuthLoginError > > beginOAuth(
+		std::string parser,
+		std::string owner );
+	[[nodiscard]] runtime::Task< std::expected< std::string, OAuthLoginError > > completeOAuth(
+		std::string id,
+		std::string callback,
+		std::string owner );
 };
 
 } // namespace idhan::downloader

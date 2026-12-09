@@ -11,11 +11,11 @@
 namespace idhan::db
 {
 
-runtime::Task< Json::Value > findDownloaderSecrets( DBContext& db, std::string hostname )
+runtime::Task< Json::Value > findDownloaderSecrets( DBContext& db, std::string hostname, const bool exact )
 {
 	auto suffix { downloader::normalizeHostname( hostname ) };
 	std::vector< std::string > candidates { std::string { suffix } };
-	while ( !suffix.starts_with( '[' ) )
+	while ( !exact && !suffix.starts_with( '[' ) )
 	{
 		const auto dot { suffix.find( '.' ) };
 		if ( dot == std::string_view::npos ) break;
@@ -39,7 +39,7 @@ runtime::Task< Json::Value > findDownloaderSecrets( DBContext& db, std::string h
 				std::move( bindings ) )
 			.rows< std::string >()
 	};
-	if ( rows.empty() ) co_return Json::Value { Json::objectValue };
+	if ( rows.empty() ) co_return Json::Value { exact ? Json::nullValue : Json::objectValue };
 
 	const auto [ text ] { rows.row( 0 ) };
 	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
@@ -83,6 +83,41 @@ runtime::Task<> updateDownloaderSecrets( DBContext& db, Json::Value updates )
 	)SQL",
 			std::move( bindings ) )
 		.result();
+}
+
+runtime::Task< bool > replaceDownloaderSecret(
+	DBContext& db,
+	std::string hostname,
+	Json::Value expected,
+	Json::Value replacement )
+{
+	DBBindings bindings;
+	bindings.bind( std::move( hostname ) );
+	if ( expected.isNull() )
+	{
+		bindings.bind( secret( Json::writeString( Json::StreamWriterBuilder {}, replacement ) ) );
+		const auto inserted {
+			co_await db
+				.query(
+					"INSERT INTO downloader_secrets (hostname, secrets) VALUES ($1, $2::jsonb) "
+					"ON CONFLICT (hostname) DO NOTHING RETURNING hostname",
+					std::move( bindings ) )
+				.rows< std::string >()
+		};
+		co_return !inserted.empty();
+	}
+
+	bindings.bind( secret( Json::writeString( Json::StreamWriterBuilder {}, expected ) ) );
+	bindings.bind( secret( Json::writeString( Json::StreamWriterBuilder {}, replacement ) ) );
+	const auto rows {
+		co_await db
+			.query(
+				"UPDATE downloader_secrets SET secrets = $3::jsonb "
+				"WHERE hostname = $1 AND secrets = $2::jsonb RETURNING hostname",
+				std::move( bindings ) )
+			.rows< std::string >()
+	};
+	co_return !rows.empty();
 }
 
 } // namespace idhan::db

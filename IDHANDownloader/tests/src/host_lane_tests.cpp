@@ -69,11 +69,14 @@ TEST( HostLanes, AppliesParserManifestRates )
 	const ParserRegistry registry { IDHAN_TEST_PARSER_DIR };
 	const auto lanes { registry.hostLanes() };
 
-	const auto pixiv { lanes.resolve( "i.pximg.net" ).policy };
-	ASSERT_TRUE( pixiv.rate.has_value() );
-	EXPECT_EQ( pixiv.rate->requests, 1 );
-	EXPECT_EQ( pixiv.rate->window, 2s );
-	EXPECT_EQ( pixiv.concurrency, 1 );
+	for ( const auto* host : { "www.pixiv.net", "i.pximg.net", "app-api.pixiv.net", "oauth.secure.pixiv.net" } )
+	{
+		const auto pixiv { lanes.resolve( host ).policy };
+		ASSERT_TRUE( pixiv.rate.has_value() ) << host;
+		EXPECT_EQ( pixiv.rate->requests, 1 ) << host;
+		EXPECT_EQ( pixiv.rate->window, 5s ) << host;
+		EXPECT_EQ( pixiv.concurrency, 1 ) << host;
+	}
 
 	const auto gelbooru { lanes.resolve( "gelbooru.com" ).policy };
 	ASSERT_TRUE( gelbooru.rate.has_value() );
@@ -192,9 +195,9 @@ class HostLaneScheduling : public ::testing::Test
 		    .start();
 	}
 
-	std::string sentUserAgent( std::optional< std::string > request_user_agent = std::nullopt )
+	std::string sentUserAgent( std::optional< std::string > request_user_agent = std::nullopt, bool preserve = false )
 	{
-		NetworkContext::Request request { .url = m_http.origin() + "/user-agent" };
+		NetworkContext::Request request { .url = m_http.origin() + "/user-agent", .preserve_user_agent = preserve };
 		if ( request_user_agent ) request.headers.emplace_back( "User-Agent", std::move( *request_user_agent ) );
 
 		auto response_e { folly::coro::blockingWait( m_network->request( std::move( request ) ) ) };
@@ -280,13 +283,14 @@ TEST_F( HostLaneScheduling, RequestUserAgentReplacesTheManifestUserAgent )
 	EXPECT_EQ( sentUserAgent( "Request/1.0" ), "Request/1.0" );
 }
 
-TEST_F( HostLaneScheduling, UserAgentOverridesReplaceEveryOtherUserAgent )
+TEST_F( HostLaneScheduling, UsesConfiguredUserAgentUnlessTheRequestPreservesItsOwn )
 {
 	useLocalPolicy( HostLanePolicy { .user_agent = "Manifest/1.0" } );
 	m_network->setUserAgentOverrides( { { "127.0.0.1", "Override/1.0" } } );
 
 	EXPECT_EQ( sentUserAgent(), "Override/1.0" );
 	EXPECT_EQ( sentUserAgent( "Request/1.0" ), "Override/1.0" );
+	EXPECT_EQ( sentUserAgent( "RequiredApp/1.0", true ), "RequiredApp/1.0" );
 
 	m_network->setUserAgentOverrides( {} );
 	EXPECT_EQ( sentUserAgent(), "Manifest/1.0" );

@@ -143,16 +143,13 @@ function postUrl(site: URL, id: string): URL {
 const tag_prefixes = new Map<string, string>([
 	["general", ""],
 	["artist", "creator:"],
-])
+]);
 
 function tags(post: Post): string[] {
-	let tag_entries = Object.entries(post.tags);
-	return tag_entries.flatMap(([group, names]) => {
-
+	return Object.entries(post.tags).flatMap(([group, names]) => {
 		const prefix = tag_prefixes.get(group);
-
 		return names.map(tag => `${prefix}${tag}`);
-	})
+	});
 }
 
 @parser(

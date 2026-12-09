@@ -7,10 +7,12 @@
 #include <string_view>
 #include <utility>
 
+#include "apiAuth.hpp"
 #include "db/subscriptionRecommendations.hpp"
 #include "db/subscriptions.hpp"
 #include "downloader/ServerDownloadSessions.hpp"
 #include "idhan/db/DBError.hpp"
+#include "idhan/SHA256.hpp"
 
 namespace idhan::httpapi
 {
@@ -37,6 +39,7 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 		items.reserve( group.items.size() );
 		for ( auto& item : group.items )
 		{
+			const bool active_now { item.session_id && std::ranges::binary_search( active, *item.session_id ) };
 			items.push_back(
 				{ .id = item.id,
 				  .parameters = { std::move( item.parameters ) },
@@ -46,7 +49,8 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 				  .initial_sync_complete = item.initial_sync_complete,
 				  .next_run_at = item.next_run_at,
 				  .session_id = item.session_id,
-				  .active = item.session_id && std::ranges::binary_search( active, *item.session_id ),
+				  .active = active_now,
+				  .pending = item.ready && !active_now,
 				  .last_finished_at = item.last_finished_at,
 				  .last_error = std::move( item.last_error ),
 				  .record_ids = std::move( item.record_ids ) } );
@@ -59,6 +63,8 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 			  .site_id = group.origin.empty() ? std::nullopt : std::optional { std::move( group.origin ) },
 			  .interval_seconds = group.interval_seconds,
 			  .max_running = group.max_running,
+			  .idle_seconds = group.idle_seconds,
+			  .idle_until = group.idle_until,
 			  .enabled = group.enabled,
 			  .items = std::move( items ) } );
 	}
@@ -209,6 +215,7 @@ http::HTTPTask< http::JsonResult< CreatedSubscriptionGroupResponse, 201 > > crea
 		.origin = std::move( request.site_id ).value_or( "" ),
 		.interval_seconds = request.interval_seconds,
 		.max_running = request.max_running,
+		.idle_seconds = request.idle_seconds,
 		.enabled = request.enabled
 	};
 	try
@@ -242,6 +249,7 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > upd
 		.origin = std::move( request.site_id ),
 		.interval_seconds = request.interval_seconds,
 		.max_running = request.max_running,
+		.idle_seconds = request.idle_seconds,
 		.enabled = request.enabled
 	};
 	try
@@ -603,6 +611,86 @@ http::HTTPTask< http::JsonResult< std::vector< DownloaderGeneratorResponse > > >
 	}
 
 	co_return http::JsonResponse< std::vector< DownloaderGeneratorResponse > > { std::move( result ) };
+}
+
+static std::string oauthOwner( const http::RequestContext& context )
+{
+	const auto key { SHA256::fromHex( apiRequestKey( context.message(), context.parameters() ) ) };
+	return key ? SHA256::hash( key->data() ).hex() : std::string {};
+}
+
+static http::Response oauthError( const downloader::OAuthLoginError error )
+{
+	using enum downloader::OAuthLoginError;
+	switch ( error )
+	{
+		case unavailable:
+			return http::Response::error( 503, "Downloader is unavailable" );
+		case unknown_provider:
+			return http::Response::error( 404, "OAuth sign-in is unavailable for this parser" );
+		case missing_client:
+			return http::Response::error( 400, "Save the OAuth client ID and any required client secret first" );
+		case invalid_callback:
+			return http::Response::error( 400, "The callback URL does not match this sign-in" );
+		case expired:
+			return http::Response::error( 410, "This OAuth attempt has expired or was already used. Start again." );
+		case busy:
+			return http::Response::error( 409, "OAuth work is in progress or the client credentials changed" );
+		case rejected:
+			return http::Response::error(
+				400, "The provider rejected the authorization code or OAuth client. Start again." );
+		case upstream:
+			return http::Response::error( 502, "The provider could not issue OAuth tokens. Start again." );
+	}
+	std::unreachable();
+}
+
+http::HTTPTask< http::JsonResult< std::vector< OAuthProviderResponse > > > listOAuthProviders()
+{
+	std::vector< OAuthProviderResponse > providers;
+	if ( auto* service { download_service.load() } )
+	{
+		auto listed { co_await service->oauthProviders() };
+		for ( auto& provider : listed )
+			providers.push_back(
+				{ std::move( provider.parser ),
+				  std::move( provider.hostname ),
+				  std::move( provider.setup_instructions ) } );
+	}
+	co_return http::JsonResponse< std::vector< OAuthProviderResponse > > { std::move( providers ) };
+}
+
+http::HTTPTask< http::JsonResult< OAuthAttemptResponse > > startDownloaderOAuth(
+	http::RequestContext context,
+	http::JsonBody< StartOAuthRequest > body )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return oauthError( downloader::OAuthLoginError::unavailable );
+	auto result { co_await service->beginOAuth( std::move( body.value.parser ), oauthOwner( context ) ) };
+	if ( !result ) co_return oauthError( result.error() );
+
+	http::JsonResponse< OAuthAttemptResponse > response {
+		{ std::move( result->id ), std::move( result->authorization_url ), std::move( result->callback_url ) }
+	};
+	response.headers.set( "Cache-Control", "no-store" );
+	co_return response;
+}
+
+http::HTTPTask< http::JsonResult< OAuthCompleteResponse > > completeDownloaderOAuth(
+	http::RequestContext context,
+	http::JsonBody< CompleteOAuthRequest > body )
+{
+	auto* service { download_service.load() };
+	if ( !service ) co_return oauthError( downloader::OAuthLoginError::unavailable );
+	if ( body.value.id.size() != 43 || body.value.callback_url.size() > 8192 )
+		co_return oauthError( downloader::OAuthLoginError::invalid_callback );
+	auto result { co_await service->completeOAuth(
+		std::move( body.value.id ), std::move( body.value.callback_url ), oauthOwner( context ) ) };
+	if ( !result ) co_return oauthError( result.error() );
+
+	http::JsonResponse< OAuthCompleteResponse > response { { std::move( *result ) } };
+	response.headers.set( "Cache-Control", "no-store" );
+	co_return response;
 }
 
 } // namespace idhan::httpapi

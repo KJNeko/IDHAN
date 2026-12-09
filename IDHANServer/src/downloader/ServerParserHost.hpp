@@ -26,6 +26,14 @@ using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Va
 using ServerParserImport =
 	std::function< runtime::Task< std::shared_ptr< QueuedImport > >( std::string, Json::Value, Json::Value ) >;
 
+struct ParserAuthorization
+{
+	std::string parser;
+	std::string hostname;
+	std::string access_token;
+	bool enabled;
+};
+
 [[nodiscard]] std::shared_ptr< ServerParserValues > createServerParserValues();
 [[nodiscard]] std::shared_ptr< ParserHost > createServerParserHost(
 	db::DBContext& db,
@@ -38,6 +46,7 @@ using ServerParserImport =
 	bool is_subscription,
 	//! False in a subscription's own session, whose creators are usually subscribed already.
 	bool recommends_subscriptions,
-	ProgressObserver progress );
+	ProgressObserver progress,
+	std::shared_ptr< const ParserAuthorization > authorization );
 
 } // namespace idhan::downloader

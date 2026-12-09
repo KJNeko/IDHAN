@@ -206,6 +206,7 @@ class ServerParserHost final : public ParserHost
 	bool m_is_subscription;
 	bool m_recommends_subscriptions;
 	ProgressObserver m_progress;
+	std::shared_ptr< const ParserAuthorization > m_authorization;
 
 	folly::coro::Task< ImportOutcome > finishImport(
 		RecordID record,
@@ -229,7 +230,8 @@ class ServerParserHost final : public ParserHost
 		Json::Value inherited_tags,
 		const bool is_subscription,
 		const bool recommends_subscriptions,
-		ProgressObserver progress ) :
+		ProgressObserver progress,
+		std::shared_ptr< const ParserAuthorization > authorization ) :
 	  m_db( db ),
 	  m_values( std::move( values ) ),
 	  m_session( session ),
@@ -239,7 +241,8 @@ class ServerParserHost final : public ParserHost
 	  m_inherited_tags( std::move( inherited_tags ) ),
 	  m_is_subscription( is_subscription ),
 	  m_recommends_subscriptions( recommends_subscriptions ),
-	  m_progress( std::move( progress ) )
+	  m_progress( std::move( progress ) ),
+	  m_authorization( std::move( authorization ) )
 	{}
 
 	[[nodiscard]] bool isSubscription() const override { return m_is_subscription; }
@@ -251,7 +254,10 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
 	{
-		return db::findDownloaderSecrets( m_db, std::move( hostname ) );
+		auto secrets { co_await db::findDownloaderSecrets( m_db, hostname ) };
+		if ( m_authorization && m_authorization->enabled && hostname == m_authorization->hostname )
+			secrets[ "access_token" ] = m_authorization->access_token;
+		co_return secrets;
 	}
 
 	folly::coro::Task< std::vector< BrowserCookie > > browserCookies( std::string hostname ) override
@@ -264,7 +270,12 @@ class ServerParserHost final : public ParserHost
 		co_await db::updateDownloaderCookies( m_db, std::move( updates ) );
 	}
 
-	Json::Value options( std::string_view ) override { return Json::Value { Json::objectValue }; }
+	Json::Value options( const std::string_view parser ) override
+	{
+		Json::Value options { Json::objectValue };
+		if ( m_authorization && parser == m_authorization->parser ) options[ "oauth" ] = m_authorization->enabled;
+		return options;
+	}
 
 	std::optional< std::string > loadValue( const std::string& parser, const std::string& key ) override
 	{
@@ -476,7 +487,8 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	Json::Value inherited_tags,
 	const bool is_subscription,
 	const bool recommends_subscriptions,
-	ProgressObserver progress )
+	ProgressObserver progress,
+	std::shared_ptr< const ParserAuthorization > authorization )
 {
 	return std::make_shared< ServerParserHost >(
 		db,
@@ -488,7 +500,8 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		std::move( inherited_tags ),
 		is_subscription,
 		recommends_subscriptions,
-		std::move( progress ) );
+		std::move( progress ),
+		std::move( authorization ) );
 }
 
 } // namespace idhan::downloader

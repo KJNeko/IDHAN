@@ -142,7 +142,9 @@ js::JSValueHandle ParserSession::request( js::JSValueHandle options ) const
 	const auto object { objectOf( std::move( options ) ) };
 	const auto& context { object.context() };
 	const bool allow_errors { js::requireJS( object.getProperty( "allowHttpErrors" ) ).toBool() };
-	auto task { requestText( networkOf( context ), requestFor( object ), allow_errors ) };
+	auto request { requestFor( object ) };
+	request.preserve_user_agent = js::requireJS( object.getProperty( "preserveUserAgent" ) ).toBool();
+	auto task { requestText( networkOf( context ), std::move( request ), allow_errors ) };
 	return js::startPromise( context, std::move( task ) );
 }
 

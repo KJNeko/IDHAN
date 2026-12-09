@@ -17,13 +17,14 @@ export interface SessionQueueStats {
 	queuedItems: number;
 	activeItems: number;
 	incoming: QueueStats;
-	imports: QueueStats & { activeItemIds: number[] };
+	imports: Omit<QueueStats, 'activeItemId'> & { activeItemIds: number[] };
 	parsers: ParserQueueStats[];
 }
 
 export interface RateLimit {
 	requests: number;
 	windowSeconds: number;
+	spread: boolean;
 }
 
 export interface HostLaneStats {
@@ -83,7 +84,11 @@ function parseSession(value: unknown): SessionQueueStats | null {
 		queuedItems: asNumber(session.queued_items),
 		activeItems: asNumber(session.active_items),
 		incoming: parseQueue(session.incoming),
-		imports: {...parseQueue(imports), activeItemIds: asIds(imports.active_item_ids)},
+		imports: {
+			queued: asNumber(imports.queued),
+			itemIds: asIds(imports.item_ids),
+			activeItemIds: asIds(imports.active_item_ids)
+		},
 		parsers: parsers.map((entry) => {
 			const parser = asObject(entry).parser;
 			return {...parseQueue(entry), parser: typeof parser === 'string' ? parser : null};
@@ -98,7 +103,11 @@ function parseLane(key: string, value: unknown): HostLaneStats {
 		key,
 		host: typeof lane.host === 'string' ? lane.host : key,
 		concurrency: asNumber(lane.concurrency),
-		rate: rate && {requests: asNumber(rate.requests), windowSeconds: asNumber(rate.window_seconds)},
+		rate: rate && {
+			requests: asNumber(rate.requests),
+			windowSeconds: asNumber(rate.window_seconds),
+			spread: rate.spread === true,
+		},
 		queued: asNumber(lane.queued),
 		active: asNumber(lane.active),
 		saturated: lane.saturated === true,
@@ -182,6 +191,36 @@ function formatMs(ms: number): string {
 	return formatInterval(Math.max(1, Math.ceil(ms / 1000)));
 }
 
+/** A rough duration such as `45s`, `12m`, or `3h 20m`. */
+export function formatEta(ms: number): string {
+	const seconds = Math.max(1, Math.round(ms / 1000));
+	if (seconds < 60) return `${seconds}s`;
+
+	const minutes = Math.round(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+
+	const hours = Math.floor(minutes / 60);
+	const remainder = minutes % 60;
+	return remainder === 0 ? `${hours}h` : `${hours}h ${remainder}m`;
+}
+
+/**
+ * A lower-bound guess at when the last waiting request starts, once any pause or backoff ends.
+ * Spread lanes start one request per window / requests; others start a batch of `requests` per window.
+ */
+export function laneEtaMs(lane: HostLaneStats, nowMs: number): number | null {
+	const rate = lane.rate;
+	if (!rate || rate.requests <= 0 || lane.queued === 0) return null;
+
+	const windowMs = rate.windowSeconds * 1000;
+	const startMs = Math.max(nowMs, lane.readyAtMs, lane.pausedUntilMs ?? 0);
+	const remainingMs = rate.spread
+		? (lane.queued - 1) * windowMs / rate.requests
+		: (Math.ceil(lane.queued / rate.requests) - 1) * windowMs;
+
+	return startMs - nowMs + remainingMs;
+}
+
 function rateLabel(rate: RateLimit | null): string | null {
 	if (!rate || rate.requests === 0) return null;
 	return `${rate.requests} per ${formatInterval(rate.windowSeconds)}`;
@@ -191,6 +230,7 @@ function HostLane({lane, nowMs}: { lane: HostLaneStats; nowMs: number }) {
 	const paused = lanePaused(lane, nowMs);
 	const backingOff = !paused && laneBackingOff(lane, nowMs);
 	const busy = lane.active > 0 || lane.queued > 0;
+	const etaMs = laneEtaMs(lane, nowMs);
 
 	return (
 		<li className="process">
@@ -205,6 +245,7 @@ function HostLane({lane, nowMs}: { lane: HostLaneStats; nowMs: number }) {
 			<Facts>{[
 				`${lane.active}/${lane.concurrency || '?'} active`,
 				`${lane.queued.toLocaleString()} waiting`,
+				etaMs !== null && `ETA ~${formatEta(etaMs)}`,
 				rateLabel(lane.rate),
 				paused && <Time seconds={lane.pausedUntilMs! / 1000} prefix="Resumes"/>,
 				backingOff && <Time seconds={lane.readyAtMs / 1000} prefix="Ready"/>,
@@ -242,12 +283,11 @@ export function DownloaderRuntime({stats}: { stats: DownloaderStats | null }) {
 	);
 }
 
-function QueueRow({label, queue, activeItemIds}: {
+function QueueRow({label, queue, running}: {
 	label: string;
-	queue: QueueStats;
-	activeItemIds?: readonly number[];
+	queue: Pick<QueueStats, 'queued' | 'itemIds'>;
+	running: readonly number[];
 }) {
-	const running = activeItemIds ?? (queue.activeItemId === null ? [] : [queue.activeItemId]);
 	return (
 		<li className="process">
 			<div className="process-heading">
@@ -283,10 +323,10 @@ export function SessionQueues({queues}: { queues: SessionQueueStats | undefined 
 				<ul className="process-list">
 					{busyParsers.map((queue, index) => (
 						<QueueRow key={queue.parser ?? `unmatched-${index}`} label={queue.parser ?? 'No parser'}
-								  queue={queue}/>
+								  queue={queue} running={queue.activeItemId === null ? [] : [queue.activeItemId]}/>
 					))}
 					{busyImports && <QueueRow label="File imports" queue={queues.imports}
-                                              activeItemIds={queues.imports.activeItemIds}/>}
+                                              running={queues.imports.activeItemIds}/>}
 				</ul>
 			)}
 		</section>

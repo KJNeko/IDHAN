@@ -1,7 +1,8 @@
 import {type FormEvent, useCallback, useEffect, useState} from 'react';
 import {api} from '../../api/client';
-import type {DownloaderSecretValue} from '../../api/types';
+import type {DownloaderOAuthAttempt, DownloaderOAuthProvider, DownloaderSecretValue} from '../../api/types';
 import type {PanelProps} from '../../host/types';
+import {errorText} from './downloaderUi';
 
 export function normalizeSecretDomain(domain: string): string {
 	if (domain.length === 0 || [...'/\\?#@'].some((character) => domain.includes(character))) {
@@ -53,7 +54,7 @@ function SecretEditor({hostname, onSaved, onCancel}: {
 			await api.downloader.setSecrets({[domain]: secrets});
 			onSaved(domain);
 		} catch (caught) {
-			setError(caught instanceof Error ? caught.message : String(caught));
+			setError(errorText(caught));
 		} finally {
 			setBusy(false);
 		}
@@ -116,8 +117,74 @@ function SecretEditor({hostname, onSaved, onCancel}: {
 	);
 }
 
+function OAuthLogin({provider, onSaved}: { provider: DownloaderOAuthProvider; onSaved: (hostname: string) => void }) {
+	const [attempt, setAttempt] = useState<DownloaderOAuthAttempt | null>(null);
+	const [callback, setCallback] = useState('');
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	async function begin() {
+		setBusy(true);
+		setError(null);
+		setCallback('');
+		setAttempt(null);
+		try {
+			setAttempt(await api.downloader.startOAuth(provider.parser));
+		} catch (caught) {
+			setError(errorText(caught));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function complete(event: FormEvent) {
+		event.preventDefault();
+		if (!attempt) return;
+		setBusy(true);
+		setError(null);
+		const callbackUrl = callback.trim();
+		setCallback('');
+		try {
+			const {hostname} = await api.downloader.completeOAuth(attempt.id, callbackUrl);
+			setAttempt(null);
+			onSaved(hostname);
+		} catch (caught) {
+			setError(errorText(caught));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	return <div className="stack">
+		<div className="field-row">
+			<strong>{provider.hostname}</strong>
+			<button type="button" disabled={busy} onClick={() => void begin()}>
+				{attempt ? 'Restart OAuth sign-in' : 'Start OAuth sign-in'}
+			</button>
+		</div>
+		{provider.setup_instructions && <p className="metadata">{provider.setup_instructions}</p>}
+		{attempt && <form className="stack" onSubmit={(event) => void complete(event)}>
+            <a href={attempt.authorization_url} target="_blank" rel="noreferrer">Open provider sign-in</a>
+            <p className="metadata">In the sign-in tab, open the browser’s Network panel and turn on Preserve log before
+                signing in.
+                Copy the full callback URL beginning with <code>{attempt.callback_url}</code> and submit it promptly.
+            </p>
+            <label>
+                Callback URL
+                <input type="password" value={callback} autoComplete="off" spellCheck={false} disabled={busy}
+                       onChange={(event) => setCallback(event.target.value)}/>
+            </label>
+            <div className="field-row">
+                <button type="submit" disabled={busy || !callback.trim()}>Finish OAuth sign-in</button>
+            </div>
+        </form>}
+		{error && <p className="item-error">{error}</p>}
+	</div>;
+}
+
 function DownloaderSecretsPanel({host}: PanelProps) {
 	const [hostnames, setHostnames] = useState<string[] | null>(null);
+	const [providers, setProviders] = useState<DownloaderOAuthProvider[]>([]);
 	const [editing, setEditing] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [editorKey, setEditorKey] = useState(0);
@@ -129,13 +196,14 @@ function DownloaderSecretsPanel({host}: PanelProps) {
 			setError(null);
 		} catch (caught) {
 			if (signal?.aborted) return;
-			setError(caught instanceof Error ? caught.message : String(caught));
+			setError(errorText(caught));
 		}
 	}, []);
 
 	useEffect(() => {
 		const controller = new AbortController();
 		void refresh(controller.signal);
+		api.downloader.oauthProviders(controller.signal).then(setProviders).catch(() => undefined);
 		return () => controller.abort();
 	}, [refresh]);
 
@@ -152,7 +220,7 @@ function DownloaderSecretsPanel({host}: PanelProps) {
 			await api.downloader.setSecrets({[hostname]: null});
 			void refresh();
 		} catch (caught) {
-			host.ui.toast(caught instanceof Error ? caught.message : String(caught), {kind: 'error'});
+			host.ui.toast(errorText(caught), {kind: 'error'});
 		}
 	}
 
@@ -161,6 +229,10 @@ function DownloaderSecretsPanel({host}: PanelProps) {
 			<p className="metadata">Stored values are never sent back. Replacing a host overwrites all of its
 				fields.</p>
 			{error && <p className="item-error">{error}</p>}
+			{providers.length > 0 && <section className="stack">
+                <h3 className="list-heading">OAuth sign-in</h3>
+				{providers.map((provider) => <OAuthLogin key={provider.parser} provider={provider} onSaved={saved}/>)}
+            </section>}
 
 			<h3 className="list-heading">Configured hosts</h3>
 			{hostnames === null && !error && <p className="empty">Loading…</p>}

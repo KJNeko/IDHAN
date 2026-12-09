@@ -8,6 +8,7 @@
 #include "filesystem/PathHelpers.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/downloader/SensitiveQuery.hpp"
+#include "urls/UrlNormalization.hpp"
 
 namespace idhan::db
 {
@@ -546,8 +547,27 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	const SessionUrlID parent,
 	std::string url,
 	Json::Value tags,
-	Json::Value url_import )
+	Json::Value url_import,
+	const bool discard_seen_url )
 {
+	auto spellings {
+		discard_seen_url && url_import.isNull() ? helpers::urlSpellings( url ) : std::vector< std::string > {}
+	};
+	std::optional< DBTransaction > transaction;
+	if ( !spellings.empty() )
+	{
+		transaction.emplace( co_await db.transaction() );
+
+		// Serialize child insertions so concurrent follows cannot both see a URL as new.
+		DBBindings session_bindings;
+		session_bindings.bind( session );
+		co_await transaction
+			->query(
+				"SELECT 1 FROM download_sessions WHERE session_id = $1 FOR NO KEY UPDATE",
+				std::move( session_bindings ) )
+			.result();
+	}
+
 	DBBindings bindings;
 	bindings.bind( session );
 	bindings.bind( parent );
@@ -558,32 +578,39 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 		url_import.isNull() ?
 			std::nullopt :
 			std::optional { Json::writeString( Json::StreamWriterBuilder {}, url_import ) } );
-	const auto rows {
-		co_await db
-			.query(
-				R"SQL(
+	bindings.bind( std::move( spellings ) );
+	std::string sql {
+		R"SQL(
 				WITH parent AS (
-						SELECT session_id, session_url_id
+					SELECT session_id, session_url_id
 					FROM session_urls_status
 					WHERE session_id = $1 AND session_url_id = $2 AND status = 'active'
 				), inserted AS (
-						INSERT INTO session_urls_status (session_id, parent_id, url, tags, url_import)
-						SELECT session_id, session_url_id, $3, $4::jsonb, $5::jsonb
+					INSERT INTO session_urls_status (session_id, parent_id, url, tags, url_import)
+					SELECT session_id, session_url_id, $3, $4::jsonb, $5::jsonb
 					FROM parent
-					WHERE true
+					WHERE $5::jsonb IS NOT NULL OR NOT EXISTS (
+					    SELECT 1
+					    FROM session_urls_status AS seen
+					    WHERE seen.session_id = $1 AND seen.url IS NOT NULL
+					      AND md5(seen.url) = ANY (ARRAY(SELECT md5(spelling) FROM unnest($6::text[]) AS spelling))
+					      AND seen.url = ANY ($6::text[])
+					)
 					ON CONFLICT (parent_id, md5(url), md5(url_import::text)) WHERE url_import IS NOT NULL
 						DO UPDATE SET status = 'pending', finished_at = NULL, error_message = NULL
 						WHERE session_urls_status.status IN ('failed_error', 'canceled')
 					RETURNING session_url_id
 				)
-					SELECT inserted.session_url_id FROM parent LEFT JOIN inserted ON true
-			)SQL",
-				std::move( bindings ) )
-			.rows< std::optional< SessionUrlID > >()
+				SELECT inserted.session_url_id FROM parent LEFT JOIN inserted ON true
+			)SQL"
 	};
+	auto insert { transaction ? transaction->query( std::move( sql ), std::move( bindings ) ) :
+	                            db.query( std::move( sql ), std::move( bindings ) ) };
+	const auto rows { co_await insert.rows< std::optional< SessionUrlID > >() };
 	if ( rows.empty() ) throw std::runtime_error { "The parent download URL is no longer active" };
 
 	const auto [ id ] { rows.row( 0 ) };
+	if ( transaction ) co_await transaction->commit();
 	if ( !id ) co_return std::nullopt;
 
 	co_return PendingDownloadWork {

@@ -54,6 +54,7 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 		std::shared_ptr< downloader::BrowserCookies > browser_cookies {};
 		downloader::ProgressObserver progress {};
 		bool file_download {};
+		bool preserve_user_agent {};
 
 		[[nodiscard]] bool hasHeader( std::string_view name ) const;
 	};

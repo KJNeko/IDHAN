@@ -169,6 +169,7 @@ struct NetworkContext::Transfer
 	Response response;
 	std::unique_ptr< curl_slist, CurlHeaderListDeleter > headers {};
 	std::optional< std::string > user_agent {};
+	bool preserve_user_agent {};
 	std::unique_ptr< CURL, CurlEasyDeleter > easy {};
 	folly::coro::Baton headers_ready {};
 	CURLcode header_result { CURLE_OK };
@@ -265,7 +266,7 @@ struct NetworkContext::HostLane final : folly::AsyncTimeout
 	Clock::time_point last_used {};
 	Clock::duration backoff {};
 
-	HostLane( NetworkContext& context, std::string lane_key, std::string host, const HostLanePolicy lane_policy ) :
+	HostLane( NetworkContext& context, std::string lane_key, std::string host, const HostLanePolicy& lane_policy ) :
 	  AsyncTimeout( context.loop() ),
 	  owner( context ),
 	  key( std::move( lane_key ) ),
@@ -379,7 +380,9 @@ struct NetworkContext::Timer final : folly::AsyncTimeout
 NetworkContext::NetworkContext() : NetworkContext( ConnectionLimits {} )
 {}
 
-NetworkContext::NetworkContext( ConnectionLimits limits ) : m_global( curlGlobal() ), m_connection_limits( limits )
+NetworkContext::NetworkContext( const ConnectionLimits limits ) :
+  m_global( curlGlobal() ),
+  m_connection_limits( limits )
 {
 	if ( limits.per_host < 0 ) throw std::invalid_argument { "Negative per-host connection limit" };
 
@@ -460,7 +463,7 @@ CURLMcode NetworkContext::configure( ConnectionLimits limits )
 	return curl_multi_setopt( m_multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, limits.total );
 }
 
-int NetworkContext::updateSocket( CURL*, curl_socket_t fd, int action, void* data, void* ) noexcept
+int NetworkContext::updateSocket( CURL*, curl_socket_t fd, const int action, void* data, void* ) noexcept
 {
 	auto& self { *static_cast< NetworkContext* >( data ) };
 
@@ -1153,6 +1156,7 @@ std::optional< std::string > NetworkContext::userAgentOverride( std::string_view
 
 std::string NetworkContext::userAgentFor( const Transfer& transfer, const HostLanePolicy& policy ) const
 {
+	if ( transfer.preserve_user_agent && transfer.user_agent ) return *transfer.user_agent;
 	if ( auto configured { userAgentOverride( transfer.hostname ) } ) return std::move( *configured );
 
 	if ( transfer.user_agent ) return *transfer.user_agent;
@@ -1364,6 +1368,7 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
 	transfer->method = std::move( request.method );
 	transfer->body = std::move( request.body );
+	transfer->preserve_user_agent = request.preserve_user_agent;
 	std::vector< std::string > header_lines {};
 	for ( const auto& [ name, value ] : request.headers )
 	{

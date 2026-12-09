@@ -34,6 +34,9 @@ struct KeyRejection
 [[nodiscard]] http::HTTPTask< std::optional< KeyRejection > > verifyApiKey( std::string_view key, db::DBContext& db );
 
 [[nodiscard]] http::RequestValidation apiAuthValidation( db::DBContext& db );
+[[nodiscard]] std::string apiRequestKey(
+	const proxygen::HTTPMessage& message,
+	const http::RequestParameters& parameters );
 
 struct AuthenticationResponse
 {

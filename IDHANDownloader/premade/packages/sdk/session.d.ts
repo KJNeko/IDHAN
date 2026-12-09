@@ -21,6 +21,8 @@ export interface RequestOptions extends FileRequest {
 	responseType: "text";
 	/** Return HTTP error responses to the caller, including a discovery probe's expected 404. */
 	allowHttpErrors?: boolean;
+	/** Prefer the supplied User-Agent for APIs that require a specific client identity. */
+	preserveUserAgent?: boolean;
 }
 
 export type MetadataValue = string | number | boolean | null

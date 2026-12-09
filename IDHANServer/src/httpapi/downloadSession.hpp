@@ -128,6 +128,7 @@ struct SubscriptionStatusResponse
 	std::int64_t next_run_at;
 	std::optional< DownloadSessionID > session_id;
 	bool active;
+	bool pending;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
 	std::vector< RecordID > record_ids;
@@ -141,6 +142,9 @@ struct SubscriptionGroupResponse
 	std::optional< std::string > site_id;
 	std::int64_t interval_seconds;
 	std::int32_t max_running;
+	std::int64_t idle_seconds;
+	//! When the group's idle period after its last run ends, while it is still idling.
+	std::optional< std::int64_t > idle_until;
 	bool enabled;
 	std::vector< SubscriptionStatusResponse > items;
 };
@@ -154,6 +158,9 @@ struct CreateSubscriptionGroupRequest
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::int64_t interval_seconds { 86400 };
 	//! How many subscriptions in the group may run at once.
 	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::int32_t max_running { 2 };
+	//! How long the group stays idle after a run finishes before it starts the next one. Above zero, its
+	//! subscriptions run one at a time. A requested run skips the wait.
+	[[= http::Minimum { 0 }]][ [= http::Maximum { 31536000 }] ] std::int64_t idle_seconds { 0 };
 	bool enabled { true };
 };
 
@@ -169,6 +176,7 @@ struct UpdateSubscriptionGroupRequest
 	std::optional< std::string > site_id;
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > interval_seconds;
 	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::optional< std::int32_t > max_running;
+	[[= http::Minimum { 0 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > idle_seconds;
 	std::optional< bool > enabled;
 };
 
@@ -307,6 +315,44 @@ getDownloaderSessionItem( db::DBContext& db, http::RequestContext context );
 [[= http::Group{"Downloader"}]]
 [[= http::Output< http::ErrorResponse >{503}]]
 http::HTTPTask< http::JsonResult< std::vector< DownloaderGeneratorResponse > > > listDownloaderGenerators();
+
+struct OAuthProviderResponse
+{
+	std::string parser;
+	std::string hostname;
+	std::optional< std::string > setup_instructions;
+};
+
+struct StartOAuthRequest { std::string parser; };
+struct CompleteOAuthRequest { std::string id; std::string callback_url; };
+struct OAuthAttemptResponse { std::string id; std::string authorization_url; std::string callback_url; };
+struct OAuthCompleteResponse { std::string hostname; };
+
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/downloader/oauth/providers"}]]
+[[= http::Group{"Downloader"}]]
+http::HTTPTask< http::JsonResult< std::vector< OAuthProviderResponse > > > listOAuthProviders();
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/oauth/start"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Start a PKCE sign-in for an enabled OAuth parser."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< http::JsonResult< OAuthAttemptResponse > > startDownloaderOAuth(
+	http::RequestContext context, http::JsonBody< StartOAuthRequest > body );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/oauth/complete"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Exchange a provider callback URL for tokens and resume pending downloader work."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{410}]]
+[[= http::Output< http::ErrorResponse >{502}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< http::JsonResult< OAuthCompleteResponse > > completeDownloaderOAuth(
+	http::RequestContext context, http::JsonBody< CompleteOAuthRequest > body );
 
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions"}]]
 [[= http::Group{"Subscriptions"}]]

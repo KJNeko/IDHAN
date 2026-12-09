@@ -60,27 +60,31 @@ export function subscriptionState(subscription: SubscriptionStatus, groupEnabled
 	return {label: 'Scheduled', tone: 'good'};
 }
 
-function IntervalInput({seconds, disabled, onChange}: {
+function IntervalInput({seconds, disabled, minimum = 1, label = 'Interval', onChange}: {
 	seconds: number;
 	disabled?: boolean;
+	minimum?: number;
+	label?: string;
 	onChange: (seconds: number) => void;
 }) {
-	const unit = INTERVAL_UNITS.findLast((entry) => seconds % entry.seconds === 0) ?? INTERVAL_UNITS[0];
-	const [amount, setAmount] = useState(String(Math.max(1, Math.round(seconds / unit.seconds))));
+	const unit = seconds === 0
+		? INTERVAL_UNITS[1]
+		: INTERVAL_UNITS.findLast((entry) => seconds % entry.seconds === 0) ?? INTERVAL_UNITS[0];
+	const [amount, setAmount] = useState(String(Math.max(minimum, Math.round(seconds / unit.seconds))));
 	const [unitSeconds, setUnitSeconds] = useState<number>(unit.seconds);
 
 	function update(nextAmount: string, nextUnit: number) {
 		setAmount(nextAmount);
 		setUnitSeconds(nextUnit);
 		const value = Number(nextAmount);
-		if (Number.isInteger(value) && value > 0) onChange(value * nextUnit);
+		if (Number.isInteger(value) && value >= minimum) onChange(value * nextUnit);
 	}
 
 	return (
 		<span className="field-row">
-            <input type="number" min={1} value={amount} disabled={disabled} aria-label="Interval"
+            <input type="number" min={minimum} value={amount} disabled={disabled} aria-label={label}
 				   onChange={(event) => update(event.target.value, unitSeconds)}/>
-            <select value={unitSeconds} disabled={disabled} aria-label="Interval unit"
+            <select value={unitSeconds} disabled={disabled} aria-label={`${label} unit`}
 					onChange={(event) => update(amount, Number(event.target.value))}>
                 {INTERVAL_UNITS.map((entry) => <option key={entry.seconds}
                                                        value={entry.seconds}>{entry.label}</option>)}
@@ -95,6 +99,7 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 	const [site, setSite] = useState('');
 	const [intervalSeconds, setIntervalSeconds] = useState(86400);
 	const [maxRunning, setMaxRunning] = useState(2);
+	const [idleSeconds, setIdleSeconds] = useState(0);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [open, setOpen] = useState(false);
@@ -115,6 +120,7 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 				site_id: site || null,
 				interval_seconds: intervalSeconds,
 				max_running: maxRunning,
+				idle_seconds: idleSeconds,
 				enabled: true,
 			});
 			setName('');
@@ -166,6 +172,11 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 					<span>Simultaneous checks</span>
 					<input type="number" min={1} max={100} value={maxRunning} disabled={busy}
 						   onChange={(event) => setMaxRunning(Number(event.target.value))}/>
+				</label>
+				<label>
+					<span>Idle between checks</span>
+					<IntervalInput seconds={idleSeconds} minimum={0} label="Idle period" disabled={busy}
+								   onChange={setIdleSeconds}/>
 				</label>
 				<div className="field-row">
 					<button type="submit" disabled={busy || !generator || name.trim().length === 0
@@ -324,9 +335,9 @@ function SubscriptionRow({subscription, groupEnabled, generator, onChanged, host
 		host.selection.set([]);
 	}
 
-	const canCheck = groupEnabled && subscription.enabled && !subscription.active && !busy;
-	const scheduled = !subscription.dead && groupEnabled && subscription.enabled
-		&& !subscription.active && !subscription.run_requested;
+	const checkable = groupEnabled && subscription.enabled && !subscription.active;
+	const canCheck = checkable && !busy;
+	const scheduled = checkable && !subscription.dead && !subscription.run_requested;
 	const records = subscription.record_ids.length;
 	const title = formatParameters(subscription.parameters, generator?.parameters) || 'Default settings';
 	const sessionId = subscription.session_id;
@@ -391,10 +402,13 @@ function GroupDetail({group, generator, onChanged, host}: {
 }) {
 	const [intervalSeconds, setIntervalSeconds] = useState(group.interval_seconds);
 	const [maxRunning, setMaxRunning] = useState(group.max_running);
+	const [idleSeconds, setIdleSeconds] = useState(group.idle_seconds);
 	const [addOpen, setAddOpen] = useState(group.items.length === 0);
 
-	const scheduleChanged = intervalSeconds !== group.interval_seconds || maxRunning !== group.max_running;
-	const scheduleValid = intervalSeconds >= 60 && Number.isInteger(maxRunning) && maxRunning >= 1 && maxRunning <= 100;
+	const scheduleChanged = intervalSeconds !== group.interval_seconds || maxRunning !== group.max_running
+		|| idleSeconds !== group.idle_seconds;
+	const scheduleValid = intervalSeconds >= 60 && Number.isInteger(maxRunning) && maxRunning >= 1 && maxRunning <= 100
+		&& idleSeconds >= 0;
 
 	async function update(label: string, action: () => Promise<void>) {
 		try {
@@ -451,7 +465,8 @@ function GroupDetail({group, generator, onChanged, host}: {
 					void update('Update', () =>
 						api.subscriptions.updateGroup(group.id, {
 							interval_seconds: intervalSeconds,
-							max_running: maxRunning
+							max_running: maxRunning,
+							idle_seconds: idleSeconds
 						}));
 				}}>
 					<label>
@@ -463,6 +478,14 @@ function GroupDetail({group, generator, onChanged, host}: {
 						<input type="number" min={1} max={100} value={maxRunning}
 							   onChange={(event) => setMaxRunning(Number(event.target.value))}/>
 					</label>
+					<label>
+						<span>Idle between checks</span>
+						<IntervalInput seconds={group.idle_seconds} minimum={0} label="Idle period"
+									   onChange={setIdleSeconds}/>
+					</label>
+					{idleSeconds > 0 && <p className="metadata subscription-form-note">The group runs one
+                        subscription at a time and waits this long after each one finishes. Checking a
+                        subscription by hand skips the wait.</p>}
 					<div className="field-row">
 						<button type="submit" disabled={!scheduleChanged || !scheduleValid}>Save schedule</button>
 					</div>
@@ -485,7 +508,7 @@ function SubscriptionsPanel({host}: PanelProps) {
 	const [newGroupId, setNewGroupId] = useState<number | null>(null);
 	const newGroup = useRef<HTMLLIElement>(null);
 	const [error, setError] = useState<string | null>(null);
-	const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const latest = useRef<AbortController | null>(null);
 
 	const refresh = useCallback(async () => {
@@ -516,25 +539,45 @@ function SubscriptionsPanel({host}: PanelProps) {
 		const stop = watchEvents({
 			onOpen: () => void refresh(),
 			onEvent: () => {
-				if (pending.current !== null) return;
-				pending.current = setTimeout(() => {
-					pending.current = null;
+				if (refreshTimer.current !== null) return;
+				refreshTimer.current = setTimeout(() => {
+					refreshTimer.current = null;
 					void refresh();
 				}, REFRESH_DELAY_MS);
 			},
 		}, [EVENT_STREAMS.subscription]);
 		return () => {
 			stop();
-			if (pending.current !== null) {
-				clearTimeout(pending.current);
-				pending.current = null;
+			if (refreshTimer.current !== null) {
+				clearTimeout(refreshTimer.current);
+				refreshTimer.current = null;
 			}
 		};
 	}, [refresh]);
 
+	useEffect(() => {
+		const now = Date.now();
+		let nextCheck = Infinity;
+		for (const group of groups ?? []) {
+			if (!group.enabled) continue;
+			for (const item of group.items) {
+				const dueAt = item.next_run_at * 1000;
+				if (item.enabled && !item.dead && !item.active && !item.pending && dueAt > now) {
+					nextCheck = Math.min(nextCheck, dueAt);
+				}
+			}
+		}
+		if (!Number.isFinite(nextCheck)) return;
+		// The API reports whole seconds, so refresh after the entire due second.
+		const delay = Math.min(nextCheck - now + 1000, 2_147_483_647);
+		const timer = setTimeout(() => void refresh(), delay);
+		return () => clearTimeout(timer);
+	}, [groups, refresh]);
+
 	const orderedGroups = useMemo(() => (groups ?? []).toSorted((left, right) =>
 		Number(right.items.some((item) => item.active)) - Number(left.items.some((item) => item.active))
 		|| Number(right.items.some(isFailing)) - Number(left.items.some(isFailing))), [groups]);
+	const totalPending = (groups ?? []).flatMap((group) => group.items).filter((item) => item.pending).length;
 
 	const newGroupPresent = newGroupId !== null && groups?.some((group) => group.id === newGroupId);
 	useEffect(() => {
@@ -554,6 +597,8 @@ function SubscriptionsPanel({host}: PanelProps) {
 		<div className="panel-body subscriptions">
 			<div className="process-heading">
 				<h3>Subscription groups</h3>
+				{groups !== null && <Badge label={`${totalPending.toLocaleString()} pending`}
+                                           tone={totalPending > 0 ? 'warn' : 'neutral'}/>}
 				<PanelShortcut type="recommended-subscriptions">Recommendations</PanelShortcut>
 			</div>
 			<CreateGroup generators={generators} onCreated={(id) => {
@@ -568,6 +613,7 @@ function SubscriptionsPanel({host}: PanelProps) {
 			<ul className="process-list">
 				{orderedGroups.map((group) => {
 					const open = openIds.has(group.id);
+					const pending = group.items.filter((item) => item.pending).length;
 					const running = group.items.filter((item) => item.active).length;
 					const failing = group.items.filter(isFailing).length;
 					const dead = group.items.filter((item) => item.dead).length;
@@ -582,12 +628,17 @@ function SubscriptionsPanel({host}: PanelProps) {
                                         <strong>{group.name}</strong>
 										{!group.enabled && <Badge label="Paused" tone="neutral"/>}
 										{running > 0 && <Badge label={`${running} running`} tone="active"/>}
+										{pending > 0 &&
+                                            <Badge label={`${pending.toLocaleString()} pending`} tone="warn"/>}
 										{failing > 0 && <Badge label={`${failing} failed last check`} tone="bad"/>}
 										{dead > 0 && <Badge label={`${dead} dead`} tone="neutral"/>}
                                     </span>
 									<Facts>{[
 										`${count.toLocaleString()} ${count === 1 ? 'subscription' : 'subscriptions'}`,
 										`Every ${formatInterval(group.interval_seconds)}`,
+										group.idle_seconds > 0 && `Idle ${formatInterval(group.idle_seconds)} between checks`,
+										group.idle_until !== null &&
+                                        <Time seconds={group.idle_until} prefix="Idle, next start"/>,
 										generator ? generatorLabel(generator) : group.generator,
 										group.site_id,
 									]}</Facts>

@@ -6,7 +6,7 @@ import type {
 	GeneratorParameters,
 	SubscriptionStatus
 } from '../../api/types';
-import {orderSessions, sessionCounts, sessionRecordIds} from './DownloadsPanel';
+import {orderSessions, sessionCounts, sessionHeading, sessionRecordIds, subscriptionsBySession} from './DownloadsPanel';
 import {parseDownloaderStats} from './downloaderStats';
 import {formatInterval, formatRelativeTime} from './downloaderUi';
 import {expandParameterLines} from './generatorParameters';
@@ -19,7 +19,7 @@ const idleSession: DownloadSessionStatus = {
 
 const scheduled: SubscriptionStatus = {
 	id: 4, parameters: {tags: 'cat'}, enabled: true, dead: false, run_requested: false,
-	initial_sync_complete: true, next_run_at: 0, session_id: null, active: false,
+	initial_sync_complete: true, next_run_at: 0, session_id: null, active: false, pending: false,
 	last_finished_at: null, last_error: null, record_ids: [],
 };
 
@@ -59,6 +59,42 @@ describe('download sessions', () => {
 			record_ids: records.map((record_id) => ({record_id, imported_time: null, existing: null})),
 		});
 		expect(sessionRecordIds([item(1, [5, 6]), item(2, [6, 7])])).toEqual([5, 6, 7]);
+	});
+
+	it('names subscription sessions after their parameters, group, and source', () => {
+		const session: DownloadSessionStatus = {
+			...idleSession,
+			id: 12,
+			name: 'Subscription #9 / 0f1e',
+			is_subscription: true
+		};
+		const subscriptions = subscriptionsBySession([{
+			id: 2, name: 'Pixiv artists', generator: 'pixiv:user', site_id: null, interval_seconds: 86400,
+			max_running: 1, idle_seconds: 3600, idle_until: null, enabled: true,
+			items: [
+				{...scheduled, id: 9, session_id: 12, parameters: {id: '123', locale: 'en'}},
+				{...scheduled, id: 10, session_id: null},
+			],
+		}]);
+		const subscription = subscriptions.get(12);
+		const pixiv = {
+			key: 'pixiv:user', parser: 'pixiv', generator: 'user', sites: [],
+			parameters: [
+				{key: 'id', name: 'ID', type: 'string', optional: false},
+				{key: 'locale', name: 'Locale', type: 'string', optional: true},
+			] satisfies DownloaderGeneratorParameter[],
+		};
+
+		expect([...subscriptions.keys()]).toEqual([12]);
+		expect(sessionHeading(session, subscription, [pixiv])).toEqual({
+			title: 'ID: 123 · Locale: en',
+			facts: ['Pixiv artists', 'pixiv · User'],
+		});
+		expect(sessionHeading(session, subscription, [])).toEqual({
+			title: 'id=123 · locale=en',
+			facts: ['Pixiv artists', 'pixiv:user'],
+		});
+		expect(sessionHeading(session, undefined, [pixiv])).toEqual({title: 'Subscription #9 / 0f1e', facts: []});
 	});
 });
 

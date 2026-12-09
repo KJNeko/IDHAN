@@ -20,6 +20,7 @@
 #include "ParserSite.hpp"
 #include "SessionValues.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
+#include "idhan/downloader/OAuthAuthorizationRequired.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/handles/JSMethod.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
@@ -41,6 +42,18 @@ static js::JSValueHandle wrapNative( const std::shared_ptr< JSContext >& context
 	return value;
 }
 
+[[noreturn]] static void throwParserError( const js::JSException& error )
+{
+	if ( error.value().isObject() )
+	{
+		const auto name { js::JSObject::fromValue( error.value().duplicate() )
+		                      .and_then( []( js::JSObject value ) { return value.getProperty( "name" ); } ) };
+		if ( name && name->isString() && name->toString().value_or( "" ) == "OAuthAuthorizationRequired" )
+			throw OAuthAuthorizationRequired {};
+	}
+	throw std::runtime_error { error.describe() };
+}
+
 static folly::coro::Task< js::JSValueHandle > settle(
 	std::shared_ptr< js::IDHANJSRuntime > runtime,
 	js::JSValueHandle value )
@@ -55,8 +68,7 @@ static folly::coro::Task< js::JSValueHandle > settle(
 		throw std::runtime_error { "Parser promise is pending with no native work" };
 
 	auto result { std::move( *promise->settledValue() ) };
-	if ( promise->state() == JS_PROMISE_REJECTED )
-		throw std::runtime_error { js::JSException { std::move( result ) }.describe() };
+	if ( promise->state() == JS_PROMISE_REJECTED ) throwParserError( js::JSException { std::move( result ) } );
 
 	co_return result;
 }
@@ -288,11 +300,17 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 		JSValueConst arguments[] { input.get(), session.get() };
 		const auto started { std::chrono::steady_clock::now() };
 		spdlog::debug( "Calling {}.{}", m_manifest.m_id, method );
-		auto result { co_await settle( m_parser->runtime(), js::requireJS( handler->call( 2, arguments ) ) ) };
+		auto called { handler->call( 2, arguments ) };
+		if ( !called ) throwParserError( called.error() );
+		auto result { co_await settle( m_parser->runtime(), std::move( *called ) ) };
 		spdlog::debug( "{}.{} settled in {} ms", m_manifest.m_id, method, millisecondsSince( started ) );
 		co_return result;
 	}
 	catch ( const folly::OperationCancelled& )
+	{
+		throw;
+	}
+	catch ( const OAuthAuthorizationRequired& )
 	{
 		throw;
 	}

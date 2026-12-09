@@ -167,13 +167,17 @@ enum class DownloadWorkStart
 	DownloadSessionID session,
 	SessionUrlID id,
 	std::vector< std::string > spellings );
+
+//! When requested, a plain follow returns no work when its URL is already in the session.
 [[nodiscard]] runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	DBContext& db,
 	DownloadSessionID session,
 	SessionUrlID parent,
 	std::string url,
 	Json::Value tags,
-	Json::Value url_import );
+	Json::Value url_import,
+	bool discard_seen_url = false );
+
 struct FollowedUrlImport
 {
 	SessionUrlID id;

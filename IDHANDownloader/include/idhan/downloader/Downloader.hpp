@@ -84,6 +84,7 @@ class Downloader
 		std::optional< std::string > site_id = std::nullopt ) const;
 
 	[[nodiscard]] URLIdentity identify( std::string_view url ) const;
+	[[nodiscard]] std::optional< ParserOAuth > oauthFor( std::string_view parser ) const;
 
 	[[nodiscard]] folly::coro::Task< bool > run(
 		std::string url,

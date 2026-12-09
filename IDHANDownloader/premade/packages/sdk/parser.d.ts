@@ -53,6 +53,34 @@ export interface DiscoveryMetadata {
 	readonly method: string;
 }
 
+/** Server-managed refresh-token exchange. Credentials are read from the exact configured hostname. */
+export interface OAuthMetadata {
+	readonly tokenUrl: string;
+	readonly credentialsHost: string;
+	readonly defaultClientId?: string;
+	readonly defaultClientSecret?: string;
+	/** Public, plain-text instructions for configuring this provider's credentials. */
+	readonly setupInstructions?: string;
+	readonly headers?: Readonly<Record<string, string>>;
+	readonly tokenParameters?: Readonly<Record<string, string>>;
+	readonly responseKey?: string;
+	readonly authorization?: {
+		readonly url: string;
+		readonly redirectUri: string;
+		readonly parameters?: Readonly<Record<string, string>>;
+		readonly exchangeParameters?: Readonly<Record<string, string>>;
+		readonly exchangeHeaders?: Readonly<Record<string, string>>;
+		readonly sendState?: boolean;
+		readonly sendRedirectUri?: boolean;
+		readonly sendClientId?: boolean;
+	};
+	readonly md5Timestamp?: {
+		readonly timeHeader: string;
+		readonly hashHeader: string;
+		readonly salt: string;
+	};
+}
+
 /**
  * @parser publishes this object as the default-exported class's static `metadata` property.
  * QuickJS reads module.default.metadata and JSON-serializes that object for IDHAN.
@@ -73,6 +101,8 @@ export interface ParserMetadata {
 		readonly value: string
 	}[];
 	readonly sensitiveQuery?: readonly string[];
+	/** With <parser id>.oauth enabled, the server supplies access_token before starting work. */
+	readonly oauth?: OAuthMetadata;
 }
 
 export interface GeneratorInput<Params> {
