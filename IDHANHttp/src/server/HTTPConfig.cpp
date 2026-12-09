@@ -37,5 +37,12 @@ void HTTPConfig::validate() const
 		throw std::invalid_argument( "HTTP connection receive window is outside the supported range" );
 
 	if ( gzip_level < 0 || gzip_level > 9 ) throw std::invalid_argument( "HTTP gzip level must be between 0 and 9" );
+
+	if ( websocket.max_message_size == 0 || websocket.ping_interval.count() <= 0 )
+		throw std::invalid_argument( "WebSocket message size and ping interval must be positive" );
+
+	const bool keepalive_enabled { keepalive_timeout.count() > 0 };
+	if ( keepalive_enabled && websocket.ping_interval >= keepalive_timeout )
+		throw std::invalid_argument( "WebSocket ping interval must be shorter than the keepalive timeout" );
 }
 } // namespace idhan::http

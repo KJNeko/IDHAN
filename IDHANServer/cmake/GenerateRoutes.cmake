@@ -80,7 +80,7 @@ function(idhan_has_route_annotations TEXT OUTPUT)
 	foreach (ANNOTATION IN LISTS ANNOTATIONS)
 		# Matches qualified or unqualified endpoint annotations, including combined
 		# annotations such as [[= Public{}, = Get{"/health"}]].
-		if (ANNOTATION MATCHES "(\\[${WHITESPACE}*\\[|,)${WHITESPACE}*=${WHITESPACE}*((idhan::)?http::)?(Endpoint|Get|Post)${WHITESPACE}*[{(]")
+		if (ANNOTATION MATCHES "(\\[${WHITESPACE}*\\[|,)${WHITESPACE}*=${WHITESPACE}*((idhan::)?http::)?(Endpoint|Get|Post|WebSocketEndpoint)${WHITESPACE}*[{(]")
 			set(${OUTPUT} TRUE PARENT_SCOPE)
 			return()
 		endif ()

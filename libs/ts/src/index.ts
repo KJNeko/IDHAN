@@ -35,6 +35,9 @@ interface PendingReqeust {
 export class IDHANEventStream {
 	public auth?: Promise<AuthEvent>;
 	public auth_info?: AuthEvent;
+	public readonly ready: Promise<AuthEvent>;
+	private resolveReady!: (auth: AuthEvent) => void;
+
 	private socket: WebSocket;
 	private pending = new Map<string, PendingReqeust>();
 	private readonly client: IDHANClient;
@@ -42,6 +45,9 @@ export class IDHANEventStream {
 
 	constructor(client: IDHANClient) {
 		this.client = client;
+		this.ready = new Promise<AuthEvent>(resolve => {
+			this.resolveReady = resolve;
+		})
 		this.socket = new WebSocket(new URL('/events', client.host));
 
 		this.setupSocket();
@@ -59,10 +65,11 @@ export class IDHANEventStream {
 
 		this.auth.then((auth_status) => {
 			this.auth_info = auth_status;
+			this.resolveReady(auth_status);
 		});
 	}
 
-	private async setupSocket() {
+	private setupSocket() {
 
 		this.socket.onopen = () => {
 			console.log("Socket Opened");
@@ -148,7 +155,7 @@ export class IDHANClient {
 	public api_key?: string;
 	public subscriptions: SubscriptionList;
 	public sessions: SessionList;
-	private event_stream: IDHANEventStream;
+	public event_stream: IDHANEventStream;
 
 	constructor(options: ClientOptions) {
 		this.host = new URL(options.host);

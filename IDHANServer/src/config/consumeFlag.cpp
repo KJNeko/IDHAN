@@ -1,7 +1,5 @@
 #include "consumeFlag.hpp"
 
-#include <boost/uuid/random_generator.hpp>
-#include <boost/uuid/uuid_io.hpp>
 #include <folly/File.h>
 #include <folly/FileUtil.h>
 #include <sys/stat.h>
@@ -12,6 +10,7 @@
 #include <unistd.h>
 
 #include "Config.hpp"
+#include "idhan/runtime/Uuid.hpp"
 
 namespace idhan::config
 {
@@ -61,7 +60,7 @@ static std::expected< void, std::string > resetFileFlag(
 	auto directory { folly::File::makeFile( parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC ) };
 	if ( !directory ) return std::unexpected( "Cannot open recovery configuration directory" );
 
-	const auto temporary { ".idhan-config-" + boost::uuids::to_string( boost::uuids::random_generator {}() ) + ".tmp" };
+	const auto temporary { ".idhan-config-" + Uuid::random().toString() + ".tmp" };
 	const int descriptor {
 		::openat( directory->fd(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600 )
 	};
