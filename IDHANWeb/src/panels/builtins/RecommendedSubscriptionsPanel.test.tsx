@@ -114,4 +114,32 @@ describe('recommended subscriptions', () => {
 			await act(() => root.unmount());
 		}
 	});
+
+	it('creates a group for a recommendation and subscribes in that group', async () => {
+		vi.spyOn(api.subscriptions, 'list').mockResolvedValue([]);
+		vi.spyOn(api.downloader, 'generators').mockResolvedValue([{
+			key: recommendation.generator, parser: 'gelbooru', generator: 'search',
+			sites: [recommendation.site_id], parameters: [],
+		}]);
+		const createGroup = vi.spyOn(api.subscriptions, 'createGroup').mockResolvedValue({id: 11});
+		const add = vi.spyOn(api.subscriptions, 'add').mockResolvedValue({id: 9});
+		vi.spyOn(api.subscriptions, 'recommendations')
+		.mockResolvedValueOnce([recommendation])
+		.mockResolvedValueOnce([]);
+
+		const {view, root} = await renderPanel();
+		try {
+			const form = view.querySelector<HTMLFormElement>('.process form')!;
+			await act(async () => {
+				form.dispatchEvent(new SubmitEvent('submit', {bubbles: true, cancelable: true}));
+			});
+			expect(createGroup).toHaveBeenCalledWith(expect.objectContaining({
+				name: 'gelbooru.com', site_id: recommendation.site_id, interval_seconds: 86400,
+			}));
+			expect(add).toHaveBeenCalledWith(11, {parameters: recommendation.parameters, enabled: true});
+			expect(shown(view)).toEqual([]);
+		} finally {
+			await act(() => root.unmount());
+		}
+	});
 });

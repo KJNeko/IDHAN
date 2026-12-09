@@ -4,7 +4,8 @@ import {parseNewlineUrlList} from './urlList';
 export type RawParameters = Record<string, string>;
 
 export function generatorLabel(generator: DownloaderGenerator): string {
-	return `${generator.parser} · ${generator.generator}`;
+	const name = generator.generator.replace(/[_-]+/g, ' ');
+	return `${generator.parser} · ${name.charAt(0).toUpperCase()}${name.slice(1)}`;
 }
 
 export function defaultParameters(parameters: readonly DownloaderGeneratorParameter[]): RawParameters {
@@ -86,8 +87,17 @@ export function expandParameterLines(
 	return {rows, listKey: list.parameter.key};
 }
 
-export function formatParameters(parameters: GeneratorParameters): string {
-	return Object.entries(parameters).map(([key, value]) => `${key}=${value}`).join(' · ');
+export function formatParameters(
+	parameters: GeneratorParameters,
+	definitions?: readonly DownloaderGeneratorParameter[],
+): string {
+	const entries = Object.entries(parameters);
+	if (definitions) {
+		if (entries.length === 1) return String(entries[0]![1]);
+		return entries.map(([key, value]) => `${definitions.find((definition) => definition.key === key)?.name ?? key}: ${value}`)
+		.join(' · ');
+	}
+	return entries.map(([key, value]) => `${key}=${value}`).join(' · ');
 }
 
 export function GeneratorParameterFields({parameters, values, disabled, multiline, onChange}: {

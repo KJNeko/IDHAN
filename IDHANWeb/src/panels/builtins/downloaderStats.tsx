@@ -17,7 +17,7 @@ export interface SessionQueueStats {
 	queuedItems: number;
 	activeItems: number;
 	incoming: QueueStats;
-	imports: QueueStats;
+	imports: QueueStats & { activeItemIds: number[] };
 	parsers: ParserQueueStats[];
 }
 
@@ -77,12 +77,13 @@ function parseSession(value: unknown): SessionQueueStats | null {
 	if (typeof session.session_id !== 'number') return null;
 
 	const parsers = Array.isArray(session.parser_queues) ? session.parser_queues : [];
+	const imports = asObject(session.import_queue);
 	return {
 		sessionId: session.session_id,
 		queuedItems: asNumber(session.queued_items),
 		activeItems: asNumber(session.active_items),
 		incoming: parseQueue(session.incoming),
-		imports: parseQueue(session.import_queue),
+		imports: {...parseQueue(imports), activeItemIds: asIds(imports.active_item_ids)},
 		parsers: parsers.map((entry) => {
 			const parser = asObject(entry).parser;
 			return {...parseQueue(entry), parser: typeof parser === 'string' ? parser : null};
@@ -241,16 +242,21 @@ export function DownloaderRuntime({stats}: { stats: DownloaderStats | null }) {
 	);
 }
 
-function QueueRow({label, queue}: { label: string; queue: QueueStats }) {
+function QueueRow({label, queue, activeItemIds}: {
+	label: string;
+	queue: QueueStats;
+	activeItemIds?: readonly number[];
+}) {
+	const running = activeItemIds ?? (queue.activeItemId === null ? [] : [queue.activeItemId]);
 	return (
 		<li className="process">
 			<div className="process-heading">
 				<strong className="truncate" title={label}>{label}</strong>
-				<Badge label={queue.activeItemId === null ? 'Waiting' : 'Running'}
-					   tone={queue.activeItemId === null ? 'neutral' : 'active'}/>
+				<Badge label={running.length > 0 ? 'Running' : 'Waiting'}
+					   tone={running.length > 0 ? 'active' : 'neutral'}/>
 			</div>
 			<Facts>{[
-				queue.activeItemId !== null && `Running #${queue.activeItemId}`,
+				running.length > 0 && `Running ${running.map((id) => `#${id}`).join(', ')}`,
 				`${queue.queued.toLocaleString()} queued`,
 				queue.itemIds.length > 0 && `Next #${queue.itemIds[0]}`,
 			]}</Facts>
@@ -263,7 +269,7 @@ export function SessionQueues({queues}: { queues: SessionQueueStats | undefined 
 	if (!queues) return null;
 
 	const busyParsers = queues.parsers.filter((queue) => queue.queued > 0 || queue.activeItemId !== null);
-	const busyImports = queues.imports.queued > 0 || queues.imports.activeItemId !== null;
+	const busyImports = queues.imports.queued > 0 || queues.imports.activeItemIds.length > 0;
 
 	return (
 		<section className="item-attempt">
@@ -279,7 +285,8 @@ export function SessionQueues({queues}: { queues: SessionQueueStats | undefined 
 						<QueueRow key={queue.parser ?? `unmatched-${index}`} label={queue.parser ?? 'No parser'}
 								  queue={queue}/>
 					))}
-					{busyImports && <QueueRow label="File imports" queue={queues.imports}/>}
+					{busyImports && <QueueRow label="File imports" queue={queues.imports}
+                                              activeItemIds={queues.imports.activeItemIds}/>}
 				</ul>
 			)}
 		</section>

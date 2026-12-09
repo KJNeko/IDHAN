@@ -3,8 +3,9 @@ import {createRoot} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {api, watchEvents} from '../../api/client';
 import type {PanelProps} from '../../host/types';
+import {useLayoutStore} from '../../layout/store';
 import {importPanel} from './ImportPanel';
-import {downloadsPanel} from './DownloadsPanel';
+import {downloadsPanel, openSubscriptionDownloads} from './DownloadsPanel';
 
 vi.mock('../../api/client', async importOriginal => {
 	const original = await importOriginal<typeof import('../../api/client')>();
@@ -132,7 +133,6 @@ describe('import storage availability', () => {
 
 	it('blocks URL submissions in the download panel', async () => {
 		const {container} = await mount(storageFetch(() => [{readonly: true}]), downloadsPanel.component);
-		await openSession(container);
 		expect(container.querySelector<HTMLTextAreaElement>('textarea')!.disabled).toBe(true);
 		expect(buttonNamed(container, 'Download URLs').disabled).toBe(true);
 		expect(api.downloadSessions.add).not.toHaveBeenCalled();
@@ -141,7 +141,6 @@ describe('import storage availability', () => {
 	it('rechecks storage before queuing a download URL', async () => {
 		let readonly = false;
 		const {container} = await mount(storageFetch(() => [{readonly}]), downloadsPanel.component);
-		await openSession(container);
 		const textarea = container.querySelector('textarea')!;
 		const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
 		await act(() => {
@@ -155,18 +154,52 @@ describe('import storage availability', () => {
 			submit.click();
 		});
 		expect(api.downloadSessions.add).not.toHaveBeenCalled();
+		expect(api.downloadSessions.create).not.toHaveBeenCalled();
 		expect(container.textContent).toContain('read-only');
+	});
+
+	it('creates a session from pasted URLs and reuses it if the queue request fails', async () => {
+		vi.mocked(api.downloadSessions.add).mockRejectedValueOnce(new Error('Try again')).mockResolvedValueOnce(undefined);
+		const {container} = await mount(storageFetch(() => [{readonly: false}]), downloadsPanel.component);
+		const textarea = container.querySelector('textarea')!;
+		const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+		await act(() => {
+			setValue.call(textarea, 'https://example.test/image.png');
+			textarea.dispatchEvent(new Event('input', {bubbles: true}));
+		});
+		await act(() => buttonNamed(container, 'Download URLs').click());
+		expect(textarea.value).toBe('https://example.test/image.png');
+		await act(() => buttonNamed(container, 'Download URLs').click());
+		expect(api.downloadSessions.create).toHaveBeenCalledOnce();
+		expect(api.downloadSessions.add).toHaveBeenLastCalledWith(1, {urls: ['https://example.test/image.png']});
+		expect(textarea.value).toBe('');
+	});
+
+	it('opens the linked download session with failed items selected', async () => {
+		const store = useLayoutStore.getState();
+		const addPanel = vi.fn().mockReturnValue('downloads-panel');
+		useLayoutStore.setState({addPanel});
+		const session = {
+			id: 3, name: 'Creator downloads', is_subscription: true, active: false,
+			pending: 0, running: 0, completed: 0, failed: 1, canceled: 0, skipped: 0
+		};
+		vi.mocked(api.downloadSessions.list).mockResolvedValue([session]);
+		vi.mocked(api.downloadSessions.get).mockResolvedValue({session, items: []});
+
+		try {
+			const {container} = await mount(storageFetch(() => [{readonly: false}]), downloadsPanel.component);
+			await act(() => openSubscriptionDownloads(session.id, true));
+			expect(addPanel).toHaveBeenCalledWith('downloads');
+			expect(api.downloadSessions.get).toHaveBeenCalledWith(session.id, expect.any(AbortSignal));
+			expect(container.querySelector<HTMLSelectElement>('[aria-label="Filter work items"]')?.value).toBe('failed_error');
+		} finally {
+			useLayoutStore.setState({addPanel: store.addPanel});
+		}
 	});
 });
 
 function buttonNamed(container: HTMLElement, name: string): HTMLButtonElement {
 	return [...container.querySelectorAll('button')].find(button => button.textContent === name)!;
-}
-
-async function openSession(container: HTMLElement) {
-	await act(() => {
-		buttonNamed(container, 'Create session').click();
-	});
 }
 
 describe('import failure reasons', () => {

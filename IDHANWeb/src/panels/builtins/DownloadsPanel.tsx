@@ -1,12 +1,14 @@
 import {type FormEvent, useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {api, EVENT_STREAMS, watchEvents} from '../../api/client';
+import {create} from 'zustand';
+import {api, ApiError, EVENT_STREAMS, watchEvents} from '../../api/client';
 import type {
 	DownloaderGenerator,
-	DownloadSessionError,
 	DownloadSessionItem,
 	DownloadSessionStatus,
+	DownloadSessionWork,
 } from '../../api/types';
 import type {HostApi, PanelProps} from '../../host/types';
+import {useLayoutStore} from '../../layout/store';
 import {DownloaderRuntime, type SessionQueueStats, SessionQueues, useDownloaderStats} from './downloaderStats';
 import {Badge, errorText, Facts, Time} from './downloaderUi';
 import {
@@ -44,6 +46,13 @@ const LIVE_STAGES: Record<string, string> = {
 const REFRESH_DELAY_MS = 750;
 
 type StatusFilter = 'all' | keyof typeof ITEM_STATUS;
+
+const useDownloadTarget = create<{ target: { id: number; filter: StatusFilter } | null }>(() => ({target: null}));
+
+export function openSubscriptionDownloads(id: number, failedOnly: boolean) {
+	const panel = useLayoutStore.getState().addPanel('downloads');
+	if (panel) useDownloadTarget.setState({target: {id, filter: failedOnly ? 'failed_error' : 'all'}});
+}
 
 const SESSION_STATUS = {
 	running: {label: 'Running', tone: 'active', rank: 0},
@@ -116,14 +125,16 @@ function useDebounced(callback: (key: number) => void) {
 	}, []);
 }
 
-function AddWork({session, generators, canImport, checkStorage, onAdded}: {
-	session: DownloadSessionStatus;
+function AddWork({session, generators, storage, onAdded, onCreated}: {
+	session?: DownloadSessionStatus;
 	generators: DownloaderGenerator[];
-	canImport: boolean;
-	checkStorage: () => Promise<boolean>;
-	onAdded: () => void;
+	storage: ReturnType<typeof useImportStorage>;
+	onAdded: (id: number) => void;
+	onCreated?: (id: number) => void;
 }) {
 	const [urls, setUrls] = useState('');
+	const [name, setName] = useState('');
+	const [created, setCreated] = useState<{ id: number; name: string } | null>(null);
 	const [generatorKey, setGeneratorKey] = useState('');
 	const [site, setSite] = useState('');
 	const [values, setValues] = useState<RawParameters>({});
@@ -139,14 +150,25 @@ function AddWork({session, generators, canImport, checkStorage, onAdded}: {
 		setValues(chosen ? defaultParameters(chosen.parameters) : {});
 	}
 
-	async function submit(work: () => Promise<void>) {
+	async function submit(work?: DownloadSessionWork) {
 		setBusy(true);
 		setError(null);
 		try {
-			if (!await checkStorage()) return;
-			await work();
-			onAdded();
+			if (work && !await storage.check()) return;
+			const sessionName = name.trim();
+			let id = session?.id ?? (created?.name === sessionName ? created.id : undefined);
+			if (id === undefined) {
+				({id} = await api.downloadSessions.create(sessionName || undefined));
+				setCreated({id, name: sessionName});
+				onCreated?.(id);
+			}
+			if (work) await api.downloadSessions.add(id, work);
+			if (work?.urls) setUrls('');
+			setCreated(null);
+			setName('');
+			onAdded(id);
 		} catch (caught) {
+			if (!session && caught instanceof ApiError && caught.status === 404) setCreated(null);
 			setError(errorText(caught));
 		} finally {
 			setBusy(false);
@@ -156,29 +178,28 @@ function AddWork({session, generators, canImport, checkStorage, onAdded}: {
 	function submitUrls(event: FormEvent) {
 		event.preventDefault();
 		const list = parseNewlineUrlList(urls);
-		void submit(async () => {
-			await api.downloadSessions.add(session.id, {urls: list});
-			setUrls('');
-		});
+		if (list.length > 0) void submit({urls: list});
 	}
 
 	function submitGenerator(event: FormEvent) {
 		event.preventDefault();
 		if (!generator) return;
-		void submit(async () => {
+		try {
 			const params = parseParameters(generator.parameters, values);
 			const request = {parser: generator.parser, generator: generator.generator, site_id: site || null, params};
-			await api.downloadSessions.add(session.id, {generators: [request]});
-		});
+			void submit({generators: [request]});
+		} catch (caught) {
+			setError(errorText(caught));
+		}
 	}
 
-	const disabled = busy || !canImport;
+	const disabled = busy || !storage.canImport;
 
 	return (
-		<section className="item-attempt">
-			<h3>Add work</h3>
+		<section className="download-entry stack">
+			<h3>{session ? 'Add downloads' : 'New download'}</h3>
 			<form className="stack" onSubmit={submitUrls}>
-                <textarea
+				<textarea
 					value={urls}
 					rows={3}
 					placeholder="One URL per line"
@@ -187,42 +208,53 @@ function AddWork({session, generators, canImport, checkStorage, onAdded}: {
 					onChange={(event) => setUrls(event.target.value)}
 				/>
 				<div className="field-row">
+					{!session && <input value={name} placeholder="Session name (optional)"
+                                        aria-label="Session name (optional)" disabled={busy}
+                                        onChange={(event) => setName(event.target.value)}/>}
 					<button type="submit" disabled={disabled || parseNewlineUrlList(urls).length === 0}>
 						Download URLs
 					</button>
+					{!session && !created && <button type="button" disabled={busy} onClick={() => void submit()}>
+                        Create empty session
+                    </button>}
 				</div>
 			</form>
 
 			{generators.length > 0 && (
-				<form className="stack" onSubmit={submitGenerator}>
-					<div className="field-row">
-						<select value={generatorKey} aria-label="Generator" disabled={disabled}
-								onChange={(event) => chooseGenerator(event.target.value)}>
-							<option value="">Run a generator…</option>
-							{generators.map((entry) => (
-								<option key={entry.key} value={entry.key}>{generatorLabel(entry)}</option>
-							))}
-						</select>
-						{generator && generator.sites.length > 1 && (
-							<select value={site} aria-label="Site" disabled={disabled}
-									onChange={(event) => setSite(event.target.value)}>
-								<option value="">Default site</option>
-								{generator.sites.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+				<details>
+					<summary>Download by search</summary>
+					<form className="stack" onSubmit={submitGenerator}>
+						<div className="field-row">
+							<select value={generatorKey} aria-label="Download source" disabled={disabled}
+									onChange={(event) => chooseGenerator(event.target.value)}>
+								<option value="">Choose a source…</option>
+								{generators.map((entry) => (
+									<option key={entry.key} value={entry.key}>{generatorLabel(entry)}</option>
+								))}
 							</select>
+							{generator && generator.sites.length > 1 && (
+								<select value={site} aria-label="Site" disabled={disabled}
+										onChange={(event) => setSite(event.target.value)}>
+									<option value="">Choose a site…</option>
+									{generator.sites.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+								</select>
+							)}
+						</div>
+						{generator && (
+							<>
+								<GeneratorParameterFields parameters={generator.parameters} values={values}
+														  disabled={disabled} onChange={setValues}/>
+								<div className="field-row">
+									<button type="submit" disabled={disabled || (generator.sites.length > 1 && !site)}>
+										Start download
+									</button>
+								</div>
+							</>
 						)}
-					</div>
-					{generator && (
-						<>
-							<GeneratorParameterFields parameters={generator.parameters} values={values}
-													  disabled={disabled} onChange={setValues}/>
-							<div className="field-row">
-								<button type="submit" disabled={disabled}>Run generator</button>
-							</div>
-						</>
-					)}
-				</form>
+					</form>
+				</details>
 			)}
-			{error && <p className="item-error">{error}</p>}
+			{error && <p className="item-error" role="alert">{error}</p>}
 		</section>
 	);
 }
@@ -424,15 +456,16 @@ function ItemTreeNode({node, context}: { node: ItemNode; context: TreeContext })
 	);
 }
 
-function SessionItems({session, items, liveStages, canImport, onRetried, host}: {
+function SessionItems({session, items, liveStages, canImport, onRetried, host, initialFilter}: {
 	session: DownloadSessionStatus;
 	items: DownloadSessionItem[];
 	liveStages: ReadonlyMap<number, string>;
 	canImport: boolean;
 	onRetried: () => void;
 	host: HostApi;
+	initialFilter: StatusFilter;
 }) {
-	const [filter, setFilter] = useState<StatusFilter>('all');
+	const [filter, setFilter] = useState(initialFilter);
 	const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
 
 	const roots = useMemo(
@@ -474,7 +507,7 @@ function SessionItems({session, items, liveStages, canImport, onRetried, host}: 
 	return (
 		<section className="item-attempt">
 			<div className="process-heading">
-				<h3>Work items</h3>
+				<h3>Download items</h3>
 				<span className="actions">
                     <button type="button" disabled={filter !== 'all' || parentIds.size === 0}
 							onClick={() => setExpanded(new Set(parentIds))}>Expand all</button>
@@ -489,7 +522,9 @@ function SessionItems({session, items, liveStages, canImport, onRetried, host}: 
                     </select>
                 </span>
 			</div>
-			{roots.length === 0 && <p className="empty">No work items.</p>}
+			{roots.length === 0 && <p className="empty">
+				{filter === 'all' ? 'No download items yet.' : 'No download items match this filter.'}
+            </p>}
 			<ul className="process-list">
 				{roots.map((node) => <ItemTreeNode key={node.item.id} node={node} context={context}/>)}
 			</ul>
@@ -497,43 +532,10 @@ function SessionItems({session, items, liveStages, canImport, onRetried, host}: 
 	);
 }
 
-function SessionErrors({session, refreshToken}: { session: DownloadSessionStatus; refreshToken: number }) {
-	const [errors, setErrors] = useState<DownloadSessionError[] | null>(null);
-	const [failure, setFailure] = useState<string | null>(null);
-
-	useEffect(() => {
-		const controller = new AbortController();
-		api.downloadSessions.errors(session.id, controller.signal)
-		.then((listed) => {
-			setErrors(listed);
-			setFailure(null);
-		})
-		.catch((caught: unknown) => {
-			if (!controller.signal.aborted) setFailure(errorText(caught));
-		});
-		return () => controller.abort();
-	}, [session.id, refreshToken]);
-
-	return (
-		<section className="item-attempt">
-			<h3>Errors</h3>
-			{failure && <p className="item-error">{failure}</p>}
-			{errors?.length === 0 && <p className="empty">No failed work.</p>}
-			<ul className="process-list">
-				{errors?.map((entry) => (
-					<li className="process" key={entry.id}>
-						<strong className="truncate" title={entry.url ?? undefined}>
-							{entry.url ?? `Item #${entry.id}`}
-						</strong>
-						{entry.error_message && <p className="item-error">{entry.error_message}</p>}
-					</li>
-				))}
-			</ul>
-		</section>
-	);
-}
-
-function SessionDetail({session, active, queues, refreshToken, liveStages, generators, storage, onChanged, host}: {
+function SessionDetail({
+	                       session, active, queues, refreshToken, liveStages, generators, storage, onChanged, host,
+						   filterRequest
+                       }: {
 	session: DownloadSessionStatus;
 	active: boolean;
 	queues: SessionQueueStats | undefined;
@@ -543,10 +545,10 @@ function SessionDetail({session, active, queues, refreshToken, liveStages, gener
 	storage: ReturnType<typeof useImportStorage>;
 	onChanged: () => void;
 	host: HostApi;
+	filterRequest?: { filter: StatusFilter; version: number };
 }) {
 	const [items, setItems] = useState<DownloadSessionItem[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [showErrors, setShowErrors] = useState(false);
 
 	useEffect(() => {
 		const controller = new AbortController();
@@ -598,23 +600,23 @@ function SessionDetail({session, active, queues, refreshToken, liveStages, gener
 				</button>
 				<button type="button" onClick={() => void rename()}>Rename</button>
 				<button type="button" disabled={active} onClick={() => void remove()}>Delete</button>
-				<button type="button" aria-pressed={showErrors} onClick={() => setShowErrors((shown) => !shown)}>
-					{showErrors ? 'Hide errors' : 'Show errors'}
-				</button>
 			</div>
 
-			{!session.is_subscription && (
-				<AddWork session={session} generators={generators} canImport={storage.canImport}
-						 checkStorage={storage.check} onAdded={onChanged}/>
-			)}
-			<SessionQueues queues={queues}/>
-			{showErrors && <SessionErrors session={session} refreshToken={refreshToken}/>}
 			{error && <p className="item-error">{error}</p>}
-			{items === null && !error && <p className="empty">Loading work items…</p>}
+			{items === null && !error && <p className="empty">Loading download items…</p>}
 			{items !== null && (
-				<SessionItems session={session} items={items} liveStages={liveStages} canImport={storage.canImport}
+				<SessionItems key={filterRequest?.version ?? 0} initialFilter={filterRequest?.filter ?? 'all'}
+							  session={session} items={items} liveStages={liveStages} canImport={storage.canImport}
 							  onRetried={onChanged} host={host}/>
 			)}
+			{!session.is_subscription && <details>
+                <summary>Add to this session</summary>
+                <AddWork session={session} generators={generators} storage={storage} onAdded={onChanged}/>
+            </details>}
+			{queues && <details>
+                <summary>Queue details</summary>
+                <SessionQueues queues={queues}/>
+            </details>}
 		</div>
 	);
 }
@@ -625,18 +627,30 @@ function DownloadsPanel({host}: PanelProps) {
 	const [showSubscriptions, setShowSubscriptions] = useState(true);
 	const [generators, setGenerators] = useState<DownloaderGenerator[]>([]);
 	const [openIds, setOpenIds] = useState<ReadonlySet<number>>(new Set());
+	const target = useDownloadTarget((state) => state.target);
+	const [filterRequest, setFilterRequest] = useState<{
+		id: number;
+		filter: StatusFilter;
+		version: number
+	} | null>(null);
+	const targetRow = useRef<HTMLLIElement>(null);
+	const latestList = useRef<AbortController | null>(null);
 	const [refreshTokens, setRefreshTokens] = useState<ReadonlyMap<number, number>>(new Map());
 	const [liveStages, setLiveStages] = useState<ReadonlyMap<number, ReadonlyMap<number, string>>>(new Map());
-	const [newName, setNewName] = useState('');
 	const [error, setError] = useState<string | null>(null);
 	const stats = useDownloaderStats();
 
 	const refreshList = useCallback(async () => {
+		latestList.current?.abort();
+		const request = new AbortController();
+		latestList.current = request;
 		try {
-			setSessions(await api.downloadSessions.list(showSubscriptions));
+			const listed = await api.downloadSessions.list(showSubscriptions, request.signal);
+			if (request.signal.aborted) return;
+			setSessions(listed);
 			setError(null);
 		} catch (caught) {
-			setError(errorText(caught));
+			if (!request.signal.aborted) setError(errorText(caught));
 		}
 	}, [showSubscriptions]);
 
@@ -649,7 +663,22 @@ function DownloadsPanel({host}: PanelProps) {
 
 	useEffect(() => {
 		void refreshList();
+		return () => latestList.current?.abort();
 	}, [refreshList]);
+
+	useEffect(() => {
+		if (!target) return;
+		useDownloadTarget.setState({target: null});
+		setShowSubscriptions(true);
+		setOpenIds((current) => new Set(current).add(target.id));
+		setFilterRequest((current) => ({...target, version: (current?.version ?? 0) + 1}));
+		if (showSubscriptions) void refreshList();
+	}, [target, showSubscriptions, refreshList]);
+
+	const targetPresent = filterRequest !== null && sessions?.some((session) => session.id === filterRequest.id);
+	useEffect(() => {
+		if (targetPresent) targetRow.current?.scrollIntoView?.({block: 'nearest'});
+	}, [filterRequest, targetPresent]);
 
 	useEffect(() => {
 		const controller = new AbortController();
@@ -683,18 +712,6 @@ function DownloadsPanel({host}: PanelProps) {
 		},
 	}, [EVENT_STREAMS.item]), [scheduleList, scheduleSession]);
 
-	async function createSession(event: FormEvent) {
-		event.preventDefault();
-		try {
-			const created = await api.downloadSessions.create(newName.trim() || undefined);
-			setNewName('');
-			setOpenIds((current) => new Set(current).add(created.id));
-			await refreshList();
-		} catch (caught) {
-			host.ui.toast(`Could not create the session: ${errorText(caught)}`, {kind: 'error'});
-		}
-	}
-
 	function toggle(sessionId: number, open: boolean) {
 		setOpenIds((current) => {
 			const next = new Set(current);
@@ -715,27 +732,34 @@ function DownloadsPanel({host}: PanelProps) {
 
 	return (
 		<div className="panel-body downloads">
-			<form className="field-row" onSubmit={(event) => void createSession(event)}>
-				<input value={newName} placeholder="New session name" aria-label="New session name"
-					   onChange={(event) => setNewName(event.target.value)}/>
-				<button type="submit">Create session</button>
+			<ImportStorageNotice storage={storage}/>
+			<AddWork generators={generators} storage={storage} onAdded={changed}
+					 onCreated={(id) => {
+						 setOpenIds((current) => new Set(current).add(id));
+						 changed(id);
+					 }}/>
+			<div className="process-heading">
+				<h3>Download sessions</h3>
 				<label className="check">
 					<input type="checkbox" checked={showSubscriptions}
 						   onChange={(event) => setShowSubscriptions(event.target.checked)}/>
 					Subscription sessions
 				</label>
-			</form>
-			<ImportStorageNotice storage={storage}/>
-			<DownloaderRuntime stats={stats}/>
+			</div>
 			{error && <p className="item-error">{error}</p>}
 			{sessions === null && !error && <p className="empty">Loading sessions…</p>}
 			{sessions?.length === 0 && <p className="empty">No download sessions.</p>}
+			<details className="event">
+				<summary>Downloader diagnostics</summary>
+				<DownloaderRuntime stats={stats}/>
+			</details>
 
 			<ul className="process-list">
 				{ordered.map(({session, active, status}) => {
 					const open = openIds.has(session.id);
 					return (
-						<li className="event" key={session.id}>
+						<li className="event" key={session.id}
+						    ref={filterRequest?.id === session.id ? targetRow : undefined}>
 							<details open={open} onToggle={(event) => toggle(session.id, event.currentTarget.open)}>
 								<summary>
                                     <span className="summary-title">
@@ -751,6 +775,7 @@ function DownloadsPanel({host}: PanelProps) {
 										active={active}
 										queues={liveSessions?.get(session.id)}
 										refreshToken={refreshTokens.get(session.id) ?? 0}
+										filterRequest={filterRequest?.id === session.id ? filterRequest : undefined}
 										liveStages={liveStages.get(session.id) ?? emptyStages}
 										generators={generators}
 										storage={storage}

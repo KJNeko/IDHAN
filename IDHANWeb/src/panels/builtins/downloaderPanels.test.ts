@@ -70,9 +70,10 @@ describe('subscriptions', () => {
 
 	it('reports dead, disabled, queued, and failing subscriptions', () => {
 		expect(subscriptionState({...scheduled, dead: true}).label).toBe('Dead');
-		expect(subscriptionState({...scheduled, enabled: false}).label).toBe('Disabled');
+		expect(subscriptionState({...scheduled, enabled: false}).label).toBe('Paused');
+		expect(subscriptionState({...scheduled, enabled: false}, false).label).toBe('Paused by group');
 		expect(subscriptionState({...scheduled, run_requested: true}).label).toBe('Queued');
-		expect(subscriptionState({...scheduled, last_error: 'HTTP 503'}).label).toBe('Error');
+		expect(subscriptionState({...scheduled, last_error: 'HTTP 503'}).label).toBe('Last check failed');
 		expect(subscriptionState(scheduled).label).toBe('Scheduled');
 	});
 

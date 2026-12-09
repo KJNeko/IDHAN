@@ -20,7 +20,7 @@ describe('downloader stats', () => {
 			queued_items: 12,
 			active_items: 2,
 			incoming: {queued: 0, item_ids: []},
-			import_queue: {queued: 2, item_ids: [40, 41], active_item_id: 39},
+			import_queue: {queued: 0, item_ids: [], active_item_ids: [39, 40]},
 			parser_queues: [{parser: 'e621', queued: 10, item_ids: [10, 11], active_item_id: 9}],
 		}, {queued_items: 1}],
 		network: {
@@ -46,7 +46,7 @@ describe('downloader stats', () => {
 
 		const session = stats.sessions.get(7)!;
 		expect(session.parsers).toEqual([{parser: 'e621', queued: 10, itemIds: [10, 11], activeItemId: 9}]);
-		expect(session.imports.activeItemId).toBe(39);
+		expect(session.imports.activeItemIds).toEqual([39, 40]);
 
 		expect(stats.lanes.map((entry) => entry.host)).toEqual(['e621.net', 'idle.test']);
 		expect(stats.lanes[0]!.rate).toEqual({requests: 1, windowSeconds: 2});

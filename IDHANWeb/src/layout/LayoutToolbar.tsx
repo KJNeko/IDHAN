@@ -8,7 +8,7 @@ const PANEL_GROUPS = [
 	{title: 'Browse', types: ['search', 'grid', 'compact-grid', 'media-viewer']},
 	{title: 'Record details', types: ['record-info', 'file-relationships', 'tag-editor', 'url-list', 'notes']},
 	{title: 'Tags', types: ['tag-domain-manager', 'tag-relationships']},
-	{title: 'Import', types: ['import', 'advanced-import', 'downloads', 'subscriptions']},
+	{title: 'Import', types: ['import', 'advanced-import', 'downloads', 'subscriptions', 'recommended-subscriptions']},
 	{title: 'Embeddings', types: ['embedding-search', 'embedding-compare', 'embeddings']},
 	{
 		title: 'Administration',

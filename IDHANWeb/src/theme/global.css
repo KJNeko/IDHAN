@@ -507,6 +507,16 @@ details.event > summary {
     margin-top: .75rem;
 }
 
+.download-entry {
+    padding: .65rem;
+    border: 1px solid var(--border);
+    border-radius: .4rem;
+}
+
+.subscription-form-note {
+    grid-column: 1 / -1;
+}
+
 .process-list > li:hover,
 .session-items > li:hover {
     background: color-mix(in srgb, CanvasText 3%, Canvas);

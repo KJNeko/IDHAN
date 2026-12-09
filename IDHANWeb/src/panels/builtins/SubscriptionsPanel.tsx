@@ -3,12 +3,13 @@ import {api, ApiError, EVENT_STREAMS, watchEvents} from '../../api/client';
 import type {
 	DownloaderGenerator,
 	DownloaderGeneratorParameter,
-	DownloadSessionError,
 	GeneratorParameters,
 	SubscriptionGroup,
 	SubscriptionStatus,
 } from '../../api/types';
 import type {HostApi, PanelProps} from '../../host/types';
+import {PanelShortcut} from '../PanelShortcut';
+import {openSubscriptionDownloads} from './DownloadsPanel';
 import {Badge, errorText, Facts, formatInterval, Time} from './downloaderUi';
 import {
 	defaultParameters,
@@ -34,15 +35,19 @@ export function isFailing(subscription: SubscriptionStatus): boolean {
 	return !subscription.dead && subscription.last_error !== null;
 }
 
-export function subscriptionState(subscription: SubscriptionStatus): { label: string; tone: string } {
+export function subscriptionState(subscription: SubscriptionStatus, groupEnabled = true): {
+	label: string;
+	tone: string
+} {
 	if (subscription.active) return {
 		label: subscription.initial_sync_complete ? 'Checking' : 'Syncing',
 		tone: 'active'
 	};
+	if (!groupEnabled) return {label: 'Paused by group', tone: 'neutral'};
+	if (!subscription.enabled) return {label: 'Paused', tone: 'neutral'};
 	if (subscription.dead) return {label: 'Dead', tone: 'neutral'};
-	if (!subscription.enabled) return {label: 'Disabled', tone: 'neutral'};
 	if (subscription.run_requested) return {label: 'Queued', tone: 'warn'};
-	if (subscription.last_error) return {label: 'Error', tone: 'bad'};
+	if (subscription.last_error) return {label: 'Last check failed', tone: 'bad'};
 	return {label: 'Scheduled', tone: 'good'};
 }
 
@@ -75,7 +80,7 @@ function IntervalInput({seconds, disabled, onChange}: {
 	);
 }
 
-function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[]; onCreated: () => void }) {
+function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[]; onCreated: (id: number) => void }) {
 	const [name, setName] = useState('');
 	const [generatorKey, setGeneratorKey] = useState('');
 	const [site, setSite] = useState('');
@@ -83,17 +88,18 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 	const [maxRunning, setMaxRunning] = useState(2);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [open, setOpen] = useState(false);
 
 	const generator = generators.find((entry) => entry.key === generatorKey);
 
 	async function submit(event: FormEvent) {
 		event.preventDefault();
-		if (!generator) return;
+		if (!generator || (generator.sites.length > 1 && !site)) return;
 
 		setBusy(true);
 		setError(null);
 		try {
-			await api.subscriptions.createGroup({
+			const {id} = await api.subscriptions.createGroup({
 				name: name.trim(),
 				parser: generator.parser,
 				generator: generator.generator,
@@ -103,7 +109,8 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 				enabled: true,
 			});
 			setName('');
-			onCreated();
+			setOpen(false);
+			onCreated(id);
 		} catch (caught) {
 			setError(errorText(caught));
 		} finally {
@@ -112,15 +119,17 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 	}
 
 	return (
-		<details className="event">
-			<summary><strong>New group</strong></summary>
+		<details className="event" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+			<summary><strong>Set up a subscription group</strong></summary>
 			<form className="form-grid item-history" onSubmit={(event) => void submit(event)}>
+				<p className="metadata subscription-form-note">Subscriptions in a group share a source and check
+					schedule.</p>
 				<label>
 					<span>Name</span>
 					<input value={name} disabled={busy} onChange={(event) => setName(event.target.value)}/>
 				</label>
 				<label>
-					<span>Generator</span>
+					<span>Source</span>
 					<select value={generatorKey} disabled={busy} onChange={(event) => {
 						setGeneratorKey(event.target.value);
 						setSite('');
@@ -135,7 +144,7 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 					<label>
 						<span>Site</span>
 						<select value={site} disabled={busy} onChange={(event) => setSite(event.target.value)}>
-							<option value="">Default</option>
+							<option value="">Choose a site…</option>
 							{generator.sites.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
 						</select>
 					</label>
@@ -145,12 +154,13 @@ function CreateGroup({generators, onCreated}: { generators: DownloaderGenerator[
 					<IntervalInput seconds={intervalSeconds} disabled={busy} onChange={setIntervalSeconds}/>
 				</label>
 				<label>
-					<span>Run at once</span>
+					<span>Simultaneous checks</span>
 					<input type="number" min={1} max={100} value={maxRunning} disabled={busy}
 						   onChange={(event) => setMaxRunning(Number(event.target.value))}/>
 				</label>
 				<div className="field-row">
-					<button type="submit" disabled={busy || !generator || name.trim().length === 0}>Create group
+					<button type="submit" disabled={busy || !generator || name.trim().length === 0
+						|| (generator.sites.length > 1 && !site)}>Create group and continue
 					</button>
 				</div>
 				{error && <p className="item-error">{error}</p>}
@@ -255,13 +265,13 @@ function AddSubscription({group, generator, onAdded}: {
 	return (
 		<form className="item-attempt stack" onSubmit={(event) => void submit(event)}>
 			<h3>Add subscription</h3>
-			<p className="metadata">Put several values on separate lines in one field to add a subscription for
-				each.</p>
+			{generator.parameters.some((parameter) => parameter.type !== 'integer') &&
+                <p className="metadata">To add multiple subscriptions, enter one value per line in a single field.</p>}
 			<GeneratorParameterFields parameters={generator.parameters} values={values} disabled={busy} multiline
 									  onChange={setValues}/>
 			<div className="field-row">
 				<button type="submit" disabled={busy}>
-					{lineCount > 1 ? `Add ${lineCount} subscriptions` : 'Add'}
+					{lineCount > 1 ? `Add ${lineCount} subscriptions` : 'Add subscription'}
 				</button>
 			</div>
 			{error && <p className="item-error">{error}</p>}
@@ -274,50 +284,25 @@ function AddSubscription({group, generator, onAdded}: {
 	);
 }
 
-function SubscriptionErrors({subscriptionId}: { subscriptionId: number }) {
-	const [errors, setErrors] = useState<DownloadSessionError[] | null>(null);
-	const [failure, setFailure] = useState<string | null>(null);
-
-	useEffect(() => {
-		const controller = new AbortController();
-		api.subscriptions.errors(subscriptionId, controller.signal)
-		.then(setErrors)
-		.catch((caught: unknown) => {
-			if (!controller.signal.aborted) setFailure(errorText(caught));
-		});
-		return () => controller.abort();
-	}, [subscriptionId]);
-
-	if (failure) return <p className="item-error">{failure}</p>;
-	if (errors === null) return <p className="empty">Loading errors…</p>;
-	if (errors.length === 0) return <p className="empty">No failed work in the current session.</p>;
-
-	return (
-		<ul className="session-items">
-			{errors.map((entry) => (
-				<li key={entry.id}>
-					<span className="truncate" title={entry.url ?? undefined}>{entry.url ?? `Item #${entry.id}`}</span>
-					{entry.error_message && <p className="item-error">{entry.error_message}</p>}
-				</li>
-			))}
-		</ul>
-	);
-}
-
-function SubscriptionRow({subscription, onChanged, host}: {
+function SubscriptionRow({subscription, groupEnabled, generator, onChanged, host}: {
 	subscription: SubscriptionStatus;
+	groupEnabled: boolean;
+	generator: DownloaderGenerator | undefined;
 	onChanged: () => void;
 	host: HostApi;
 }) {
-	const [showErrors, setShowErrors] = useState(false);
-	const state = subscriptionState(subscription);
+	const [busy, setBusy] = useState(false);
+	const state = subscriptionState(subscription, groupEnabled);
 
 	async function act(label: string, action: () => Promise<void>) {
+		setBusy(true);
 		try {
 			await action();
 			onChanged();
 		} catch (caught) {
 			host.ui.toast(`${label} failed: ${errorText(caught)}`, {kind: 'error'});
+		} finally {
+			setBusy(false);
 		}
 	}
 
@@ -330,9 +315,12 @@ function SubscriptionRow({subscription, onChanged, host}: {
 		host.selection.set([]);
 	}
 
-	const scheduled = !subscription.dead && subscription.enabled && !subscription.active;
+	const canCheck = groupEnabled && subscription.enabled && !subscription.active && !busy;
+	const scheduled = !subscription.dead && groupEnabled && subscription.enabled
+		&& !subscription.active && !subscription.run_requested;
 	const records = subscription.record_ids.length;
-	const title = formatParameters(subscription.parameters) || 'No parameters';
+	const title = formatParameters(subscription.parameters, generator?.parameters) || 'Default settings';
+	const sessionId = subscription.session_id;
 
 	return (
 		<li className="process">
@@ -341,44 +329,47 @@ function SubscriptionRow({subscription, onChanged, host}: {
 				<Badge label={state.label} tone={state.tone}/>
 			</div>
 			<Facts>{[
-				`#${subscription.id}`,
 				scheduled && <Time seconds={subscription.next_run_at} prefix="Next check"/>,
 				subscription.last_finished_at !== null &&
-                <Time seconds={subscription.last_finished_at} prefix="Last ran"/>,
-				!subscription.initial_sync_complete && 'Initial sync pending',
-				subscription.session_id !== null && `Session #${subscription.session_id}`,
+                <Time seconds={subscription.last_finished_at} prefix="Last checked"/>,
+				!subscription.active && !subscription.initial_sync_complete && 'First sync pending',
 			]}</Facts>
-			{subscription.last_error && <p className="item-error">{subscription.last_error}</p>}
+			{subscription.last_error && <p className="item-error">
+				{state.tone === 'bad' ? '' : 'Last check failed. '}{subscription.last_error}
+            </p>}
 			<div className="field-row">
-				<button type="button" disabled={subscription.active}
+				<button type="button" disabled={!canCheck || subscription.run_requested}
 						onClick={() => void act('Check', () => api.subscriptions.run(subscription.id, false))}>
-					Check now
+					{subscription.run_requested ? 'Check queued' : subscription.dead && canCheck ? 'Resume and check' : 'Check now'}
 				</button>
-				<button type="button" disabled={subscription.active}
-						title="Walk the full history instead of stopping at known posts"
-						onClick={() => void act('Sync', () => api.subscriptions.run(subscription.id, true))}>
-					Full sync
-				</button>
-				<button type="button"
-						onClick={() => void act('Update', () =>
-							api.subscriptions.update(subscription.id, {enabled: !subscription.enabled}))}>
-					{subscription.enabled ? 'Disable' : 'Enable'}
-				</button>
-				<button type="button" disabled={records === 0} onClick={showRecords}>
-					{records.toLocaleString()} records
-				</button>
-				<button type="button" aria-pressed={showErrors} onClick={() => setShowErrors((shown) => !shown)}>
-					Errors
-				</button>
-				<button type="button" disabled={subscription.active} onClick={() => {
-					if (window.confirm('Delete this subscription? Imported records are kept.')) {
-						void act('Delete', () => api.subscriptions.remove(subscription.id));
-					}
-				}}>
-					Delete
-				</button>
+				{records > 0 &&
+                    <button type="button" onClick={showRecords}>View files ({records.toLocaleString()})</button>}
+				{sessionId !== null && <button type="button"
+                                               onClick={() => openSubscriptionDownloads(sessionId, Boolean(subscription.last_error))}>
+					{subscription.last_error ? 'View failed downloads' : 'View downloads'}
+                </button>}
 			</div>
-			{showErrors && <SubscriptionErrors subscriptionId={subscription.id}/>}
+			<details>
+				<summary>Manage subscription</summary>
+				<div className="field-row">
+					<button type="button" disabled={!canCheck}
+							onClick={() => void act('Sync', () => api.subscriptions.run(subscription.id, true))}>
+						Sync full history
+					</button>
+					{groupEnabled && <button type="button" disabled={busy}
+                                             onClick={() => void act('Update', () =>
+												 api.subscriptions.update(subscription.id, {enabled: !subscription.enabled}))}>
+						{subscription.enabled ? 'Pause checks' : 'Resume checks'}
+                    </button>}
+					<button type="button" disabled={subscription.active || busy} onClick={() => {
+						if (window.confirm('Delete this subscription and its download history? Imported files are kept.')) {
+							void act('Delete', () => api.subscriptions.remove(subscription.id));
+						}
+					}}>
+						Delete subscription
+					</button>
+				</div>
+			</details>
 		</li>
 	);
 }
@@ -391,6 +382,7 @@ function GroupDetail({group, generator, onChanged, host}: {
 }) {
 	const [intervalSeconds, setIntervalSeconds] = useState(group.interval_seconds);
 	const [maxRunning, setMaxRunning] = useState(group.max_running);
+	const [addOpen, setAddOpen] = useState(group.items.length === 0);
 
 	const scheduleChanged = intervalSeconds !== group.interval_seconds || maxRunning !== group.max_running;
 	const scheduleValid = intervalSeconds >= 60 && Number.isInteger(maxRunning) && maxRunning >= 1 && maxRunning <= 100;
@@ -416,55 +408,63 @@ function GroupDetail({group, generator, onChanged, host}: {
 	}
 
 	const ordered = group.items.toSorted((left, right) =>
-		Number(isFailing(right)) - Number(isFailing(left))
-		|| Number(right.active) - Number(left.active)
+		Number(right.active) - Number(left.active)
+		|| Number(isFailing(right)) - Number(isFailing(left))
+		|| Number(right.run_requested) - Number(left.run_requested)
 		|| left.id - right.id);
 
 	return (
 		<div className="item-history">
-			<div className="field-row">
-				<button type="button"
-						onClick={() => void update('Update', () =>
-							api.subscriptions.updateGroup(group.id, {enabled: !group.enabled}))}>
-					{group.enabled ? 'Disable group' : 'Enable group'}
-				</button>
-				<button type="button" onClick={rename}>Rename</button>
-				<button type="button" onClick={remove}>Delete group</button>
-			</div>
-			<form className="form-grid" onSubmit={(event) => {
-				event.preventDefault();
-				void update('Update', () =>
-					api.subscriptions.updateGroup(group.id, {
-						interval_seconds: intervalSeconds,
-						max_running: maxRunning
-					}));
-			}}>
-				<label>
-					<span>Check every</span>
-					<IntervalInput seconds={group.interval_seconds} onChange={setIntervalSeconds}/>
-				</label>
-				<label>
-					<span>Run at once</span>
-					<input type="number" min={1} max={100} value={maxRunning}
-						   onChange={(event) => setMaxRunning(Number(event.target.value))}/>
-				</label>
+			{!group.enabled && <div className="field-row">
+                <span className="metadata">Scheduled checks for this group are paused.</span>
+                <button type="button" onClick={() => void update('Resume', () =>
+					api.subscriptions.updateGroup(group.id, {enabled: true}))}>Resume group
+                </button>
+            </div>}
+			<details open={addOpen} onToggle={(event) => setAddOpen(event.currentTarget.open)}>
+				<summary>{ordered.length === 0 ? 'Add your first subscription' : 'Add a subscription'}</summary>
+				<AddSubscription key={generator?.key ?? 'unavailable'} group={group} generator={generator}
+								 onAdded={onChanged}/>
+			</details>
+			<details>
+				<summary>Group settings</summary>
 				<div className="field-row">
-					<button type="submit" disabled={!scheduleChanged || !scheduleValid}>Save schedule</button>
+					<button type="button"
+							onClick={() => void update('Update', () =>
+								api.subscriptions.updateGroup(group.id, {enabled: !group.enabled}))}>
+						{group.enabled ? 'Pause group' : 'Resume group'}
+					</button>
+					<button type="button" onClick={rename}>Rename</button>
+					<button type="button" onClick={remove}>Delete group</button>
 				</div>
-			</form>
-
-			<AddSubscription group={group} generator={generator} onAdded={onChanged}/>
-
-			<section className="item-attempt">
-				<h3>Subscriptions</h3>
-				{ordered.length === 0 && <p className="empty">No subscriptions in this group.</p>}
-				<ul className="process-list">
-					{ordered.map((subscription) => (
-						<SubscriptionRow key={subscription.id} subscription={subscription} onChanged={onChanged}
-										 host={host}/>
-					))}
-				</ul>
-			</section>
+				<form className="form-grid" onSubmit={(event) => {
+					event.preventDefault();
+					void update('Update', () =>
+						api.subscriptions.updateGroup(group.id, {
+							interval_seconds: intervalSeconds,
+							max_running: maxRunning
+						}));
+				}}>
+					<label>
+						<span>Check every</span>
+						<IntervalInput seconds={group.interval_seconds} onChange={setIntervalSeconds}/>
+					</label>
+					<label>
+						<span>Simultaneous checks</span>
+						<input type="number" min={1} max={100} value={maxRunning}
+							   onChange={(event) => setMaxRunning(Number(event.target.value))}/>
+					</label>
+					<div className="field-row">
+						<button type="submit" disabled={!scheduleChanged || !scheduleValid}>Save schedule</button>
+					</div>
+				</form>
+			</details>
+			{ordered.length > 0 && <ul className="process-list">
+				{ordered.map((subscription) => (
+					<SubscriptionRow key={subscription.id} subscription={subscription} groupEnabled={group.enabled}
+									 generator={generator} onChanged={onChanged} host={host}/>
+				))}
+            </ul>}
 		</div>
 	);
 }
@@ -473,15 +473,23 @@ function SubscriptionsPanel({host}: PanelProps) {
 	const [groups, setGroups] = useState<SubscriptionGroup[] | null>(null);
 	const [generators, setGenerators] = useState<DownloaderGenerator[]>([]);
 	const [openIds, setOpenIds] = useState<ReadonlySet<number>>(new Set());
+	const [newGroupId, setNewGroupId] = useState<number | null>(null);
+	const newGroup = useRef<HTMLLIElement>(null);
 	const [error, setError] = useState<string | null>(null);
 	const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const latest = useRef<AbortController | null>(null);
 
 	const refresh = useCallback(async () => {
+		latest.current?.abort();
+		const request = new AbortController();
+		latest.current = request;
 		try {
-			setGroups(await api.subscriptions.list());
+			const listed = await api.subscriptions.list(request.signal);
+			if (request.signal.aborted) return;
+			setGroups(listed);
 			setError(null);
 		} catch (caught) {
-			setError(errorText(caught));
+			if (!request.signal.aborted) setError(errorText(caught));
 		}
 	}, []);
 
@@ -489,11 +497,15 @@ function SubscriptionsPanel({host}: PanelProps) {
 		void refresh();
 		const controller = new AbortController();
 		api.downloader.generators(controller.signal).then(setGenerators).catch(() => setGenerators([]));
-		return () => controller.abort();
+		return () => {
+			controller.abort();
+			latest.current?.abort();
+		};
 	}, [refresh]);
 
 	useEffect(() => {
 		const stop = watchEvents({
+			onOpen: () => void refresh(),
 			onEvent: () => {
 				if (pending.current !== null) return;
 				pending.current = setTimeout(() => {
@@ -504,12 +516,21 @@ function SubscriptionsPanel({host}: PanelProps) {
 		}, [EVENT_STREAMS.subscription]);
 		return () => {
 			stop();
-			if (pending.current !== null) clearTimeout(pending.current);
+			if (pending.current !== null) {
+				clearTimeout(pending.current);
+				pending.current = null;
+			}
 		};
 	}, [refresh]);
 
 	const orderedGroups = useMemo(() => (groups ?? []).toSorted((left, right) =>
-		Number(right.items.some(isFailing)) - Number(left.items.some(isFailing))), [groups]);
+		Number(right.items.some((item) => item.active)) - Number(left.items.some((item) => item.active))
+		|| Number(right.items.some(isFailing)) - Number(left.items.some(isFailing))), [groups]);
+
+	const newGroupPresent = newGroupId !== null && groups?.some((group) => group.id === newGroupId);
+	useEffect(() => {
+		if (newGroupPresent) newGroup.current?.scrollIntoView?.({block: 'nearest'});
+	}, [newGroupId, newGroupPresent]);
 
 	function toggle(groupId: number, open: boolean) {
 		setOpenIds((current) => {
@@ -522,10 +543,18 @@ function SubscriptionsPanel({host}: PanelProps) {
 
 	return (
 		<div className="panel-body subscriptions">
-			<CreateGroup generators={generators} onCreated={() => void refresh()}/>
+			<div className="process-heading">
+				<h3>Subscription groups</h3>
+				<PanelShortcut type="recommended-subscriptions">Recommendations</PanelShortcut>
+			</div>
+			<CreateGroup generators={generators} onCreated={(id) => {
+				setNewGroupId(id);
+				toggle(id, true);
+				void refresh();
+			}}/>
 			{error && <p className="item-error">{error}</p>}
 			{groups === null && !error && <p className="empty">Loading subscriptions…</p>}
-			{groups?.length === 0 && <p className="empty">No subscription groups.</p>}
+			{groups?.length === 0 && <p className="empty">Set up a group to start following a source.</p>}
 
 			<ul className="process-list">
 				{orderedGroups.map((group) => {
@@ -537,14 +566,14 @@ function SubscriptionsPanel({host}: PanelProps) {
 					const count = group.items.length;
 
 					return (
-						<li className="event" key={group.id}>
+						<li className="event" key={group.id} ref={group.id === newGroupId ? newGroup : undefined}>
 							<details open={open} onToggle={(event) => toggle(group.id, event.currentTarget.open)}>
 								<summary>
                                     <span className="summary-title">
                                         <strong>{group.name}</strong>
-										{!group.enabled && <Badge label="Disabled" tone="neutral"/>}
+										{!group.enabled && <Badge label="Paused" tone="neutral"/>}
 										{running > 0 && <Badge label={`${running} running`} tone="active"/>}
-										{failing > 0 && <Badge label={`${failing} failing`} tone="bad"/>}
+										{failing > 0 && <Badge label={`${failing} failed last check`} tone="bad"/>}
 										{dead > 0 && <Badge label={`${dead} dead`} tone="neutral"/>}
                                     </span>
 									<Facts>{[
