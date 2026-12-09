@@ -513,6 +513,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		std::move( work.tags ),
 		subscription_check,
 		!subscription_session,
+		subscription_session ? active->second.subscription : std::nullopt,
 		[ stage, progress = std::move( progress ) ]( const std::string_view type, Json::Value data )
 		{
 			if ( type == "item.parsing" ) stage->store( "parsing", std::memory_order_relaxed );

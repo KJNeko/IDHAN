@@ -8,6 +8,7 @@ import {collectHttpUrls} from "../packages/sdk/urls.js";
 
 const POST_PAGE_SIZE = 100;
 const TAG_BATCH_SIZE = 100;
+const NEWEST_POST_KEY = "newestPostId";
 
 // Matches decimal IDs, e.g. id=123 in https://gelbooru.com/index.php?page=post&s=view&id=123.
 const decimalId = /^\d+$/;
@@ -289,11 +290,15 @@ function postSearchTags(tags: string, before: bigint | undefined): string {
 	return filters.join(" ");
 }
 
+function postNumber(post: Post): bigint {
+	return BigInt(validation.decimalId(post.id, "post.id"));
+}
+
 function olderPostCursor(posts: readonly Post[], before: bigint | undefined): bigint | undefined {
 	let cursor = before;
 
 	for (const post of posts) {
-		const id = BigInt(validation.decimalId(post.id, "post.id"));
+		const id = postNumber(post);
 
 		if (cursor !== undefined && id >= cursor) {
 			throw new Error("Gelbooru search did not return strictly decreasing IDs; cannot safely continue pagination");
@@ -363,11 +368,6 @@ function creatorNames(post: Post, types: ReadonlyMap<string, number>): string[] 
 
 function creatorTags(post: Post, types: ReadonlyMap<string, number>): string[] {
 	return creatorNames(post, types).map(name => `creator:${name}`);
-}
-
-async function unseenPosts(session: Session, site: URL, posts: readonly Post[]): Promise<Post[]> {
-	const seen = await Promise.all(posts.map(post => session.seenUrl(new URL(post.file_url, site).href)));
-	return posts.filter((_, index) => !seen[index]);
 }
 
 async function importPosts(
@@ -474,17 +474,6 @@ export default class Gelbooru {
 
 	@option(
 		{
-			type: "number",
-			default: 20,
-			minimum: 1,
-			integer: true,
-			description: "During a subscription check, stop after the page where this many posts were already seen.",
-		}
-	)
-	accessor seenStopCount = 20;
-
-	@option(
-		{
 			type: "string[]",
 			default: [],
 			description: "Tags excluded by the site's blacklist cookie.",
@@ -514,6 +503,11 @@ export default class Gelbooru {
 		const tags = input.params.tags ?? "";
 		const site = new URL(input.domain);
 		const auth = credentials(session);
+
+		const store = session.subscriptionKv;
+		const stored = store && session.isSubscription ? await store.get<string>(NEWEST_POST_KEY) : undefined;
+		const known = stored === undefined ? undefined : BigInt(validation.decimalId(stored, NEWEST_POST_KEY));
+		let newest = known;
 		let before: bigint | undefined;
 
 		for (let page = 0; ; ++page) {
@@ -530,31 +524,30 @@ export default class Gelbooru {
 			const body = await requestApi<APIRecords<Post>>(session, url, "Gelbooru post API");
 			const posts = records(body, "post");
 			before = olderPostCursor(posts, before);
-			const unseen = session.isSubscription ? await unseenPosts(session, site, posts) : posts;
+
+			const first = posts[0];
+			if (page === 0 && first !== undefined && (newest === undefined || postNumber(first) > newest)) {
+				newest = postNumber(first);
+			}
+
+			const fresh = known === undefined ? posts : posts.filter(post => postNumber(post) > known);
 			const queued = await importPosts(
 				session,
 				site,
 				auth,
-				unseen,
+				fresh,
 				this.followSource
 			);
 
-			if (posts.length < POST_PAGE_SIZE) {
-				return;
-			}
-
-			const seenCount = posts.length - unseen.length;
-			if (seenCount >= this.seenStopCount) {
-				return;
-			}
-
-
-			if (this.pageLimit !== 0 && page + 1 >= this.pageLimit) {
-				return;
-			}
+			const lastPage = posts.length < POST_PAGE_SIZE;
+			const reachedKnown = fresh.length < posts.length;
+			const pageLimitReached = this.pageLimit !== 0 && page + 1 >= this.pageLimit;
+			if (lastPage || reachedKnown || pageLimitReached) break;
 
 			await Promise.all(queued.map(entry => entry.status()));
 		}
+
+		if (store && newest !== undefined) await store.set(NEWEST_POST_KEY, String(newest));
 	}
 
 	@generator("post", PostParams)

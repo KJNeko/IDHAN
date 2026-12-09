@@ -23,12 +23,28 @@ const summary = (id, fields) => ({
 const response = (body, status = 200) => ({status, body: JSON.stringify(body)});
 const json = (body, error = false, message = '') => response({error, message, body});
 
-function host(respond) {
+function subscriptionStore(values = {}) {
+    const entries = new Map(Object.entries(values));
+    return {
+        entries,
+        async get(key) {
+            return entries.get(key);
+        },
+        async set(key, value) {
+            entries.set(key, structuredClone(value));
+        },
+        async delete(key) {
+            return entries.delete(key);
+        },
+    };
+}
+
+function host(respond, {subscriptionKv, isSubscription = false} = {}) {
     const requests = [];
     const imports = [];
-    const stored = new Set();
+    const followed = [];
     const session = {
-        domain, options: {}, isSubscription: false, kv: new Map(),
+        domain, options: {}, isSubscription, subscriptionKv,
         async request(request) {
             const url = new URL(request.url);
             requests.push(url);
@@ -41,52 +57,51 @@ function host(respond) {
             assert.equal(request.headers?.Authorization, undefined);
             return respond(url);
         },
+        async queueFollow(options) {
+            followed.push(options.url);
+        },
         async import(file, metadata) {
             imports.push({file, metadata});
         },
-        async urlInfo(url) {
-            return {imported: stored.has(url)};
-        },
     };
-    return {parser: new Pixiv(session), session, requests, imports, stored};
+    return {parser: new Pixiv(session), session, requests, imports, followed};
 }
 
-const artistPages = url => {
-    switch (url.pathname) {
-        case `${profile}/all`:
-            return json({illusts: {'101': null}, manga: {'101': null, '102': null}});
-        case '/ajax/illust/101':
-            return json(summary('101'));
-        case '/ajax/illust/101/pages':
-            return json([{urls: {original: original('101')}}]);
-        case '/ajax/illust/102':
-            return json(summary('102', {urls: {original: original('102', 0, 'jpg')}}));
-        default:
-            assert.fail(`Unexpected request ${url}`);
-    }
+const artistProfile = url => {
+    assert.equal(url.pathname, `${profile}/all`);
+    return json({illusts: {'101': null}, manga: {'101': null, '102': null}});
 };
+const artworkUrl = id => `${domain}/artworks/${id}`;
 
-test('artist imports deduplicate IDs and resolve exact originals through the web AJAX API', async () => {
-    const {parser, session, requests, imports} = host(artistPages);
+test('artist runs queue one follow per deduplicated artwork from a single profile request', async () => {
+    const {parser, session, requests, imports, followed} = host(artistProfile);
 
     await parser.user(input, session);
-    assert.equal(requests.length, 4);
-    assert.deepEqual(imports.map(({file}) => file.url), [original('101'), original('102', 0, 'jpg')]);
-    assert.ok(imports.every(({file}) => file.referer.startsWith(`${domain}/artworks/`)));
+    assert.equal(requests.length, 1);
+    assert.deepEqual(followed, [artworkUrl('101'), artworkUrl('102')]);
+    assert.equal(imports.length, 0);
 });
 
-test('subscription runs skip artworks whose files are already stored', async () => {
-    const {parser, session, requests, imports, stored} = host(artistPages);
-    await parser.user(input, session);
-
-    session.isSubscription = true;
-    for (const {file} of imports) stored.add(file.url);
-    imports.length = 0;
-    requests.length = 0;
+test('subscription checks skip artworks listed by an earlier scan and record the new listing', async () => {
+    const subscriptionKv = subscriptionStore({seenArtworkIds: ['101']});
+    const {parser, session, followed} = host(artistProfile, {subscriptionKv, isSubscription: true});
 
     await parser.user(input, session);
-    assert.equal(imports.length, 0);
-    assert.deepEqual(requests.map(url => url.pathname), [`${profile}/all`]);
+    assert.deepEqual(followed, [artworkUrl('102')]);
+    assert.deepEqual(subscriptionKv.entries.get('seenArtworkIds'), ['101', '102']);
+
+    followed.length = 0;
+    await parser.user(input, session);
+    assert.deepEqual(followed, []);
+});
+
+test('subscription syncs queue every artwork but still record the listing', async () => {
+    const subscriptionKv = subscriptionStore({seenArtworkIds: ['101', '102']});
+    const {parser, session, followed} = host(artistProfile, {subscriptionKv});
+
+    await parser.user(input, session);
+    assert.deepEqual(followed, [artworkUrl('101'), artworkUrl('102')]);
+    assert.deepEqual(subscriptionKv.entries.get('seenArtworkIds'), ['101', '102']);
 });
 
 test('post imports use the touch endpoint and exact AJAX pages', async () => {
@@ -110,13 +125,13 @@ test('post imports use the touch endpoint and exact AJAX pages', async () => {
     await parser.post({domain, params: {id: '101'}}, session);
     assert.equal(requests.length, 2);
     assert.deepEqual(imports.map(({file}) => file.url), [original('101')]);
+    assert.equal(imports[0].file.referer, artworkUrl('101'));
 });
 
-test('HTTP 429 stops an artist import instead of collecting it as a failed artwork', async () => {
-    const {parser, session, requests, imports} = host(url =>
-        url.pathname === `${profile}/all` ? json({illusts: {'101': null, '102': null}}) : response({}, 429));
+test('HTTP 429 on a post stops before falling back to the AJAX artwork endpoint', async () => {
+    const {parser, session, requests, imports} = host(() => response({}, 429));
 
-    await assert.rejects(parser.user(input, session), /HTTP 429/);
-    assert.equal(requests.length, 2);
+    await assert.rejects(parser.post({domain, params: {id: '101'}}, session), /HTTP 429/);
+    assert.equal(requests.length, 1);
     assert.equal(imports.length, 0);
 });

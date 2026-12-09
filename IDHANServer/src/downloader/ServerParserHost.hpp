@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "IDHANTypes.hpp"
@@ -46,6 +47,8 @@ struct ParserAuthorization
 	bool is_subscription,
 	//! False in a subscription's own session, whose creators are usually subscribed already.
 	bool recommends_subscriptions,
+	//! The subscription that owns the session, whose stored values the parser may use.
+	std::optional< SubscriptionID > subscription,
 	ProgressObserver progress,
 	std::shared_ptr< const ParserAuthorization > authorization );
 

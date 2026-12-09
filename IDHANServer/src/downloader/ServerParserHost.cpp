@@ -13,6 +13,7 @@
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
 #include "db/subscriptionRecommendations.hpp"
+#include "db/subscriptionValues.hpp"
 #include "filesystem/hashFile.hpp"
 #include "filesystem/recordFilePath.hpp"
 #include "httpapi/ImportBody.hpp"
@@ -205,6 +206,7 @@ class ServerParserHost final : public ParserHost
 	Json::Value m_inherited_tags;
 	bool m_is_subscription;
 	bool m_recommends_subscriptions;
+	std::optional< SubscriptionID > m_subscription;
 	ProgressObserver m_progress;
 	std::shared_ptr< const ParserAuthorization > m_authorization;
 
@@ -230,6 +232,7 @@ class ServerParserHost final : public ParserHost
 		Json::Value inherited_tags,
 		const bool is_subscription,
 		const bool recommends_subscriptions,
+		const std::optional< SubscriptionID > subscription,
 		ProgressObserver progress,
 		std::shared_ptr< const ParserAuthorization > authorization ) :
 	  m_db( db ),
@@ -241,6 +244,7 @@ class ServerParserHost final : public ParserHost
 	  m_inherited_tags( std::move( inherited_tags ) ),
 	  m_is_subscription( is_subscription ),
 	  m_recommends_subscriptions( recommends_subscriptions ),
+	  m_subscription( subscription ),
 	  m_progress( std::move( progress ) ),
 	  m_authorization( std::move( authorization ) )
 	{}
@@ -250,6 +254,26 @@ class ServerParserHost final : public ParserHost
 	folly::coro::Task< bool > seenUrl( std::string url ) override
 	{
 		co_return co_await db::downloadSessionSeenUrl( m_db, m_item, helpers::urlSpellings( url ) );
+	}
+
+	[[nodiscard]] bool hasSubscriptionValues() const override { return m_subscription.has_value(); }
+
+	folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string key ) override
+	{
+		co_return co_await db::subscriptionValue( m_db, *m_subscription, std::move( key ) );
+	}
+
+	folly::coro::Task<> storeSubscriptionValue(
+		std::string key,
+		std::string json,
+		const std::optional< std::chrono::seconds > lifetime ) override
+	{
+		co_await db::storeSubscriptionValue( m_db, *m_subscription, std::move( key ), std::move( json ), lifetime );
+	}
+
+	folly::coro::Task< bool > eraseSubscriptionValue( std::string key ) override
+	{
+		co_return co_await db::eraseSubscriptionValue( m_db, *m_subscription, std::move( key ) );
 	}
 
 	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
@@ -487,6 +511,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	Json::Value inherited_tags,
 	const bool is_subscription,
 	const bool recommends_subscriptions,
+	const std::optional< SubscriptionID > subscription,
 	ProgressObserver progress,
 	std::shared_ptr< const ParserAuthorization > authorization )
 {
@@ -500,6 +525,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		std::move( inherited_tags ),
 		is_subscription,
 		recommends_subscriptions,
+		subscription,
 		std::move( progress ),
 		std::move( authorization ) );
 }

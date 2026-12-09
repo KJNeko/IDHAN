@@ -328,8 +328,7 @@ GeneratorInvocation Downloader::resolveGenerator(
 			handler.m_parameters,
 			[ &name ]( const Parameter& parameter )
 			{ return std::visit( [ &name ]( const auto& entry ) { return entry.m_key == name; }, parameter ); } ) };
-		if ( definition == handler.m_parameters.end() )
-			throw std::invalid_argument { "Unknown generator parameter: " + name };
+		if ( definition == handler.m_parameters.end() ) continue;
 
 		if ( std::holds_alternative< StringParameter >( *definition ) )
 		{

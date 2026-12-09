@@ -4,6 +4,7 @@
 #include "ParserSession.hpp"
 #include "ParserSite.hpp"
 #include "QueuedImport.hpp"
+#include "SubscriptionKeyValueStore.hpp"
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
 #include "idhan/downloader/bindings/reflect/install.hpp"
@@ -15,6 +16,9 @@ std::expected< void, js::JSException > installSessionBindings( const std::shared
 {
 	auto store_e { js::installClassBindings< ParserKeyValueStore >( runtime ) };
 	if ( !store_e.has_value() ) return std::unexpected { std::move( store_e.error() ) };
+
+	auto subscription_store_e { js::installClassBindings< SubscriptionKeyValueStore >( runtime ) };
+	if ( !subscription_store_e.has_value() ) return std::unexpected { std::move( subscription_store_e.error() ) };
 
 	auto site_e { js::installClassBindings< ParserSite >( runtime ) };
 	if ( !site_e.has_value() ) return std::unexpected { std::move( site_e.error() ) };

@@ -16,6 +16,7 @@
 #include "JsonBridge.hpp"
 #include "ParserHost.hpp"
 #include "ParserKeyValueStore.hpp"
+#include "SubscriptionKeyValueStore.hpp"
 #include "ParserSession.hpp"
 #include "ParserSite.hpp"
 #include "SessionValues.hpp"
@@ -270,6 +271,12 @@ js::JSValueHandle ParserDispatcher::sessionFor( const ParserDispatchSite& site, 
 	for ( const auto* property : site_properties )
 		js::requireJS(
 			session.defineProperty( property, js::requireJS( source.getProperty( property ) ), read_only_flags ) );
+
+	if ( m_host->hasSubscriptionValues() )
+	{
+		const auto values { std::make_shared< SubscriptionKeyValueStore >( m_host ) };
+		js::requireJS( session.defineProperty( "subscriptionKv", wrapNative( context, values ), read_only_flags ) );
+	}
 
 	return session.duplicate();
 }

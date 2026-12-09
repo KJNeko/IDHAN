@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -46,6 +47,8 @@ class RecordingHost final : public ParserHost
 	std::optional< ParserImport > downloaded {};
 	std::optional< std::string > queued_import_url {};
 	bool queue_import {};
+	std::optional< std::map< std::string, std::string > > subscription_values {};
+	std::map< std::string, std::optional< std::chrono::seconds > > subscription_lifetimes {};
 
 	folly::coro::Task< Json::Value > secrets( std::string ) override { co_return Json::Value { Json::objectValue }; }
 
@@ -96,6 +99,31 @@ class RecordingHost final : public ParserHost
 	}
 
 	bool isSubscription() const override { return subscription; }
+
+	bool hasSubscriptionValues() const override { return subscription_values.has_value(); }
+
+	folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string key ) override
+	{
+		const auto found { subscription_values->find( key ) };
+		if ( found == subscription_values->end() ) co_return std::nullopt;
+
+		co_return found->second;
+	}
+
+	folly::coro::Task<> storeSubscriptionValue(
+		std::string key,
+		std::string json,
+		std::optional< std::chrono::seconds > lifetime ) override
+	{
+		subscription_lifetimes.insert_or_assign( key, lifetime );
+		subscription_values->insert_or_assign( std::move( key ), std::move( json ) );
+		co_return;
+	}
+
+	folly::coro::Task< bool > eraseSubscriptionValue( std::string key ) override
+	{
+		co_return subscription_values->erase( key ) != 0;
+	}
 
 	folly::coro::Task< bool > seenUrl( std::string url ) override
 	{
@@ -319,6 +347,110 @@ export default class Fixture {
 			{ return snapshot[ "import_queue" ][ "active_item_ids" ][ 0 ].asInt() == 42; } ) );
 	EXPECT_EQ( stats.back()[ "queued_items" ].asInt(), 0 );
 	EXPECT_EQ( stats.back()[ "active_items" ].asInt(), 0 );
+}
+
+TEST( Downloader, DiscardsUndeclaredGeneratorParametersButRequiresDeclaredOnes )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	const ParserDirectory parsers;
+	{
+		std::ofstream module { parsers.path() / "fixture.mjs" };
+		module << R"js(
+export const urlClasses = [{id: "fixture", version: 1, hosts: ["fixture.test"], parser: "fixture",
+    url_patterns: [{name: "Search", generator: "search", patterns: [{pathname: "/search"}]}]}];
+export default class Fixture {
+    static metadata = {formatVersion: 1, sdkVersion: "test", id: "fixture", version: 1, options: [], discoveries: [],
+        handlers: [{id: "search", method: "search", parameters: {tags: {name: "Tags", type: "string"}}}]};
+    async search() {}
+}
+)js";
+		ASSERT_TRUE( module );
+	}
+
+	folly::CPUThreadPoolExecutor pool { 1 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const Downloader downloader { parsers.path(), js::JSExecutors { folly::SerialExecutor::create( work ), work } };
+
+	const auto invocation { downloader.resolveGenerator(
+		"fixture:search", { { "tags", std::string { "cat" } }, { "removed", std::int64_t { 20 } } } ) };
+	EXPECT_EQ( invocation.params, ( URLCaptures { { "tags", "cat" } } ) );
+
+	EXPECT_THROW(
+		(void)downloader.resolveGenerator( "fixture:search", { { "removed", std::string { "cat" } } } ),
+		std::invalid_argument );
+}
+
+TEST( Downloader, GivesSubscriptionWorkAPersistentKeyValueStore )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	const ParserDirectory parsers;
+	{
+		std::ofstream module { parsers.path() / "fixture.mjs" };
+		module << R"js(
+export const urlClasses = [{id: "fixture", version: 1, hosts: ["fixture.test"], parser: "fixture",
+    url_patterns: [{name: "Remember", generator: "remember", patterns: [{pathname: "/remember"}]}]}];
+export default class Fixture {
+    static metadata = {formatVersion: 1, sdkVersion: "test", id: "fixture", version: 1, options: [], discoveries: [],
+        handlers: [{id: "remember", method: "remember", parameters: {}}]};
+    async remember(input, session) {
+        const store = session.subscriptionKv;
+        if (store === undefined) {
+            await session.queueFollow(input.domain + "/no-store");
+            return;
+        }
+        const before = await store.get("seen");
+        if (before !== undefined) throw new Error("Unexpected stored value " + JSON.stringify(before));
+
+        await store.set("seen", ["101", "102"]);
+        await store.set("temporary", {page: 1}, 60);
+        const after = await store.get("seen");
+        if (JSON.stringify(after) !== '["101","102"]') throw new Error("Unexpected round trip " + JSON.stringify(after));
+
+        if (!(await store.delete("temporary"))) throw new Error("Delete missed the entry");
+        if (await store.delete("temporary")) throw new Error("Deleted the entry twice");
+    }
+}
+)js";
+		ASSERT_TRUE( module );
+	}
+
+	folly::CPUThreadPoolExecutor pool { 2 };
+	const auto work { folly::getKeepAliveToken( pool ) };
+	const Downloader downloader { parsers.path(), js::JSExecutors { folly::SerialExecutor::create( work ), work } };
+
+	const auto run = [ & ]( const std::shared_ptr< RecordingHost >& host )
+	{
+		Session session { downloader, UnmatchedURL::return_unhandled, {} };
+		std::optional< bool > completed;
+		folly::coro::blockingWait( session.enqueue(
+			SessionEntry {
+				.url = {},
+				.host = host,
+				.complete = [ &completed ]( folly::Try< bool > result ) -> folly::coro::Task<>
+				{
+					completed = result.hasValue() && result.value();
+					if ( result.hasException() ) ADD_FAILURE() << result.exception().what();
+					co_return;
+				},
+				.source = Session::Source::root,
+				.generator = downloader.resolveGenerator( "fixture:remember", {} ),
+				.item_id = 51 } ) );
+		folly::coro::blockingWait( session.drain() );
+		return completed;
+	};
+
+	const auto outside { std::make_shared< RecordingHost >() };
+	EXPECT_EQ( run( outside ), true );
+	EXPECT_EQ( outside->followed, ( std::vector< std::string > { "https://fixture.test/no-store" } ) );
+
+	const auto subscribed { std::make_shared< RecordingHost >() };
+	subscribed->subscription_values.emplace();
+	EXPECT_EQ( run( subscribed ), true );
+	EXPECT_TRUE( subscribed->followed.empty() );
+	EXPECT_EQ(
+		*subscribed->subscription_values, ( std::map< std::string, std::string > { { "seen", R"(["101","102"])" } } ) );
+	EXPECT_EQ( subscribed->subscription_lifetimes.at( "seen" ), std::nullopt );
+	EXPECT_EQ( subscribed->subscription_lifetimes.at( "temporary" ), std::chrono::seconds { 60 } );
 }
 
 TEST( Downloader, RunsQueuedImportsAtTheSameTime )

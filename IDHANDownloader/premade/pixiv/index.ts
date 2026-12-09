@@ -44,7 +44,7 @@ export const parameters = {
 } as const satisfies Record<string, ParameterDefinitions>;
 
 const parserId = "pixiv";
-const fileCacheLifetimeSeconds = 30 * 24 * 60 * 60;
+const seenArtworksKey = "seenArtworkIds";
 
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:158.0) Gecko/20100101 Firefox/158.0";
 
@@ -127,17 +127,6 @@ function artworkPage(id: string, site: string): URL {
 	return new URL(`/artworks/${id}`, site);
 }
 
-async function isArtworkStored(source: URL, session: Session): Promise<boolean> {
-	const files = session.kv.get<readonly string[]>(source.href);
-	if (!files?.length) return false;
-
-	// Cached URLs can refer to queued or partially imported work.
-	for (const file of files) {
-		if (!(await session.urlInfo(file)).imported) return false;
-	}
-	return true;
-}
-
 async function artworkFiles(artwork: Artwork, source: URL, session: Session): Promise<URL[]> {
 	if (artwork.animated) {
 		return [await fetchUgoiraFile(session, artwork.id, source)];
@@ -185,25 +174,16 @@ export default class Pixiv {
 		const source = new URL(`/users/${artistId}/illustrations`, input.domain);
 		const ids = await fetchArtistArtworkIds(session, artistId, source);
 
-		const failures: unknown[] = [];
+		const store = session.subscriptionKv;
+		const previous = store && session.isSubscription ? await store.get<string[]>(seenArtworksKey) : undefined;
+		const seen = new Set(previous ?? []);
+
 		for (const id of ids) {
-			const post = artworkPage(id, input.domain);
-			try {
-				if (session.isSubscription && await isArtworkStored(post, session)) continue;
-
-				const artwork = await fetchArtworkDetails(session, id, post);
-				const files = await artworkFiles(artwork, post, session);
-
-				session.kv.set(post.href, files.map(file => file.href), fileCacheLifetimeSeconds);
-				await this.importArtwork(artwork, post, session, files, session.isSubscription);
-			} catch (error) {
-				if (error instanceof PixivRateLimitError) throw error;
-				failures.push(error);
-			}
+			if (seen.has(id)) continue;
+			await session.queueFollow({url: artworkPage(id, input.domain).href});
 		}
-		if (failures.length > 0) {
-			throw new AggregateError(failures, `${failures.length} Pixiv artworks failed: ${String(failures[0])}`);
-		}
+
+		await store?.set(seenArtworksKey, ids);
 	}
 
 	@generator("post", parameters.post)
@@ -226,7 +206,7 @@ export default class Pixiv {
 	}
 
 	private async importArtwork(
-		artwork: Artwork, source: URL, session: Session, files: readonly URL[], skipStored = false,
+		artwork: Artwork, source: URL, session: Session, files: readonly URL[],
 	): Promise<void> {
 		const {author} = artwork;
 		const tags = [...new Set([
@@ -251,7 +231,6 @@ export default class Pixiv {
 		const failures: unknown[] = [];
 		for (const [page, file] of files.entries()) {
 			try {
-				if (skipStored && (await session.urlInfo(file.href)).imported) continue;
 				await session.import({url: file.href, referer: source.href}, {
 					filename: v.filename(file),
 					urls: v.postFileUrls(source, file),

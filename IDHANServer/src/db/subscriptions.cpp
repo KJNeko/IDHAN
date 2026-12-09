@@ -718,6 +718,15 @@ runtime::Task< SubscriptionChange > updateSubscription(
 	)SQL",
 			std::move( bindings ) )
 		.result();
+
+	if ( query_changed )
+	{
+		DBBindings cleared;
+		cleared.bind( id );
+		co_await transaction.query( "DELETE FROM subscription_values WHERE subscription_id = $1", std::move( cleared ) )
+			.result();
+	}
+
 	co_await transaction.commit();
 	co_return SubscriptionChange::applied;
 }

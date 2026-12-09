@@ -88,6 +88,17 @@ export interface ParserKeyValueStore {
 	delete(key: string): boolean;
 }
 
+/** JSON values stored in the database for one subscription; they persist across runs and server restarts. */
+export interface SubscriptionKeyValueStore {
+	/** Resolves undefined for a missing/expired key. A hit restarts a stored lifetime. */
+	get<T extends MetadataValue = MetadataValue>(key: string): Promise<T | undefined>;
+
+	/** Stores a JSON copy. Without a lifetime (whole seconds) the entry never expires. */
+	set(key: string, value: MetadataValue, lifetimeSeconds?: number): Promise<void>;
+
+	delete(key: string): Promise<boolean>;
+}
+
 export interface DomainContext {
 	readonly kv: ParserKeyValueStore;
 	/** Configured site origin. Its hostname defines the secret scope for this session. */
@@ -107,6 +118,9 @@ export interface DomainContext {
 export interface Session extends DomainContext {
 	/** True for a scheduled subscription check after the subscription's first complete sync. */
 	readonly isSubscription: boolean;
+
+	/** Present for any work in a subscription's session, including its syncs. Cleared when the subscription's parameters change. */
+	readonly subscriptionKv?: SubscriptionKeyValueStore;
 
 	/** True when this session has already queued the URL, in this check or an earlier one. */
 	seenUrl(url: string): Promise<boolean>;

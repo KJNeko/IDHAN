@@ -89,6 +89,24 @@ class ParserHost : public BrowserCookieStore
 
 	[[nodiscard]] virtual folly::coro::Task< bool > seenUrl( std::string ) { co_return false; }
 
+	//! The subscription value methods are only called when this is true.
+	[[nodiscard]] virtual bool hasSubscriptionValues() const { return false; }
+
+	[[nodiscard]] virtual folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string )
+	{
+		co_return std::nullopt;
+	}
+
+	[[nodiscard]] virtual folly::coro::Task<> storeSubscriptionValue(
+		std::string,
+		std::string,
+		std::optional< std::chrono::seconds > )
+	{
+		co_return;
+	}
+
+	[[nodiscard]] virtual folly::coro::Task< bool > eraseSubscriptionValue( std::string ) { co_return false; }
+
 	//! Null when the host does not queue imports and the session must download the file itself.
 	[[nodiscard]] virtual folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& )
 	{

@@ -226,7 +226,7 @@ export function applyOptions(instance: object, overrides: Readonly<Record<string
 		const definition = definitions.find((entry) => entry.name === name);
 
 		if (definition === undefined) {
-			throw new Error(`Unknown parser option: ${name}`);
+			continue;
 		}
 
 		const value = validateOption(overrides[name], definition, name);
