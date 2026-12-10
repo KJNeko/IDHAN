@@ -33,14 +33,12 @@ struct LogEntryResponse
 	std::string level;
 	std::uint64_t thread;
 	std::string message;
-	http::possiblyMissing< std::string > marker {};
 };
 
 struct LogEntriesResponse
 {
 	std::vector< LogEntryResponse > entries;
 	bool truncated;
-	std::optional< std::uint64_t > ready_at;
 };
 
 using LogResponse = std::variant<

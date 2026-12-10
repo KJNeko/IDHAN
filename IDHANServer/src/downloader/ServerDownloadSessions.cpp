@@ -17,6 +17,8 @@
 #include "ServerParserHost.hpp"
 #include "db/downloadSessions.hpp"
 #include "db/downloaderUserAgents.hpp"
+#include "httpapi/EventSessions.hpp"
+#include "httpapi/DownloaderStateFeed.hpp"
 #include "httpapi/downloadSession.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/OAuthAuthorizationRequired.hpp"
@@ -338,9 +340,13 @@ runtime::Task<> ServerDownloadSessions::downloadSessionRenamed( const DownloadSe
 		}( *this, id ) );
 }
 
-void ServerDownloadSessions::sessionChanged( const DownloadSessionID id )
+void ServerDownloadSessions::sessionChanged( const DownloadSessionID id, const std::optional< SessionUrlID > item )
 {
 	m_changed_sessions.insert( id );
+	if ( item )
+		m_changed_items[ id ].insert( *item );
+	else
+		m_reload_items.insert( id );
 	scheduleListUpdate();
 }
 
@@ -361,9 +367,14 @@ void ServerDownloadSessions::scheduleListUpdate()
 {
 	if ( m_publishing_download_lists || m_stopping ) return;
 
-	if ( !server::events().hasSubscribersFor( "download-list.changed" ) )
+	const bool state_watched { httpapi::EventSessions::global()->hasStateWatchers() };
+	if ( !state_watched ) httpapi::DownloaderStateFeed::global().invalidate();
+
+	if ( !server::events().hasSubscribersFor( "download-list.changed" ) && !state_watched )
 	{
 		m_changed_sessions.clear();
+		m_changed_items.clear();
+		m_reload_items.clear();
 		m_changed_subscriptions.clear();
 		m_replace_session_list = false;
 		m_replace_subscription_groups = false;
@@ -385,9 +396,37 @@ runtime::Task<> ServerDownloadSessions::publishListUpdates()
 		if ( m_stopping ) break;
 
 		const auto sessions { std::exchange( m_changed_sessions, {} ) };
+		auto changed_items { std::exchange( m_changed_items, {} ) };
+		auto reload_items { std::exchange( m_reload_items, {} ) };
 		const auto subscriptions { std::exchange( m_changed_subscriptions, {} ) };
 		const bool replace_sessions { std::exchange( m_replace_session_list, false ) };
 		const bool replace_groups { std::exchange( m_replace_subscription_groups, false ) };
+
+		auto& feed { httpapi::DownloaderStateFeed::global() };
+		const bool state_watched { httpapi::EventSessions::global()->hasStateWatchers() };
+		if ( !state_watched ) feed.invalidate();
+
+		const bool subscriptions_changed { replace_groups || !subscriptions.empty() };
+		if ( state_watched && subscriptions_changed )
+		{
+			const auto refreshed { co_await folly::coro::co_awaitTry( feed.refreshSubscriptions( m_db ) ) };
+			if ( refreshed.hasException() )
+				log::warn( "Could not publish subscription state: {}", refreshed.exception().what().c_str() );
+		}
+
+		const bool sessions_changed { replace_sessions || !sessions.empty() };
+		if ( state_watched && sessions_changed )
+		{
+			const auto refreshed { co_await folly::coro::co_awaitTry( feed.refreshSessions(
+				m_db,
+				{ sessions.begin(), sessions.end() },
+				replace_sessions,
+				std::move( changed_items ),
+				std::move( reload_items ) ) ) };
+			if ( refreshed.hasException() )
+				log::warn( "Could not publish download session state: {}", refreshed.exception().what().c_str() );
+		}
+
 		if ( !server::events().hasSubscribersFor( "download-list.changed" ) ) continue;
 
 		try
@@ -572,7 +611,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	const std::shared_ptr< Session >& session,
 	db::PendingDownloadWork work )
 {
-	sessionChanged( work.session );
+	sessionChanged( work.session, work.id );
 	std::optional< UrlImport > url_import;
 	if ( !work.url_import.isNull() ) url_import = readUrlImport( work.url, work.url_import );
 
@@ -724,7 +763,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			}
 			stage->store( "starting", std::memory_order_relaxed );
 			const auto start { co_await db::startDownloadWork( m_db, session_id, item_id, spellings ) };
-			sessionChanged( session_id );
+			sessionChanged( session_id, item_id );
 
 			if ( start == db::DownloadWorkStart::skipped )
 			{
@@ -824,7 +863,7 @@ runtime::Task<> ServerDownloadSessions::finish(
 		     && result.exception().is_compatible_with< folly::OperationCancelled >() )
 		{
 			co_await db::requeueDownloadWork( m_db, session, item );
-			sessionChanged( session );
+			sessionChanged( session, item );
 			Json::Value data;
 			data[ "status" ] = "pending";
 			notifyProgress( downloadProgress( session, item ), "item.finished", std::move( data ) );
@@ -846,7 +885,7 @@ runtime::Task<> ServerDownloadSessions::finish(
 		const auto saved { co_await db::finishDownloadWork( m_db, session, item, std::move( error ), canonical_url ) };
 		if ( saved )
 		{
-			sessionChanged( session );
+			sessionChanged( session, item );
 			if ( queued )
 				queued->settle(
 					saved->error ? ImportStatus { .state = ImportState::failed, .error = saved->error } :
