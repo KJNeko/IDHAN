@@ -413,6 +413,11 @@ http::HTTPTask< http::JsonResult< std::vector< RecordID > > > listSubscriptionRe
 	bool replace_groups,
 	std::vector< SubscriptionID > subscriptions );
 
+[[nodiscard]] runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionSnapshot( db::DBContext& db );
+[[nodiscard]] runtime::Task< std::vector< DownloaderSessionStatusResponse > > sessionSnapshot(
+	db::DBContext& db,
+	std::optional< std::vector< DownloadSessionID > > ids );
+
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions/{subscription_id}/errors"}]]
 [[= http::Group{"Subscriptions"}]]
 [[= http::Description{"Lists failed work items from the subscription's download session. Returns an empty list if it has no session."}]]

@@ -71,15 +71,12 @@ static LogEntryResponse logEntryResponse( const spdlog::details::log_msg_buffer&
 		std::chrono::duration_cast< std::chrono::microseconds >( entry.time.time_since_epoch() ).count()
 	};
 	const auto level { spdlog::level::to_string_view( entry.level ) };
-	LogEntryResponse response {
+	return LogEntryResponse {
 		static_cast< std::uint64_t >( micros ),
 		std::string { level.data(), level.size() },
 		static_cast< std::uint64_t >( entry.thread_id ),
 		std::string { entry.payload.data(), entry.payload.size() }
 	};
-	if ( response.message.starts_with( log::ready_marker ) ) response.marker.emplace( "ready" );
-
-	return response;
 }
 
 static LogResponse renderLogJson(
@@ -90,15 +87,11 @@ static LogResponse renderLogJson(
 	const std::size_t limit )
 {
 	std::vector< const spdlog::details::log_msg_buffer* > selected {};
-	std::optional< std::uint64_t > ready_at {};
 
 	for ( const auto& entry : entries )
 	{
 		const auto micros { static_cast< std::uint64_t >(
 			std::chrono::duration_cast< std::chrono::microseconds >( entry.time.time_since_epoch() ).count() ) };
-
-		if ( std::string_view { entry.payload.data(), entry.payload.size() }.starts_with( log::ready_marker ) )
-			ready_at = micros;
 
 		if ( entry.level < min_level ) continue;
 
@@ -111,7 +104,7 @@ static LogResponse renderLogJson(
 
 	const auto first { selected.size() > limit ? selected.size() - limit : std::size_t { 0 } };
 
-	LogEntriesResponse response { {}, first != 0, ready_at };
+	LogEntriesResponse response { {}, first != 0 };
 	response.entries.reserve( selected.size() - first );
 	for ( std::size_t index { first }; index < selected.size(); ++index )
 		response.entries.push_back( logEntryResponse( *selected[ index ] ) );

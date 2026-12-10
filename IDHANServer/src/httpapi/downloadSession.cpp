@@ -88,6 +88,14 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 	};
 }
 
+runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionSnapshot( db::DBContext& db )
+{
+	std::vector< DownloadSessionID > active;
+	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+
+	co_return co_await subscriptionGroups( db, false, active );
+}
+
 http::HTTPTask< http::JsonResult< std::vector< RecordID > > > listSubscriptionRecords(
 	db::DBContext& db,
 	http::RequestContext context )
@@ -556,6 +564,27 @@ runtime::Task< http::SSEInitialEvent > downloadListsEvent(
 	if ( !payload ) throw std::runtime_error { "Invalid download list event" };
 
 	co_return http::SSEInitialEvent { std::move( update.type ), {}, std::move( *payload ) };
+}
+
+runtime::Task< std::vector< DownloaderSessionStatusResponse > > sessionSnapshot(
+	db::DBContext& db,
+	std::optional< std::vector< DownloadSessionID > > ids )
+{
+	std::vector< DownloadSessionID > active;
+	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+
+	auto rows { ids ? co_await db::downloadSessionStatuses( db, std::move( *ids ) ) :
+	                  co_await db::downloadSessionStatus( db, true ) };
+
+	std::vector< DownloaderSessionStatusResponse > sessions;
+	sessions.reserve( rows.size() );
+	for ( auto& row : rows )
+	{
+		const bool running { std::ranges::binary_search( active, row.id ) };
+		sessions.push_back( sessionStatus( std::move( row ), running ) );
+	}
+
+	co_return sessions;
 }
 
 http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionStatusResponse > > > listDownloaderSessions(

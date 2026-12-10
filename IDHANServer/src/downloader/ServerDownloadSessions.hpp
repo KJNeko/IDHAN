@@ -141,13 +141,15 @@ class ServerDownloadSessions
 	bool m_stopping {};
 	folly::CancellationSource m_subscription_wake {};
 	std::set< DownloadSessionID > m_changed_sessions {};
+	std::map< DownloadSessionID, std::set< SessionUrlID > > m_changed_items {};
+	std::set< DownloadSessionID > m_reload_items {};
 	std::set< SubscriptionID > m_changed_subscriptions {};
 	bool m_replace_session_list {};
 	bool m_replace_subscription_groups {};
 	bool m_publishing_download_lists {};
 
 	void scheduleListUpdate();
-	void sessionChanged( DownloadSessionID id );
+	void sessionChanged( DownloadSessionID id, std::optional< SessionUrlID > item = std::nullopt );
 	void subscriptionChanged( SubscriptionID id );
 	void subscriptionGroupsChanged( bool sessions_removed = false );
 	runtime::Task<> publishListUpdates();
