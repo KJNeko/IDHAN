@@ -1,8 +1,7 @@
 import type {IDHANClient} from './Client.js';
-import type {AuthEvent, IDHANErrorEvent, EventEmitter, IDHANEvent, IDHANEvents} from './events.js';
+import type {AuthEvent, IDHANErrorEvent, EventEmitter, IDHANEvent, IDHANEvents, SnapshotEvent} from './events.js';
 import {TypedEmitter} from './TypedEmitter.js';
 import {randomUuid} from './uuid.js';
-import type {DeepPartial} from './state.js';
 
 const reconnect_delay_ms = 3000;
 
@@ -13,14 +12,20 @@ interface PendingRequest {
 
 export class IDHANEventStream {
 	public readonly events: EventEmitter = new TypedEmitter();
-	public auth?: Promise<AuthEvent>;
 	public auth_info?: AuthEvent;
 	public readonly ready: Promise<AuthEvent>;
+	/**
+	 * Running totals since the stream was created, for measuring its traffic. `events` counts each
+	 * event inside a snapshot; `chars` is the length of the messages' text, close to their size in bytes.
+	 */
+	public readonly received = {messages: 0, events: 0, chars: 0};
 	private resolveReady!: (auth: AuthEvent) => void;
 
 	private socket!: WebSocket;
 	private pending = new Map<string, PendingRequest>();
 	private readonly client: IDHANClient;
+	private closed = false;
+	private reconnect_timer?: ReturnType<typeof setTimeout>;
 
 	constructor(client: IDHANClient) {
 		this.client = client;
@@ -29,6 +34,13 @@ export class IDHANEventStream {
 		})
 
 		this.connect();
+	}
+
+	/** Closes the socket for good; the stream does not reconnect afterwards. */
+	close() {
+		this.closed = true;
+		clearTimeout(this.reconnect_timer);
+		this.socket.close();
 	}
 
 	send<T>(data: T) {
@@ -49,16 +61,13 @@ export class IDHANEventStream {
 	}
 
 	private submitAuth() {
-		if (this.auth_info === undefined) // First auth
-			this.auth = this.sendExpectResponse<AuthEvent>({type: "auth", api_key: this.client.api_key});
-		else
-			this.auth = this.sendExpectResponse<AuthEvent>({
-				type: "auth",
-				api_key: this.client.api_key,
-				session_id: this.auth_info?.session_id
-			});
+		const auth = this.sendExpectResponse<AuthEvent>({
+			type: "auth",
+			api_key: this.client.api_key,
+			session_id: this.auth_info?.session_id
+		});
 
-		this.auth.then(
+		auth.then(
 			(auth_status) => {
 				this.auth_info = auth_status;
 				this.resolveReady(auth_status);
@@ -70,6 +79,9 @@ export class IDHANEventStream {
 	}
 
 	private connect() {
+		if (this.closed)
+			return;
+
 		const events_url = this.client.host.replace(/^http/, 'ws') + '/events';
 		this.socket = new WebSocket(events_url);
 
@@ -93,13 +105,16 @@ export class IDHANEventStream {
 
 		this.pending.clear();
 
+		if (this.closed)
+			return;
+
 		if (this.auth_info?.authed === false) {
 			console.log("Socket closed because auth failed");
 			return;
 		}
 
 		console.log(`Socket closed, reconnecting in ${reconnect_delay_ms / 1000}s`);
-		setTimeout(() => this.connect(), reconnect_delay_ms);
+		this.reconnect_timer = setTimeout(() => this.connect(), reconnect_delay_ms);
 	}
 
 	private handleEvent(event: MessageEvent<string>) {
@@ -107,7 +122,9 @@ export class IDHANEventStream {
 
 		const data = JSON.parse(event.data) as IDHANEvent;
 
-		console.log("Received event", data);
+		++this.received.messages;
+		this.received.chars += event.data.length;
+		this.received.events += data.type === "snapshot" ? (data as SnapshotEvent).events.length : 1;
 
 		if (data.uid !== undefined) {
 			// route to the awaiting object
@@ -124,10 +141,7 @@ export class IDHANEventStream {
 		} else {
 			// general event, Does not go to a specific request
 			const type = data.type as keyof IDHANEvents;
-			if (data.partial)
-				this.events.emitPartial(type, data as DeepPartial<IDHANEvents[keyof IDHANEvents]>);
-			else
-				this.events.emit(type, data as IDHANEvents[keyof IDHANEvents]);
+			this.events.emit(type, data as IDHANEvents[keyof IDHANEvents]);
 		}
 	}
 

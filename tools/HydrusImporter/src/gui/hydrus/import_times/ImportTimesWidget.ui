@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+    <class>ImportTimesWidget</class>
+    <widget class="QWidget" name="ImportTimesWidget">
+        <property name="geometry">
+            <rect>
+                <x>0</x>
+                <y>0</y>
+                <width>543</width>
+                <height>106</height>
+            </rect>
+        </property>
+        <property name="sizePolicy">
+            <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+                <horstretch>0</horstretch>
+                <verstretch>0</verstretch>
+            </sizepolicy>
+        </property>
+        <property name="windowTitle">
+            <string>Form</string>
+        </property>
+        <layout class="QVBoxLayout" name="verticalLayout_5">
+            <item>
+                <layout class="QVBoxLayout" name="verticalLayout_4">
+                    <property name="spacing">
+                        <number>0</number>
+                    </property>
+                    <item>
+                        <layout class="QHBoxLayout" name="horizontalLayout_3" stretch="1,1">
+                            <item>
+                                <layout class="QVBoxLayout" name="verticalLayout_2">
+                                    <property name="spacing">
+                                        <number>0</number>
+                                    </property>
+                                    <property name="leftMargin">
+                                        <number>0</number>
+                                    </property>
+                                    <property name="topMargin">
+                                        <number>0</number>
+                                    </property>
+                                    <property name="rightMargin">
+                                        <number>0</number>
+                                    </property>
+                                    <property name="bottomMargin">
+                                        <number>0</number>
+                                    </property>
+                                    <item>
+                                        <widget class="idhan::hydrus::ImportServiceLabel" name="name">
+                                            <property name="minimumSize">
+                                                <size>
+                                                    <width>0</width>
+                                                    <height>0</height>
+                                                </size>
+                                            </property>
+                                            <property name="text">
+                                                <string>Name: File import times
+                                                    Type: Import times
+                                                </string>
+                                            </property>
+                                            <property name="minimumLines" stdset="0">
+                                                <number>2</number>
+                                            </property>
+                                        </widget>
+                                    </item>
+                                </layout>
+                            </item>
+                            <item>
+                                <layout class="QVBoxLayout" name="verticalLayout_3">
+                                    <property name="spacing">
+                                        <number>0</number>
+                                    </property>
+                                    <item>
+                                        <widget class="idhan::hydrus::ImportServiceLabel" name="fileCount">
+                                            <property name="text">
+                                                <string>Files: 0</string>
+                                            </property>
+                                            <property name="minimumLines" stdset="0">
+                                                <number>2</number>
+                                            </property>
+                                        </widget>
+                                    </item>
+                                </layout>
+                            </item>
+                        </layout>
+                    </item>
+                    <item>
+                        <widget class="idhan::hydrus::ImportServiceLabel" name="statusLabel">
+                            <property name="text">
+                                <string/>
+                            </property>
+                            <property name="minimumLines" stdset="0">
+                                <number>1</number>
+                            </property>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="idhan::hydrus::ImportServiceLabel" name="timingLabel">
+                            <property name="minimumLines" stdset="0">
+                                <number>1</number>
+                            </property>
+                        </widget>
+                    </item>
+                    <item>
+                        <layout class="QHBoxLayout" name="horizontalLayout">
+                            <item>
+                                <widget class="QProgressBar" name="progressBar">
+                                    <property name="enabled">
+                                        <bool>false</bool>
+                                    </property>
+                                    <property name="sizePolicy">
+                                        <sizepolicy hsizetype="Expanding" vsizetype="Maximum">
+                                            <horstretch>0</horstretch>
+                                            <verstretch>0</verstretch>
+                                        </sizepolicy>
+                                    </property>
+                                    <property name="styleSheet">
+                                        <string notr="true">color: rgb(0, 170, 0);</string>
+                                    </property>
+                                    <property name="minimum">
+                                        <number>0</number>
+                                    </property>
+                                    <property name="maximum">
+                                        <number>0</number>
+                                    </property>
+                                    <property name="value">
+                                        <number>-1</number>
+                                    </property>
+                                    <property name="textVisible">
+                                        <bool>true</bool>
+                                    </property>
+                                </widget>
+                            </item>
+                            <item>
+                                <widget class="QCheckBox" name="cbShouldImport">
+                                    <property name="text">
+                                        <string>Import</string>
+                                    </property>
+                                    <property name="checked">
+                                        <bool>true</bool>
+                                    </property>
+                                </widget>
+                            </item>
+                        </layout>
+                    </item>
+                </layout>
+            </item>
+        </layout>
+    </widget>
+    <customwidgets>
+        <customwidget>
+            <class>idhan::hydrus::ImportServiceLabel</class>
+            <extends>QLabel</extends>
+            <header>gui/hydrus/ImportServiceLabel.hpp</header>
+        </customwidget>
+    </customwidgets>
+    <resources/>
+    <connections/>
+</ui>

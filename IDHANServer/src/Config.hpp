@@ -354,6 +354,4 @@ void setLocation( std::filesystem::path path );
 
 std::filesystem::path getLogPath();
 
-[[nodiscard]] std::chrono::days subscriptionDeadAfter();
-
 } // namespace idhan::config

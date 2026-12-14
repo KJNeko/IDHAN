@@ -1,26 +1,24 @@
 import type {IDHANClient} from './Client.js';
-import type {IDHANEvent} from './events.js';
-import {deletedIds, type Keyed} from './state.js';
+import {EventStore} from './EventStore.js';
+import type {StateEvent, SubscriptionGroupCounts, SubscriptionGroupSettings} from './events.js';
+import type {Keyed} from './state.js';
 
-export interface SubscriptionGroupCounts {
-	total: number;
-	running: number;
-	queued: number;
-	failed: number;
-	dead: number;
-	disabled: number;
-	last_finished_at: number | null;
-}
+export const group_list_events = ["group_created", "group_updated", "group_removed", "group_counts"] as const;
 
-export interface SubscriptionGroupSummary {
-	id: number;
-	name: string;
-	generator: string;
-	site_id: string | null;
-	enabled: boolean;
-}
+export const group_detail_events = ["subscription_state", "subscription_removed"] as const;
 
-export interface SubscriptionSummary {
+export const group_count_events = ["group_counts", "group_removed"] as const;
+
+const group_events = [...group_list_events, ...group_detail_events];
+
+export const subscription_run_events = ["subscription_started", "subscription_finished"] as const;
+
+export type SubscriptionEventName =
+	typeof group_list_events[number]
+	| typeof group_detail_events[number]
+	| typeof subscription_run_events[number];
+
+export interface SubscriptionState {
 	id: number;
 	parameters: Record<string, string | number>;
 	enabled: boolean;
@@ -30,140 +28,109 @@ export interface SubscriptionSummary {
 	session_id: number | null;
 	last_finished_at: number | null;
 	last_error: string | null;
+	/** Estimated seconds between posts, if enough dated posts were observed. */
+	seconds_per_post: number | null;
+	rate_post_count: number | null;
+	rate_window_seconds: number | null;
+	/** Files newly imported in the last run, if a count was recorded. */
+	last_imported_count: number | null;
+	/** The newest post seen, in unix seconds; a subscription dies when this is too long ago. */
+	latest_post_at: number | null;
+	/** Distinct records the subscription has linked. */
+	record_count: number;
+	/** When the scheduler next runs it, in unix seconds. */
+	next_run_at: number;
 }
 
-export interface SubscriptionGroupState extends SubscriptionGroupSummary {
-	interval_seconds: number;
-	target_files_per_check: number;
-	max_running: number;
-	idle_seconds: number;
-	idle_until: number | null;
-	subscriptions: Keyed<SubscriptionSummary>;
-	counts: SubscriptionGroupCounts;
+export interface SubscriptionGroupState {
+	id: number;
+	settings?: SubscriptionGroupSettings;
+	counts?: SubscriptionGroupCounts;
+	subscriptions: Keyed<SubscriptionState>;
 }
 
-export interface SubscriptionGroupsEvent extends IDHANEvent {
-	type: "subscription_groups";
-	groups: Keyed<SubscriptionGroupSummary>;
-}
-
-export interface SubscriptionGroupEvent extends IDHANEvent {
-	type: "subscription_group";
-	groups: Keyed<SubscriptionGroupState>;
-}
-
-export interface SubscriptionStartedEvent extends IDHANEvent {
-	type: "subscription_started";
-	group_id: number;
-	subscription_id: number;
-}
-
-export interface SubscriptionFinishedEvent extends IDHANEvent {
-	type: "subscription_finished";
-	group_id: number;
-	subscription_id: number;
-	finished_at: number | null;
-	error: string | null;
-}
-
-const notify_delay_ms = 16;
-
-export class Subscriptions {
-	public version = 0;
-	public group_list?: Keyed<SubscriptionGroupSummary>;
-	private readonly client: IDHANClient;
-	private listeners = new Set<() => void>();
-	private notify_timer?: ReturnType<typeof setTimeout>;
-	private watching_group_list = false;
-	private readonly watched_groups = new Set<number>();
-	private groups: Keyed<SubscriptionGroupState> = {};
+export class Subscriptions extends EventStore<SubscriptionEventName> {
+	public groups: Keyed<SubscriptionGroupState> = {};
 
 	constructor(client: IDHANClient) {
-		this.client = client;
-
-		const events = client.event_stream.events;
-		events.on("subscription_groups", state => {
-			this.group_list = state.groups;
-			this.changed();
-		});
-		events.on("subscription_group", state => {
-			this.groups = state.groups;
-			this.changed();
-		});
-		events.onPartial("subscription_group", () => {
-		}, changes => {
-			for (const id of deletedIds(changes.remove?.groups, changes.groups))
-				this.watched_groups.delete(id);
-		});
-		events.on("auth", auth => {
-			if (auth.authed)
-				this.resubscribe();
-		});
-		events.on("resync", () => this.resubscribe());
-	}
-
-	public group(id: number): SubscriptionGroupState | undefined {
-		return this.watched_groups.has(id) ? this.groups[id] : undefined;
+		super(client, [...group_list_events, ...group_detail_events, ...subscription_run_events], "group_id");
 	}
 
 	public isWatchingGroupList(): boolean {
-		return this.watching_group_list;
-	}
-
-	public isWatchingGroup(id: number): boolean {
-		return this.watched_groups.has(id);
+		return this.watching(group_list_events, undefined, "list");
 	}
 
 	public async watchGroupList(watch: boolean) {
-		this.watching_group_list = watch;
-		if (!watch)
-			this.group_list = undefined;
-		this.changed();
-
-		const type = watch ? "subscribe_subscription_groups" : "unsubscribe_subscription_groups";
-		await this.client.event_stream.sendExpectResponse({type});
+		await this.setWatching(group_list_events, undefined, "list", watch);
 	}
 
+	public isWatchingCounts(): boolean {
+		return this.watching(group_count_events, undefined, "counts");
+	}
+
+	public async watchCounts(watch: boolean) {
+		await this.setWatching(group_count_events, undefined, "counts", watch);
+	}
+
+	public isWatchingGroup(id: number): boolean {
+		return this.watching(group_events, id, "group");
+	}
+
+	/** Watches one group's settings, counts and subscriptions. */
 	public async watchGroup(id: number, watch: boolean) {
-		if (watch)
-			this.watched_groups.add(id);
-		else
-			this.watched_groups.delete(id);
-		this.changed();
-
-		const type = watch ? "subscribe_subscription_group" : "unsubscribe_subscription_group";
-		await this.client.event_stream.sendExpectResponse({type, group_id: id});
+		await this.setWatching(group_events, id, "group", watch);
 	}
 
-	public onChange(listener: () => void): () => void {
-		this.listeners.add(listener);
-		return () => {
-			this.listeners.delete(listener);
-		};
+	protected clear() {
+		this.groups = {};
 	}
 
-	private resubscribe() {
-		const stream = this.client.event_stream;
-		const requests: object[] = [];
-
-		if (this.watching_group_list)
-			requests.push({type: "subscribe_subscription_groups"});
-		for (const id of this.watched_groups)
-			requests.push({type: "subscribe_subscription_group", group_id: id});
-
-		for (const request of requests)
-			stream.sendExpectResponse(request).catch(error => console.error("Could not resubscribe", request, error));
+	protected apply(event: StateEvent) {
+		switch (event.type) {
+			case "group_created":
+			case "group_updated":
+				this.entry(event.group_id).settings = event.settings;
+				break;
+			case "group_removed":
+				delete this.groups[event.group_id];
+				this.forget(event.group_id);
+				break;
+			case "group_counts":
+				this.entry(event.group_id).counts = event.counts;
+				break;
+			case "subscription_state":
+				this.entry(event.group_id).subscriptions[event.subscription_id] = {
+					id: event.subscription_id,
+					parameters: event.parameters,
+					enabled: event.enabled,
+					dead: event.dead,
+					active: event.active,
+					pending: event.pending,
+					session_id: event.session_id,
+					last_finished_at: event.last_finished_at,
+					last_error: event.last_error,
+					seconds_per_post: event.seconds_per_post ?? null,
+					rate_post_count: event.rate_post_count ?? null,
+					rate_window_seconds: event.rate_window_seconds ?? null,
+					last_imported_count: event.last_imported_count ?? null,
+					latest_post_at: event.latest_post_at ?? null,
+					record_count: event.record_count,
+					next_run_at: event.next_run_at
+				};
+				break;
+			case "subscription_removed":
+				delete this.entry(event.group_id).subscriptions[event.subscription_id];
+				break;
+		}
 	}
 
-	private changed() {
-		if (this.notify_timer !== undefined)
-			return;
+	private entry(id: number): SubscriptionGroupState {
+		const existing = this.groups[id];
+		if (existing !== undefined)
+			return existing;
 
-		this.notify_timer = setTimeout(() => {
-			this.notify_timer = undefined;
-			++this.version;
-			for (const listener of this.listeners)
-				listener();
-		}, notify_delay_ms);
+		const created: SubscriptionGroupState = {id, subscriptions: {}};
+		this.groups[id] = created;
+		return created;
 	}
 }

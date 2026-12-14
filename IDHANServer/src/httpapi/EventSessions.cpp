@@ -35,16 +35,12 @@ EventSessionState::EventSessionState(
   m_live { false },
   m_last_seq { 0 },
   m_sent_through { 0 },
+  m_evicted_through { 0 },
   m_log_level {},
   m_logs {},
-  m_logs_evicted_through { 0 },
   m_log_capacity { log_capacity },
-  m_watching_group_list { false },
-  m_watched_groups {},
-  m_watching_session_list { false },
-  m_watched_sessions {},
+  m_targets {},
   m_states {},
-  m_states_evicted_through { 0 },
   m_state_capacity { state_capacity }
 {}
 
@@ -83,7 +79,7 @@ void EventSessionState::resume( const std::optional< std::uint64_t > client_seq 
 
 	const auto from { client_seq.value_or( m_sent_through ) };
 	const bool ahead_of_server { from > m_last_seq };
-	const bool events_lost { from < m_logs_evicted_through || from < m_states_evicted_through };
+	const bool events_lost { from < m_evicted_through };
 
 	if ( ahead_of_server || events_lost )
 	{
@@ -134,10 +130,16 @@ void EventSessionState::publishLog( const EventLogLine& line )
 	const std::lock_guard lock { m_mutex };
 
 	const bool wanted { m_log_level && line.level >= *m_log_level };
-	if ( !wanted ) return;
+	if ( wanted ) append( m_logs, m_log_capacity, *line.json );
+}
 
+void EventSessionState::append(
+	std::deque< SequencedEvent >& buffer,
+	const std::size_t capacity,
+	const std::string& json )
+{
 	const auto seq { ++m_last_seq };
-	const auto& event { m_logs.emplace_back( SequencedEvent { .seq = seq, .text = withSeq( seq, *line.json ) } ) };
+	const auto& event { buffer.emplace_back( SequencedEvent { .seq = seq, .text = withSeq( seq, json ) } ) };
 
 	if ( m_live )
 	{
@@ -145,104 +147,58 @@ void EventSessionState::publishLog( const EventLogLine& line )
 		m_sent_through = seq;
 	}
 
-	if ( m_logs.size() > m_log_capacity )
+	if ( buffer.size() > capacity )
 	{
-		m_logs_evicted_through = m_logs.front().seq;
-		m_logs.pop_front();
+		m_evicted_through = std::max( m_evicted_through, buffer.front().seq );
+		buffer.pop_front();
 	}
 }
 
-void EventSessionState::appendState( const std::string& json )
-{
-	const auto seq { ++m_last_seq };
-	const auto& event { m_states.emplace_back( SequencedEvent { .seq = seq, .text = withSeq( seq, json ) } ) };
-
-	if ( m_live )
-	{
-		m_socket->sendText( event.text );
-		m_sent_through = seq;
-	}
-
-	if ( m_states.size() > m_state_capacity )
-	{
-		m_states_evicted_through = m_states.front().seq;
-		m_states.pop_front();
-	}
-}
-
-void EventSessionState::watchGroupList( const bool watch )
+void EventSessionState::subscribe( const std::set< EventTarget >& targets, const std::string& snapshot )
 {
 	const std::lock_guard lock { m_mutex };
-	m_watching_group_list = watch;
+	m_targets.insert( targets.begin(), targets.end() );
+	append( m_states, m_state_capacity, snapshot );
 }
 
-void EventSessionState::watchGroup( const SubscriptionGroupID id, const bool watch )
+void EventSessionState::unsubscribe( const std::set< EventTarget >& targets )
 {
 	const std::lock_guard lock { m_mutex };
-	if ( watch )
-		m_watched_groups.insert( id );
-	else
-		m_watched_groups.erase( id );
+	for ( const auto& target : targets ) m_targets.erase( target );
 }
 
-void EventSessionState::watchSessionList( const bool watch )
+bool EventSessionState::subscribed() const
 {
 	const std::lock_guard lock { m_mutex };
-	m_watching_session_list = watch;
+	return !m_targets.empty();
 }
 
-void EventSessionState::watchSession( const DownloadSessionID id, const bool watch )
+bool EventSessionState::targeted( const EventKind kind, const std::optional< Integer > id ) const
 {
-	const std::lock_guard lock { m_mutex };
-	if ( watch )
-		m_watched_sessions.insert( id );
-	else
-		m_watched_sessions.erase( id );
+	const bool every_entity { m_targets.contains( EventTarget { .kind = kind, .id = std::nullopt } ) };
+	const bool this_entity { id && m_targets.contains( EventTarget { .kind = kind, .id = id } ) };
+	return every_entity || this_entity;
 }
 
-bool EventSessionState::watchesState() const
+bool EventSessionState::wants( const EventKind kind, const std::optional< Integer > id ) const
 {
 	const std::lock_guard lock { m_mutex };
-
-	const bool watches_subscriptions { m_watching_group_list || !m_watched_groups.empty() };
-	const bool watches_sessions { m_watching_session_list || !m_watched_sessions.empty() };
-	return watches_subscriptions || watches_sessions;
+	return targeted( kind, id );
 }
 
-void EventSessionState::publishGroupList( const std::string& json )
+void EventSessionState::publish( const EventKind kind, const std::optional< Integer > id, const std::string& json )
 {
 	const std::lock_guard lock { m_mutex };
-	if ( m_watching_group_list ) appendState( json );
+	if ( targeted( kind, id ) ) append( m_states, m_state_capacity, json );
 }
 
-void EventSessionState::publishGroup( const SubscriptionGroupID id, const std::string& json, const bool removed )
+void EventSessionState::forgetScope( const EventScope scope, const Integer id )
 {
 	const std::lock_guard lock { m_mutex };
-	if ( !m_watched_groups.contains( id ) ) return;
-
-	appendState( json );
-	if ( removed ) m_watched_groups.erase( id );
-}
-
-void EventSessionState::collectWatchedSessions( std::set< DownloadSessionID >& sessions ) const
-{
-	const std::lock_guard lock { m_mutex };
-	sessions.insert( m_watched_sessions.begin(), m_watched_sessions.end() );
-}
-
-void EventSessionState::publishSessionList( const std::string& json )
-{
-	const std::lock_guard lock { m_mutex };
-	if ( m_watching_session_list ) appendState( json );
-}
-
-void EventSessionState::publishSession( const DownloadSessionID id, const std::string& json, const bool removed )
-{
-	const std::lock_guard lock { m_mutex };
-	if ( !m_watched_sessions.contains( id ) ) return;
-
-	appendState( json );
-	if ( removed ) m_watched_sessions.erase( id );
+	std::erase_if(
+		m_targets,
+		[ scope, id ]( const EventTarget& target )
+		{ return target.id == id && eventKindInfo( target.kind ).scope == scope; } );
 }
 
 std::size_t EventSessions::KeyHash::operator()( const EventSessionKey& key ) const noexcept
@@ -384,36 +340,19 @@ void EventSessions::publishLog( const EventLogLine& line )
 	for ( const auto& state : sessions() ) state->publishLog( line );
 }
 
-bool EventSessions::hasStateWatchers()
+bool EventSessions::hasEventSubscribers()
 {
-	return std::ranges::any_of( sessions(), &EventSessionState::watchesState );
+	return std::ranges::any_of( sessions(), &EventSessionState::subscribed );
 }
 
-std::set< DownloadSessionID > EventSessions::watchedSessions()
+bool EventSessions::wants( const EventKind kind, const std::optional< Integer > id )
 {
-	std::set< DownloadSessionID > watched {};
-	for ( const auto& state : sessions() ) state->collectWatchedSessions( watched );
-	return watched;
+	return std::ranges::any_of( sessions(), [ kind, id ]( const auto& state ) { return state->wants( kind, id ); } );
 }
 
-void EventSessions::publishGroupList( const std::string& json )
+void EventSessions::forgetScope( const EventScope scope, const Integer id )
 {
-	for ( const auto& state : sessions() ) state->publishGroupList( json );
-}
-
-void EventSessions::publishGroup( const SubscriptionGroupID id, const std::string& json, const bool removed )
-{
-	for ( const auto& state : sessions() ) state->publishGroup( id, json, removed );
-}
-
-void EventSessions::publishSessionList( const std::string& json )
-{
-	for ( const auto& state : sessions() ) state->publishSessionList( json );
-}
-
-void EventSessions::publishSession( const DownloadSessionID id, const std::string& json, const bool removed )
-{
-	for ( const auto& state : sessions() ) state->publishSession( id, json, removed );
+	for ( const auto& state : sessions() ) state->forgetScope( scope, id );
 }
 
 } // namespace idhan::httpapi

@@ -8,9 +8,11 @@
 #include <expected>
 #include <format>
 #include <optional>
+#include <set>
 #include <simdjson.h>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "EventSessions.hpp"
 #include "apiAuth.hpp"
@@ -63,36 +65,19 @@ struct SubscribeLogsRequest
 	http::possiblyMissing< std::string > level {};
 };
 
-struct LogsSubscribedReply
-{
-	std::string type { "logs_subscribed" };
-	http::possiblyMissing< std::string > uid {};
-};
-
-struct LogsUnsubscribedReply
-{
-	std::string type { "logs_unsubscribed" };
-	http::possiblyMissing< std::string > uid {};
-};
-
 struct AckReply
 {
 	std::string type;
 	http::possiblyMissing< std::string > uid {};
 };
 
-struct SubscriptionGroupRequest
+struct EventSubscriptionRequest
 {
 	std::string type;
 	http::possiblyMissing< std::string > uid {};
-	SubscriptionGroupID group_id;
-};
-
-struct DownloadSessionRequest
-{
-	std::string type;
-	http::possiblyMissing< std::string > uid {};
-	DownloadSessionID session_id;
+	std::vector< std::string > events;
+	http::possiblyMissing< DownloadSessionID > session_id {};
+	http::possiblyMissing< SubscriptionGroupID > group_id {};
 };
 
 template < typename T >
@@ -207,7 +192,7 @@ static void handleSubscribeLogs(
 		return;
 	}
 
-	sendJson( socket, LogsSubscribedReply { .uid = uid } );
+	sendJson( socket, AckReply { .type = "logs_subscribed", .uid = uid } );
 	EventSessions::global()->subscribeLogs( state, socket, level );
 }
 
@@ -217,159 +202,85 @@ static void handleUnsubscribeLogs(
 	http::WebSocket& socket )
 {
 	EventSessions::global()->unsubscribeLogs( state );
-	sendJson( socket, LogsUnsubscribedReply { .uid = uid } );
+	sendJson( socket, AckReply { .type = "logs_unsubscribed", .uid = uid } );
 }
 
-static void sendStateFailure(
-	const std::exception_ptr& failure,
-	const http::possiblyMissing< std::string >& uid,
-	http::WebSocket& socket )
+static std::expected< std::set< EventTarget >, std::string > resolveTargets( const EventSubscriptionRequest& request )
 {
-	try
+	if ( request.events.empty() ) return std::unexpected( "Name at least one event" );
+
+	std::set< EventTarget > targets {};
+	for ( const auto& name : request.events )
 	{
-		std::rethrow_exception( failure );
-	}
-	catch ( const std::exception& error )
-	{
-		log::error( "events: could not read downloader state: {}", error.what() );
+		const auto kind { findEventKind( name ) };
+		if ( !kind ) return std::unexpected( std::format( "Unknown event '{}'", name ) );
+
+		std::optional< Integer > id {};
+		switch ( eventKindInfo( *kind ).scope )
+		{
+			case EventScope::session:
+				id = request.session_id;
+				break;
+			case EventScope::group:
+				id = request.group_id;
+				break;
+			case EventScope::global:
+				break;
+		}
+
+		targets.insert( EventTarget { .kind = *kind, .id = id } );
 	}
 
-	sendJson( socket, ErrorReply { .uid = uid, .message = "Could not read downloader state" } );
+	return targets;
 }
 
-static http::HTTPTask<> handleGroupList(
-	db::DBContext& db,
-	const http::possiblyMissing< std::string >& uid,
-	EventSessionState& state,
-	http::WebSocket& socket,
-	const bool watch )
-{
-	if ( !watch )
-	{
-		state.watchGroupList( false );
-		sendJson( socket, AckReply { .type = "subscription_groups_unsubscribed", .uid = uid } );
-		co_return;
-	}
-
-	const auto watched {
-		co_await folly::coro::co_awaitTry( DownloaderStateFeed::global().watchGroupList( db, state ) )
-	};
-	if ( watched.hasException() )
-	{
-		sendStateFailure( watched.exception().to_exception_ptr(), uid, socket );
-		co_return;
-	}
-
-	sendJson( socket, AckReply { .type = "subscription_groups_subscribed", .uid = uid } );
-}
-
-static http::HTTPTask<> handleGroup(
+static http::HTTPTask<> handleEventSubscription(
 	db::DBContext& db,
 	simdjson::dom::parser& parser,
 	const std::string& text,
 	const http::possiblyMissing< std::string >& uid,
 	EventSessionState& state,
 	http::WebSocket& socket,
-	const bool watch )
+	const bool subscribe )
 {
-	auto request { decodeMessage< SubscriptionGroupRequest >( parser, text ) };
+	auto request { decodeMessage< EventSubscriptionRequest >( parser, text ) };
 	if ( !request )
 	{
 		sendJson( socket, ErrorReply { .uid = uid, .message = std::move( request.error() ) } );
 		co_return;
 	}
 
-	if ( !watch )
+	auto targets { resolveTargets( *request ) };
+	if ( !targets )
 	{
-		state.watchGroup( request->group_id, false );
-		sendJson( socket, AckReply { .type = "subscription_group_unsubscribed", .uid = uid } );
+		sendJson( socket, ErrorReply { .uid = uid, .message = std::move( targets.error() ) } );
 		co_return;
 	}
 
-	const auto found {
-		co_await folly::coro::co_awaitTry( DownloaderStateFeed::global().watchGroup( db, state, request->group_id ) )
+	if ( !subscribe )
+	{
+		state.unsubscribe( *targets );
+		sendJson( socket, AckReply { .type = "unsubscribed", .uid = uid } );
+		co_return;
+	}
+
+	const auto result {
+		co_await folly::coro::co_awaitTry( DownloaderStateFeed::global().subscribe( db, state, std::move( *targets ) ) )
 	};
-	if ( found.hasException() )
+	if ( result.hasException() )
 	{
-		sendStateFailure( found.exception().to_exception_ptr(), uid, socket );
+		log::error( "events: could not read downloader state: {}", result.exception().what().c_str() );
+		sendJson( socket, ErrorReply { .uid = uid, .message = "Could not read downloader state" } );
 		co_return;
 	}
 
-	if ( !found.value() )
+	if ( result.value() )
 	{
-		const auto message { std::format( "Subscription group {} does not exist", request->group_id ) };
-		sendJson( socket, ErrorReply { .uid = uid, .message = message } );
+		sendJson( socket, ErrorReply { .uid = uid, .message = *result.value() } );
 		co_return;
 	}
 
-	sendJson( socket, AckReply { .type = "subscription_group_subscribed", .uid = uid } );
-}
-
-static http::HTTPTask<> handleSessionList(
-	db::DBContext& db,
-	const http::possiblyMissing< std::string >& uid,
-	EventSessionState& state,
-	http::WebSocket& socket,
-	const bool watch )
-{
-	if ( !watch )
-	{
-		state.watchSessionList( false );
-		sendJson( socket, AckReply { .type = "download_sessions_unsubscribed", .uid = uid } );
-		co_return;
-	}
-
-	const auto watched {
-		co_await folly::coro::co_awaitTry( DownloaderStateFeed::global().watchSessionList( db, state ) )
-	};
-	if ( watched.hasException() )
-	{
-		sendStateFailure( watched.exception().to_exception_ptr(), uid, socket );
-		co_return;
-	}
-
-	sendJson( socket, AckReply { .type = "download_sessions_subscribed", .uid = uid } );
-}
-
-static http::HTTPTask<> handleSession(
-	db::DBContext& db,
-	simdjson::dom::parser& parser,
-	const std::string& text,
-	const http::possiblyMissing< std::string >& uid,
-	EventSessionState& state,
-	http::WebSocket& socket,
-	const bool watch )
-{
-	auto request { decodeMessage< DownloadSessionRequest >( parser, text ) };
-	if ( !request )
-	{
-		sendJson( socket, ErrorReply { .uid = uid, .message = std::move( request.error() ) } );
-		co_return;
-	}
-
-	if ( !watch )
-	{
-		state.watchSession( request->session_id, false );
-		sendJson( socket, AckReply { .type = "download_session_unsubscribed", .uid = uid } );
-		co_return;
-	}
-
-	const auto found { co_await folly::coro::co_awaitTry(
-		DownloaderStateFeed::global().watchSession( db, state, request->session_id ) ) };
-	if ( found.hasException() )
-	{
-		sendStateFailure( found.exception().to_exception_ptr(), uid, socket );
-		co_return;
-	}
-
-	if ( !found.value() )
-	{
-		const auto message { std::format( "Download session {} does not exist", request->session_id ) };
-		sendJson( socket, ErrorReply { .uid = uid, .message = message } );
-		co_return;
-	}
-
-	sendJson( socket, AckReply { .type = "download_session_subscribed", .uid = uid } );
+	sendJson( socket, AckReply { .type = "subscribed", .uid = uid } );
 }
 
 http::HTTPTask<> events( db::DBContext& db, http::WebSocket socket )
@@ -391,43 +302,24 @@ http::HTTPTask<> events( db::DBContext& db, http::WebSocket socket )
 			continue;
 		}
 
-		if ( envelope->type == "subscribe_logs" )
-		{
-			handleSubscribeLogs( parser, *message, envelope->uid, *session->state, socket );
-			continue;
-		}
-
-		if ( envelope->type == "unsubscribe_logs" )
-		{
-			handleUnsubscribeLogs( envelope->uid, *session->state, socket );
-			continue;
-		}
-
 		const std::string_view type { envelope->type };
 		auto& state { *session->state };
 
-		if ( type == "subscribe_subscription_groups" || type == "unsubscribe_subscription_groups" )
+		if ( type == "subscribe_logs" )
 		{
-			co_await handleGroupList( db, envelope->uid, state, socket, type.starts_with( "subscribe" ) );
+			handleSubscribeLogs( parser, *message, envelope->uid, state, socket );
 			continue;
 		}
 
-		if ( type == "subscribe_subscription_group" || type == "unsubscribe_subscription_group" )
+		if ( type == "unsubscribe_logs" )
 		{
-			co_await handleGroup( db, parser, *message, envelope->uid, state, socket, type.starts_with( "subscribe" ) );
+			handleUnsubscribeLogs( envelope->uid, state, socket );
 			continue;
 		}
 
-		if ( type == "subscribe_download_sessions" || type == "unsubscribe_download_sessions" )
+		if ( type == "subscribe" || type == "unsubscribe" )
 		{
-			co_await handleSessionList( db, envelope->uid, state, socket, type.starts_with( "subscribe" ) );
-			continue;
-		}
-
-		if ( type == "subscribe_download_session" || type == "unsubscribe_download_session" )
-		{
-			co_await handleSession(
-				db, parser, *message, envelope->uid, state, socket, type.starts_with( "subscribe" ) );
+			co_await handleEventSubscription( db, parser, *message, envelope->uid, state, socket, type == "subscribe" );
 			continue;
 		}
 
