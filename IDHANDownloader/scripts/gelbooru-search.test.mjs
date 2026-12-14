@@ -119,9 +119,15 @@ test('a failed run records nothing', async () => {
     assert.equal(subscriptionKv.entries.has('newestPostId'), false);
 });
 
-test('removed options are discarded while declared ones still apply', async () => {
-    const {parser, session, requests} = host({options: {seenStopCount: 20, pageLimit: 1}});
+test('legacy page limits cannot truncate a subscription check', async () => {
+    const subscriptionKv = subscriptionStore({newestPostId: '25'});
+    const {parser, session, requests, imported} = host({
+        subscriptionKv, isSubscription: true, options: {seenStopCount: 20, pageLimit: 1, followSource: true},
+    });
 
+    assert.equal(parser.followSource, true);
     await parser.search(input, session);
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(imported, postIds.filter(id => id > 25));
+    assert.equal(subscriptionKv.entries.get('newestPostId'), '250');
 });
