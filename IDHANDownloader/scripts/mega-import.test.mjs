@@ -12,18 +12,20 @@ const bundle = await build({
     write: false
 });
 const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64');
-const fixture = JSON.parse(fs.readFileSync(new URL('../../tests/downloader/fixtures/mega-download.json', import.meta.url)));
+const fixture = JSON.parse(fs.readFileSync(new URL('../tests/fixtures/mega-download.json', import.meta.url)));
 
-for (const scenario of ['folder', 'single file', 'corrupt file', 'storage failure']) {
+const {default: Mega} = await import(moduleUrl);
+
+for (const scenario of ['folder', 'multiple failures', 'single file', 'corrupt file', 'storage failure']) {
     test(`MEGA import rejection: ${scenario}`, async t => {
-        // Each MEGAJS API instance captures fetch on first use; keep it local to this scenario.
-        const parser = await import(moduleUrl + '#' + encodeURIComponent(scenario));
         const folder = structuredClone(fixture.folderResponse);
         folder.f.push({...folder.f[1], h: 'second'});
-        const isFolder = scenario === 'folder';
+        const multiple = scenario === 'multiple failures';
+        const isFolder = scenario === 'folder' || multiple;
         const url = isFolder ? `https://mega.nz/folder/example#${fixture.folderKey}`
             : `https://mega.nz/file/example#${fixture.key}`;
-        t.mock.method(globalThis, 'fetch', async (url, options) => {
+        t.mock.method(globalThis, 'fetch', async () => assert.fail('Unexpected global fetch'));
+        const fetch = async (url, options) => {
             if (url.startsWith('https://g.api.mega.co.nz/')) {
                 const command = JSON.parse(options.body)[0];
                 if (command.a === 'f') return new Response(JSON.stringify([folder]));
@@ -40,8 +42,7 @@ for (const scenario of ['folder', 'single file', 'corrupt file', 'storage failur
             const bytes = new Uint8Array(fixture.bytes);
             if (scenario === 'corrupt file') bytes[0] ^= 1;
             return new Response(bytes.slice(Number(range[1]), Number(range[2]) + 1));
-        });
-        const state = {};
+        };
         const imports = new Map();
         const operations = [];
         const stored = [];
@@ -70,12 +71,14 @@ for (const scenario of ['folder', 'single file', 'corrupt file', 'storage failur
             globalThis.idhan = before;
         });
         const host = {
-            secrets: () => ({}),
-            parserState: () => state,
+            options: {},
+            fetch,
+            async delay() {
+            },
             async import(file, metadata) {
                 operations.push('import');
                 const url = metadata.urls[0].url;
-                if (failures.length === 0) {
+                if (multiple || failures.length === 0) {
                     const error = scenario === 'storage failure' ? 'disk full'
                         : `Downloaded file has an unrecognised MIME type: ${url}`;
                     // The native host records the failure before rejecting import.
@@ -87,21 +90,27 @@ for (const scenario of ['folder', 'single file', 'corrupt file', 'storage failur
                 return {existing: false};
             }
         };
-        const run = parser.run({url, domain: 'https://mega.nz', operation: 'shared', params: {url}, options: {}}, host);
+        const run = new Mega(host).shared({url, domain: 'https://mega.nz', params: {}}, host);
         if (scenario === 'corrupt file') {
             await assert.rejects(run, /MAC verification failed/);
             assert.deepEqual(failures, []);
             assert.ok(!operations.includes('import'));
         } else {
-            await run;
-            assert.equal(failures.length, 1);
+            if (multiple) {
+                await assert.rejects(run, error => {
+                    assert.ok(error instanceof AggregateError);
+                    assert.deepEqual(error.errors.map(e => e.message), failures.map(f => f.error));
+                    return true;
+                });
+            } else await assert.rejects(run, scenario === 'storage failure' ? /disk full/ : /unrecognised MIME type/);
+            assert.equal(failures.length, multiple ? 2 : 1);
             if (isFolder) {
                 assert.equal(new URL(failures[0].url).pathname, '/folder/example');
                 assert.ok(new URL(failures[0].url).hash.endsWith('/file/child'));
             } else assert.equal(failures[0].url, url);
         }
-        assert.deepEqual(stored, isFolder ? [fixture.text] : []);
-        assert.equal(operations.filter(operation => operation === 'abort').length, 1);
+        assert.deepEqual(stored, isFolder && !multiple ? [fixture.text] : []);
+        assert.equal(operations.filter(operation => operation === 'abort').length, multiple ? 2 : 1);
         assert.equal(imports.size, 0);
     });
 }

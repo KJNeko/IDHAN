@@ -463,17 +463,6 @@ export default class Gelbooru {
 
 	@option(
 		{
-			type: "number",
-			default: 0,
-			minimum: 0,
-			integer: true,
-			description: "Maximum search pages to process; zero means unlimited.",
-		}
-	)
-	accessor pageLimit = 0;
-
-	@option(
-		{
 			type: "string[]",
 			default: [],
 			description: "Tags excluded by the site's blacklist cookie.",
@@ -541,8 +530,7 @@ export default class Gelbooru {
 
 			const lastPage = posts.length < POST_PAGE_SIZE;
 			const reachedKnown = fresh.length < posts.length;
-			const pageLimitReached = this.pageLimit !== 0 && page + 1 >= this.pageLimit;
-			if (lastPage || reachedKnown || pageLimitReached) break;
+			if (lastPage || reachedKnown) break;
 
 			await Promise.all(queued.map(entry => entry.status()));
 		}
