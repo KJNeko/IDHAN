@@ -1,5 +1,4 @@
 #pragma once
-#include <boost/uuid/uuid.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -7,6 +6,7 @@
 #include <string>
 
 #include "IDHANTypes.hpp"
+#include "idhan/runtime/Uuid.hpp"
 
 namespace idhan::filesystem
 {
@@ -15,7 +15,7 @@ struct ClusterInfo
 {
 	ClusterID id;
 	std::filesystem::path path;
-	boost::uuids::uuid uuid;
+	Uuid uuid;
 	bool read_only;
 	std::optional< std::string > name;
 	std::int16_t ratio;

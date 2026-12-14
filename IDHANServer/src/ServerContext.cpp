@@ -31,6 +31,8 @@
 #include "embeddings/embeddings.hpp"
 #include "filesystem/ThumbnailCache.hpp"
 #include "idhan/io/IOUring.hpp"
+#include "httpapi/EventLogSink.hpp"
+#include "httpapi/EventSessions.hpp"
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
 #include "httpapi/downloadSession.hpp"
@@ -117,6 +119,12 @@ std::shared_ptr< spdlog::logger > ServerContext::createLogger( const ConnectionA
 		std::make_shared< spdlog::sinks::rotating_file_sink_mt >( log_path / "error.log", MiB * 16, 4, true ) ) };
 
 	error_file_logger->set_level( spdlog::level::warn );
+
+	auto& event_logger {
+		sinks.emplace_back( std::make_shared< httpapi::EventLogSink >( httpapi::EventSessions::global() ) )
+	};
+
+	event_logger->set_level( spdlog::level::trace );
 
 	if ( arguments.use_stdout )
 	{
@@ -296,7 +304,7 @@ void ServerContext::startReplacementStack()
 
 	log::info( "IDHAN initialization finished" );
 	log::info( "Server available at http://localhost:{}", m_http_server->port() );
-	log::info( "{} on port {}", log::ready_marker, m_http_server->port() );
+	log::info( "==== IDHAN READY: accepting requests ==== on port {}", m_http_server->port() );
 }
 
 ServerContext::ServerContext( const ConnectionArguments& arguments ) :
@@ -308,9 +316,6 @@ ServerContext::ServerContext( const ConnectionArguments& arguments ) :
 
 	log::trace( "ServerContext constructor entered" );
 
-	spdlog::enable_backtrace( 32 );
-
-	log::trace( "Backtrace buffer enabled (32 entries)" );
 	log::trace( "Calling printCoreLocation" );
 	printCoreLocation();
 	log::trace( "printCoreLocation completed" );

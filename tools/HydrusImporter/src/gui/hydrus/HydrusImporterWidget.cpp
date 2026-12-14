@@ -10,6 +10,7 @@
 
 #include "HydrusImporter.hpp"
 #include "file_relationships/FileRelationshipsWidget.hpp"
+#include "import_times/ImportTimesWidget.hpp"
 #include "tag_service/TagServiceWidget.hpp"
 #include "ui_HydrusImporterWidget.h"
 #include "urls/UrlServiceWidget.hpp"
@@ -144,6 +145,23 @@ void HydrusImporterWidget::parseUrls()
 	addServiceWidget( widget );
 }
 
+void HydrusImporterWidget::parseImportTimes()
+{
+	auto* widget { new ImportTimesWidget( m_importer.get() ) };
+
+	connect(
+		this, &HydrusImporterWidget::triggerImport, widget, &ImportTimesWidget::startImport, Qt::SingleShotConnection );
+	connect(
+		this,
+		&HydrusImporterWidget::triggerPreImport,
+		widget,
+		&ImportTimesWidget::startPreImport,
+		Qt::SingleShotConnection );
+	connect( widget, &ImportTimesWidget::preprocessingComplete, this, &HydrusImporterWidget::onPreprocessingComplete );
+
+	addServiceWidget( widget );
+}
+
 void HydrusImporterWidget::on_hydrusFolderPath_textChanged( const QString& path )
 {
 	settings.setValue( "hydrus_folder_path", path );
@@ -249,6 +267,7 @@ void HydrusImporterWidget::on_parseHydrusDB_pressed()
 			parseTagServices( result.services );
 			parseFileRelationships();
 			parseUrls();
+			parseImportTimes();
 
 			updatePreprocessProgress();
 

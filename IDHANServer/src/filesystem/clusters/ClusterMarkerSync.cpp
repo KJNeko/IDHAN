@@ -1,8 +1,5 @@
 #include "ClusterMarker.hpp"
 
-#include <boost/uuid/random_generator.hpp>
-#include <boost/uuid/string_generator.hpp>
-#include <boost/uuid/uuid_io.hpp>
 #include <folly/File.h>
 #include <folly/FileUtil.h>
 #include <json/reader.h>
@@ -76,34 +73,26 @@ std::expected< ClusterMarker, std::string > parseClusterMarker( const std::strin
 		return std::unexpected( "Cluster marker creation time must be nonnegative Unix seconds" );
 	if ( !document[ "metadata" ].isObject() ) return std::unexpected( "Cluster marker metadata must be an object" );
 
-	const auto uuid_text { document[ "cluster_uuid" ].asString() };
-	if ( uuid_text.size() != 36 ) return std::unexpected( "Cluster marker UUID is invalid" );
-	try
-	{
-		const auto uuid { boost::uuids::string_generator {}( uuid_text ) };
-		if ( uuid.is_nil() ) return std::unexpected( "Cluster marker UUID must not be nil" );
+	const auto uuid { Uuid::parse( document[ "cluster_uuid" ].asString() ) };
+	if ( !uuid ) return std::unexpected( "Cluster marker UUID is invalid" );
+	if ( uuid->isNil() ) return std::unexpected( "Cluster marker UUID must not be nil" );
 
-		return ClusterMarker { uuid, std::move( document ) };
-	}
-	catch ( const std::exception& )
-	{
-		return std::unexpected( "Cluster marker UUID is invalid" );
-	}
+	return ClusterMarker { *uuid, std::move( document ) };
 }
 
-std::expected< ClusterMarker, std::string > initializeClusterMarker( const int root_fd, const boost::uuids::uuid& uuid )
+std::expected< ClusterMarker, std::string > initializeClusterMarker( const int root_fd, const Uuid& uuid )
 {
 	auto existing { readClusterMarkerSync( root_fd ) };
 	if ( !existing ) return std::unexpected( std::move( existing.error() ) );
 
 	if ( *existing ) return std::move( **existing );
 
-	if ( uuid.is_nil() ) return std::unexpected( "Cannot initialize a nil cluster UUID" );
+	if ( uuid.isNil() ) return std::unexpected( "Cannot initialize a nil cluster UUID" );
 
 	Json::Value document { Json::objectValue };
 	document[ "format" ] = "idhan.cluster";
 	document[ "version" ] = 1;
-	document[ "cluster_uuid" ] = boost::uuids::to_string( uuid );
+	document[ "cluster_uuid" ] = uuid.toString();
 	document[ "created_at" ] = static_cast< Json::UInt64 >(
 		std::chrono::duration_cast< std::chrono::seconds >( std::chrono::system_clock::now().time_since_epoch() )
 			.count() );
@@ -111,9 +100,7 @@ std::expected< ClusterMarker, std::string > initializeClusterMarker( const int r
 	Json::StreamWriterBuilder writer;
 	writer[ "indentation" ] = "  ";
 	const auto text { Json::writeString( writer, document ) + "\n" };
-	const auto temporary {
-		".idhan-cluster-" + boost::uuids::to_string( boost::uuids::random_generator {}() ) + ".tmp"
-	};
+	const auto temporary { ".idhan-cluster-" + Uuid::random().toString() + ".tmp" };
 	const int descriptor {
 		::openat( root_fd, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644 )
 	};

@@ -1,6 +1,6 @@
-add_library(IDHANRuntime STATIC DrainRegistry.cpp)
+add_library(IDHANRuntime STATIC DrainRegistry.cpp Uuid.cpp)
 target_include_directories(IDHANRuntime PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../include)
-target_link_libraries(IDHANRuntime PUBLIC Folly::folly_coro_task PRIVATE Folly::folly_coro_baton)
+target_link_libraries(IDHANRuntime PUBLIC Folly::folly_coro_task PRIVATE Folly::folly_coro_baton Folly::folly_random Folly::folly_codec_uuid)
 
 target_sources(IDHANRuntime PRIVATE io/IOUring.cpp)
 target_link_libraries(IDHANRuntime PUBLIC libFGL PRIVATE spdlog::spdlog)

@@ -280,6 +280,16 @@ HTTPTask< Response > RouteRegistry::dispatch( RouteMatch match, RequestContext c
 	co_return co_await route.invoke( std::move( context ) );
 }
 
+std::optional< WebSocketHandler > RouteRegistry::webSocketHandler( const RouteMatch& match ) const
+{
+	if ( match.status != RouteMatch::Status::found || !match.route_id ) return std::nullopt;
+
+	const auto& route { m_routes[ *match.route_id ] };
+	if ( !route.accept ) return std::nullopt;
+
+	return route.accept;
+}
+
 std::vector< RouteMetadata > RouteRegistry::routes() const
 {
 	std::vector< RouteMetadata > result;

@@ -37,6 +37,7 @@ class HydrusImporterWidget final : public QWidget
 	void addServiceWidget( QWidget* widget );
 	void parseFileRelationships();
 	void parseUrls();
+	void parseImportTimes();
 
   public slots:
 	void on_hydrusFolderPath_textChanged( const QString& path );

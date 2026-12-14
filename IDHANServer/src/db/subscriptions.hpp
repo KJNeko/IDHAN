@@ -27,6 +27,7 @@ struct SubscriptionRunCounts
 	DownloadSessionID session;
 	SessionUrlID root_item;
 	std::int64_t discovered_count;
+	std::int64_t imported_count;
 	std::optional< std::int64_t > previous_download_count;
 	std::string generator;
 	std::string parameters;
@@ -47,6 +48,7 @@ struct FinishedSubscriptionRun
 	bool dead;
 	std::optional< std::string > error;
 	std::int64_t discovered_count;
+	std::int64_t imported_count;
 	std::int64_t previous_download_count;
 	std::string generator;
 	std::string parameters;
@@ -64,6 +66,12 @@ struct SubscriptionStatus
 	std::optional< DownloadSessionID > session_id;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
+	std::optional< double > seconds_per_post;
+	std::optional< std::int64_t > rate_post_count;
+	std::optional< std::int64_t > rate_window_seconds;
+	std::optional< std::int64_t > last_imported_count;
+	//! The newest post seen, in unix seconds; a subscription dies when this is too long ago.
+	std::optional< std::int64_t > latest_post_at;
 	bool ready;
 	std::int64_t record_count;
 	std::vector< RecordID > record_ids;
@@ -76,9 +84,13 @@ struct SubscriptionGroupStatus
 	std::string generator;
 	std::string origin;
 	std::int64_t interval_seconds;
+	std::int64_t min_interval_seconds;
+	std::int64_t max_interval_seconds;
 	std::int32_t target_files_per_check;
 	std::int32_t max_running;
 	std::int64_t idle_seconds;
+	std::int32_t death_post_count;
+	std::int64_t death_period_seconds;
 	std::optional< std::int64_t > idle_until;
 	bool enabled;
 	std::vector< SubscriptionStatus > items;
@@ -90,9 +102,13 @@ struct NewSubscriptionGroup
 	std::string generator;
 	std::string origin;
 	std::int64_t interval_seconds;
+	std::int64_t min_interval_seconds;
+	std::int64_t max_interval_seconds;
 	std::int32_t target_files_per_check;
 	std::int32_t max_running;
 	std::int64_t idle_seconds;
+	std::int32_t death_post_count;
+	std::int64_t death_period_seconds;
 	bool enabled;
 };
 
@@ -101,9 +117,13 @@ struct SubscriptionGroupChanges
 	std::optional< std::string > name;
 	std::optional< std::string > origin;
 	std::optional< std::int64_t > interval_seconds;
+	std::optional< std::int64_t > min_interval_seconds;
+	std::optional< std::int64_t > max_interval_seconds;
 	std::optional< std::int32_t > target_files_per_check;
 	std::optional< std::int32_t > max_running;
 	std::optional< std::int64_t > idle_seconds;
+	std::optional< std::int32_t > death_post_count;
+	std::optional< std::int64_t > death_period_seconds;
 	std::optional< bool > enabled;
 };
 
@@ -152,8 +172,7 @@ enum class SubscriptionRunRequest
 	bool include_previous_downloads );
 [[nodiscard]] runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 	DBContext& db,
-	SubscriptionID id,
-	std::chrono::days dead_after );
+	SubscriptionID id );
 [[nodiscard]] runtime::Task< std::optional< std::int64_t > > subscriptionLastRun( DBContext& db, SubscriptionID id );
 [[nodiscard]] runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
 	DBContext& db,
@@ -163,9 +182,11 @@ enum class SubscriptionRunRequest
 	DBContext& db,
 	bool include_records = true,
 	std::optional< std::vector< SubscriptionID > > affected = std::nullopt );
+//! A subscription's records, newest first; with limit > 0, only that many.
 [[nodiscard]] runtime::Task< std::optional< std::vector< RecordID > > > subscriptionRecords(
 	DBContext& db,
-	SubscriptionID id );
+	SubscriptionID id,
+	std::int32_t limit = 0 );
 [[nodiscard]] runtime::Task< std::optional< std::vector< DownloadSessionError > > > subscriptionErrors(
 	DBContext& db,
 	SubscriptionID id );

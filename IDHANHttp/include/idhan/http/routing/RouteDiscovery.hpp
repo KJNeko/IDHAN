@@ -15,7 +15,7 @@ consteval bool hasEndpointAnnotation( const std::meta::info function )
 {
 	for ( const auto annotation : std::meta::annotations_of( function ) )
 	{
-		if ( isEndpointAnnotation( annotation ) ) return true;
+		if ( isEndpointAnnotation( annotation ) || isWebSocketEndpointAnnotation( annotation ) ) return true;
 	}
 	return false;
 }

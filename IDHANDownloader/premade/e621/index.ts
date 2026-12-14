@@ -160,11 +160,18 @@ function postUrl(site: URL, id: string): URL {
 const tag_prefixes = new Map<string, string>([
 	["general", ""],
 	["artist", "creator:"],
+	["contributor", "contributor:"],
+	["copyright", "copyright:"],
+	["character", "character:"],
+	["species", "species:"],
+	["invalid", "invalid:"],
+	["meta", "meta:"],
+	["lore", "lore:"],
 ]);
 
 function tags(post: Post): string[] {
 	return Object.entries(post.tags).flatMap(([group, names]) => {
-		const prefix = tag_prefixes.get(group);
+		const prefix = tag_prefixes.get(group) ?? "";
 		return names.map(tag => `${prefix}${tag}`);
 	});
 }

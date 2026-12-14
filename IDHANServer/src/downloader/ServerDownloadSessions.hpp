@@ -20,6 +20,7 @@
 #include "IDHANTypes.hpp"
 #include "db/downloadSessions.hpp"
 #include "db/subscriptions.hpp"
+#include "httpapi/DownloaderStateFeed.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/runtime/Task.hpp"
 
@@ -140,14 +141,14 @@ class ServerDownloadSessions
 	folly::CancellationSource m_oauth_cancellation {};
 	bool m_stopping {};
 	folly::CancellationSource m_subscription_wake {};
-	std::set< DownloadSessionID > m_changed_sessions {};
+	httpapi::SessionChanges m_session_changes {};
 	std::set< SubscriptionID > m_changed_subscriptions {};
-	bool m_replace_session_list {};
 	bool m_replace_subscription_groups {};
 	bool m_publishing_download_lists {};
 
 	void scheduleListUpdate();
-	void sessionChanged( DownloadSessionID id );
+	void sessionChanged( DownloadSessionID id, std::optional< SessionUrlID > item = std::nullopt );
+	void itemsAdded( std::span< const db::PendingDownloadWork > work );
 	void subscriptionChanged( SubscriptionID id );
 	void subscriptionGroupsChanged( bool sessions_removed = false );
 	runtime::Task<> publishListUpdates();
