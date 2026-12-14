@@ -4,6 +4,7 @@
 #include <folly/ScopeGuard.h>
 #include <folly/coro/Sleep.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <format>
@@ -174,13 +175,17 @@ runtime::Task<> ServerDownloadSessions::restore()
 		const auto pending { std::span { work }.subspan( start_index, end_index - start_index ) };
 		const auto& first { pending.front() };
 		std::optional< db::SubscriptionRunCounts > run;
-		if ( first.subscription && first.subscription_root )
+		// Older retries can precede the unfinished generator's work in the same session.
+		const auto resumed {
+			std::ranges::find_if( pending, []( const auto& item ) { return item.subscription_root.has_value(); } )
+		};
+		if ( first.subscription && resumed != pending.end() )
 		{
 			Json::Value data;
 			data[ "mode" ] = first.subscription_synced ? "check" : "sync";
 			data[ "resumed" ] = true;
-			run = db::SubscriptionRunCounts { first.session, *first.subscription_root, 0, 0, std::nullopt, {}, {} };
-			if ( const auto found { counts.find( *first.subscription_root ) }; found != counts.end() )
+			run = db::SubscriptionRunCounts { first.session, *resumed->subscription_root, 0, 0, std::nullopt, {}, {} };
+			if ( const auto found { counts.find( *resumed->subscription_root ) }; found != counts.end() )
 			{
 				run = found->second;
 				describeSubscription( data, run->generator, run->parameters );
@@ -190,7 +195,7 @@ runtime::Task<> ServerDownloadSessions::restore()
 					data[ "previous_download_count" ] = Json::Int64 { *previous };
 			}
 			notifyProgress(
-				subscriptionProgress( *first.subscription, first.session, first.subscription_root ),
+				subscriptionProgress( *first.subscription, first.session, resumed->subscription_root ),
 				"subscription.started",
 				std::move( data ) );
 		}

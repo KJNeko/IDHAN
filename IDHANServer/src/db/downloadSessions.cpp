@@ -482,18 +482,12 @@ runtime::Task< std::vector< PendingDownloadWork > > restoreDownloadWork( DBConte
 			SELECT work.session_id, work.session_url_id, work.url, work.parent_id,
 			       work.tags::text, generator.payload::text, queued_import.payload::text,
 			       s.subscription_id, COALESCE(s.initial_sync_complete, false),
-			       CASE WHEN s.last_finished_at IS NULL OR s.last_finished_at < run.created_at THEN run.root_id END
+			       CASE WHEN s.last_finished_at IS NULL OR s.last_finished_at < run.created_at THEN run.session_url_id END
 			FROM session_urls_status AS work
 			LEFT JOIN session_url_import AS queued_import USING (session_url_id)
 			LEFT JOIN session_generator_invocation AS generator USING (session_url_id)
 			LEFT JOIN subscriptions AS s ON s.session_id = work.session_id
-			LEFT JOIN LATERAL (
-			    SELECT root.session_url_id AS root_id, root.created_at
-			    FROM session_urls_status AS root
-			    WHERE root.session_id = s.session_id AND root.parent_id IS NULL
-			    ORDER BY root.session_url_id DESC
-			    LIMIT 1
-			) AS run ON true
+			LEFT JOIN session_urls_status AS run ON run.session_url_id = work.root_id AND s.session_id = run.session_id
 			WHERE work.status = 'pending'
 			ORDER BY work.session_id, work.session_url_id
 		)SQL" )

@@ -163,7 +163,7 @@ runtime::Task< std::vector< SubscriptionProgress > > liveSubscriptionProgress(
 {
 	if ( sessions.empty() ) co_return std::vector< SubscriptionProgress > {};
 
-	// The same root boundary is used by finishSubscriptionRun. Include the generator itself.
+	// Include the generator and all descendants of the latest subscription root.
 	DBBindings bindings;
 	bindings.bind( std::move( sessions ) );
 	const auto rows {
@@ -179,8 +179,7 @@ runtime::Task< std::vector< SubscriptionProgress > > liveSubscriptionProgress(
 				    WHERE session_id = s.session_id AND parent_id IS NULL
 				    ORDER BY session_url_id DESC LIMIT 1
 				) AS root
-				JOIN session_urls_status AS work ON work.session_id = s.session_id
-				    AND work.session_url_id >= root.run_id
+				JOIN session_urls_status AS work ON work.root_id = root.run_id
 				WHERE s.session_id = ANY ($1::integer[])
 				GROUP BY s.session_id, s.subscription_id, root.run_id
 			)SQL",
@@ -220,30 +219,18 @@ runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
 		FROM session_urls_status AS root
 		JOIN subscriptions AS s ON s.session_id = root.session_id
 		JOIN subscription_groups AS g ON g.subscription_group_id = s.subscription_group_id
-		LEFT JOIN LATERAL (
-		    SELECT next_root.session_url_id AS id
-		    FROM session_urls_status AS next_root
-		    WHERE next_root.session_id = root.session_id AND next_root.parent_id IS NULL
-		      AND next_root.session_url_id > root.session_url_id
-		    ORDER BY next_root.session_url_id
-		    LIMIT 1
-		) AS next_run ON true
 		CROSS JOIN LATERAL (
 		    SELECT count(*) AS count
 		    FROM session_urls_status AS work
-		    WHERE work.session_id = root.session_id AND work.session_url_id > root.session_url_id
-		      AND work.parent_id IS NOT NULL
-		      AND (next_run.id IS NULL OR work.session_url_id < next_run.id)
+		    WHERE work.root_id = root.session_url_id AND work.parent_id IS NOT NULL
 		) AS discovered
 		CROSS JOIN LATERAL (
 		    SELECT count(*) AS count
 		    FROM session_urls_status AS work
 		    JOIN session_url_records AS result USING (session_url_id)
-		    WHERE work.session_id = root.session_id AND work.session_url_id >= root.session_url_id
-		      AND result.existing IS FALSE
-		      AND (next_run.id IS NULL OR work.session_url_id < next_run.id)
+		    WHERE work.root_id = root.session_url_id AND result.existing IS FALSE
 		) AS imported
-		WHERE root.session_url_id = ANY ($1::integer[])
+		WHERE root.session_url_id = ANY ($1::integer[]) AND root.parent_id IS NULL
 	)SQL",
 				std::move( bindings ) )
 			.rows<
@@ -290,7 +277,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		           summary.discovered_count,
 		           (SELECT count(*) FROM session_urls_status AS work
 		            JOIN session_url_records AS result USING (session_url_id)
-		            WHERE work.session_id = s.session_id AND work.session_url_id >= check_root.root_id
+		            WHERE work.root_id = check_root.root_id
 		              AND result.existing IS FALSE) AS imported_count,
 		           (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id)
 		               AS previous_download_count,
@@ -321,15 +308,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		                       AS recent
 		            FROM session_urls_status AS work
 		            JOIN session_url_records AS result USING (session_url_id)
-		            CROSS JOIN LATERAL (
-		                SELECT generator.payload
-		                FROM session_urls_status AS root
-		                LEFT JOIN session_generator_invocation AS generator USING (session_url_id)
-		                WHERE root.session_id = work.session_id AND root.parent_id IS NULL
-		                  AND root.session_url_id <= work.session_url_id
-		                ORDER BY root.session_url_id DESC
-		                LIMIT 1
-		            ) AS run
+		            JOIN session_generator_invocation AS run ON run.session_url_id = work.root_id
 		            CROSS JOIN LATERAL (
 		                SELECT url_id
 		                FROM (
@@ -353,7 +332,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		               min(COALESCE(error_message, 'Subscription download work failed'))
 		                   FILTER (WHERE status NOT IN ('completed', 'skipped')) AS error
 		        FROM session_urls_status
-		        WHERE session_id = s.session_id AND session_url_id >= check_root.root_id
+		        WHERE root_id = check_root.root_id
 		    ) AS summary
 		    WHERE s.subscription_id = $1 AND summary.remaining = 0
 		      AND (s.last_finished_at IS NULL OR s.last_finished_at < check_root.created_at)
@@ -362,8 +341,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		    INSERT INTO subscriptions_log (subscription_id, record_id)
 		    SELECT DISTINCT finished.subscription_id, records.record_id
 		    FROM finished
-		    JOIN session_urls_status AS work
-		        ON work.session_id = finished.session_id AND work.session_url_id >= finished.root_id
+		    JOIN session_urls_status AS work ON work.root_id = finished.root_id
 		    JOIN session_url_records AS records USING (session_url_id)
 		    WHERE NOT EXISTS (
 		        SELECT 1 FROM subscriptions_log AS logged
