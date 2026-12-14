@@ -141,8 +141,9 @@ runtime::Task< std::optional< SubscriptionAdmissionError > > failSubscriptionAdm
 			.query(
 				R"SQL(
 		UPDATE subscriptions AS s
-		SET last_error = $2, last_finished_at = now(), run_requested = false,
-		    next_run_at = now() + g.interval_seconds * interval '1 second'
+		SET last_error = $2, last_finished_at = now(), last_imported_count = 0, run_requested = false,
+		    next_run_at = now() + LEAST(g.max_interval_seconds, GREATEST(g.min_interval_seconds, g.interval_seconds))
+		                          * interval '1 second'
 		FROM subscription_groups AS g
 		WHERE s.subscription_id = $1 AND g.subscription_group_id = s.subscription_group_id
 		RETURNING floor(extract(epoch FROM s.next_run_at))::bigint, s.last_error
@@ -170,7 +171,7 @@ runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
 		co_await db
 			.query(
 				R"SQL(
-		SELECT root.session_id, root.session_url_id, discovered.count,
+		SELECT root.session_id, root.session_url_id, discovered.count, imported.count,
 		       CASE WHEN $2::boolean THEN (
 		           SELECT count(DISTINCT log.record_id)
 		           FROM subscriptions_log AS log
@@ -181,12 +182,29 @@ runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
 		FROM session_urls_status AS root
 		JOIN subscriptions AS s ON s.session_id = root.session_id
 		JOIN subscription_groups AS g ON g.subscription_group_id = s.subscription_group_id
+		LEFT JOIN LATERAL (
+		    SELECT next_root.session_url_id AS id
+		    FROM session_urls_status AS next_root
+		    WHERE next_root.session_id = root.session_id AND next_root.parent_id IS NULL
+		      AND next_root.session_url_id > root.session_url_id
+		    ORDER BY next_root.session_url_id
+		    LIMIT 1
+		) AS next_run ON true
 		CROSS JOIN LATERAL (
 		    SELECT count(*) AS count
 		    FROM session_urls_status AS work
 		    WHERE work.session_id = root.session_id AND work.session_url_id > root.session_url_id
 		      AND work.parent_id IS NOT NULL
+		      AND (next_run.id IS NULL OR work.session_url_id < next_run.id)
 		) AS discovered
+		CROSS JOIN LATERAL (
+		    SELECT count(*) AS count
+		    FROM session_urls_status AS work
+		    JOIN session_url_records AS result USING (session_url_id)
+		    WHERE work.session_id = root.session_id AND work.session_url_id >= root.session_url_id
+		      AND result.existing IS FALSE
+		      AND (next_run.id IS NULL OR work.session_url_id < next_run.id)
+		) AS imported
 		WHERE root.session_url_id = ANY ($1::integer[])
 	)SQL",
 				std::move( bindings ) )
@@ -194,22 +212,23 @@ runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
 				DownloadSessionID,
 				SessionUrlID,
 				std::int64_t,
+				std::int64_t,
 				std::optional< std::int64_t >,
 				std::string,
 				std::string >()
 	};
 	std::vector< SubscriptionRunCounts > result;
 	result.reserve( rows.size() );
-	for ( auto [ session, root, discovered, previous, generator, parameters ] : rows )
-		result.push_back( { session, root, discovered, previous, std::move( generator ), std::move( parameters ) } );
+	for ( auto [ session, root, discovered, imported, previous, generator, parameters ] : rows )
+		result.push_back(
+			{ session, root, discovered, imported, previous, std::move( generator ), std::move( parameters ) } );
 
 	co_return result;
 }
 
 runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 	DBContext& db,
-	const SubscriptionID id,
-	const std::chrono::days dead_after )
+	const SubscriptionID id )
 {
 	auto transaction { co_await db.transaction() };
 	DBBindings bindings;
@@ -223,7 +242,6 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 			bindings )
 		.result();
 
-	bindings.bind( static_cast< std::int64_t >( dead_after.count() ) );
 	auto rows {
 		co_await transaction
 			.query(
@@ -232,14 +250,18 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		    SELECT s.subscription_id, s.subscription_group_id, s.session_id, check_root.root_id, check_root.created_at AS started_at,
 		           summary.error,
 		           summary.discovered_count,
+		           (SELECT count(*) FROM session_urls_status AS work
+		            JOIN session_url_records AS result USING (session_url_id)
+		            WHERE work.session_id = s.session_id AND work.session_url_id >= check_root.root_id
+		              AND result.existing IS FALSE) AS imported_count,
 		           (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id)
 		               AS previous_download_count,
 		           GREATEST(s.latest_post_at, posts.latest_post_at) AS latest_post_at,
-		           CASE WHEN posts.oldest_recent_post < posts.latest_post_at THEN
-		               extract(epoch FROM ((now() AT TIME ZONE 'UTC') - posts.oldest_recent_post))
-		                   / NULLIF(posts.recent_count - 1, 0)
-		           END AS seconds_per_post
+		           posts.recent_count AS rate_post_count,
+		           floor(extract(epoch FROM posts.rate_window))::bigint AS rate_window_seconds,
+		           extract(epoch FROM posts.rate_window) / NULLIF(posts.recent_count, 0) AS seconds_per_post
 		    FROM subscriptions AS s
+		    JOIN subscription_groups AS g USING (subscription_group_id)
 		    CROSS JOIN LATERAL (
 		        SELECT root.session_url_id AS root_id, root.created_at, generator.payload
 		        FROM session_urls_status AS root
@@ -250,11 +272,15 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		    ) AS check_root
 		    CROSS JOIN LATERAL (
 		        SELECT max(observed.posted_at) AS latest_post_at,
-		               min(observed.posted_at) FILTER (WHERE recent) AS oldest_recent_post,
-		               count(*) FILTER (WHERE recent) AS recent_count
+		               count(*) FILTER (WHERE recent) AS recent_count,
+		               CASE WHEN count(*) > 0 THEN
+		                   LEAST(g.death_period_seconds * interval '1 second',
+		                         GREATEST(interval '30 seconds', (now() AT TIME ZONE 'UTC') - min(observed.posted_at)))
+		               END AS rate_window
 		        FROM (
 		            SELECT DISTINCT times.url_id, times.posted_at,
-		                   times.posted_at >= (now() AT TIME ZONE 'UTC') - interval '30 days' AS recent
+		                   times.posted_at >= (now() AT TIME ZONE 'UTC') - g.death_period_seconds * interval '1 second'
+		                       AS recent
 		            FROM session_urls_status AS work
 		            JOIN session_url_records AS result USING (session_url_id)
 		            CROSS JOIN LATERAL (
@@ -312,27 +338,37 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		    WHERE g.subscription_group_id = finished.subscription_group_id
 		)
 		UPDATE subscriptions AS s
-		SET last_finished_at = now(), last_error = finished.error,
+		SET last_finished_at = now(), last_error = finished.error, last_imported_count = finished.imported_count,
 		    last_successful_run_started_at = CASE WHEN finished.error IS NULL THEN finished.started_at
 		                                         ELSE s.last_successful_run_started_at END,
 		    initial_sync_complete = s.initial_sync_complete OR finished.error IS NULL,
 		    latest_post_at = finished.latest_post_at,
 		    seconds_per_post = CASE WHEN finished.error IS NULL THEN finished.seconds_per_post END,
+		    rate_post_count = CASE WHEN finished.error IS NULL THEN finished.rate_post_count END,
+		    rate_window_seconds = CASE WHEN finished.error IS NULL THEN finished.rate_window_seconds END,
 		    dead = CASE WHEN s.run_requested OR finished.error IS NOT NULL THEN s.dead
 		                ELSE COALESCE(
-		                    finished.latest_post_at <= (now() AT TIME ZONE 'UTC') - $2::bigint * interval '1 day',
+		                    GREATEST(finished.rate_post_count,
+		                             CASE WHEN finished.latest_post_at >= (now() AT TIME ZONE 'UTC')
+		                                       - g.death_period_seconds * interval '1 second' THEN 1 ELSE 0 END)
+		                        * g.death_period_seconds
+		                        < g.death_post_count * finished.rate_window_seconds,
 		                    false) END,
 		    next_run_at = CASE WHEN s.run_requested THEN now()
-		                       WHEN finished.error IS NOT NULL OR finished.seconds_per_post IS NULL
-		                            THEN now() + g.interval_seconds * interval '1 second'
-		                       ELSE now() + interval '1 second' * LEAST(g.interval_seconds,
-		                            GREATEST(60, ceil(finished.seconds_per_post * g.target_files_per_check)))
+		                       ELSE now() + interval '1 second' * LEAST(g.max_interval_seconds,
+		                            GREATEST(g.min_interval_seconds, CASE
+		                                WHEN finished.error IS NOT NULL OR finished.seconds_per_post IS NULL
+		                                     THEN g.interval_seconds
+		                                ELSE GREATEST(ceil(finished.seconds_per_post * g.target_files_per_check),
+		                                              ceil(0.25 * extract(epoch FROM
+		                                                  (now() AT TIME ZONE 'UTC') - finished.latest_post_at)))
+		                                END))
 		                  END
 		FROM finished, subscription_groups AS g
 		WHERE s.subscription_id = finished.subscription_id AND g.subscription_group_id = s.subscription_group_id
 		RETURNING s.session_id, finished.root_id, floor(extract(epoch FROM s.next_run_at))::bigint,
-		          s.initial_sync_complete, s.dead, s.last_error, finished.discovered_count, finished.previous_download_count,
-		          g.generator, s.values::text
+		          s.initial_sync_complete, s.dead, s.last_error, finished.discovered_count, finished.imported_count,
+		          finished.previous_download_count, g.generator, s.values::text
 	)SQL",
 				std::move( bindings ) )
 			.rows<
@@ -344,13 +380,14 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 				std::optional< std::string >,
 				std::int64_t,
 				std::int64_t,
+				std::int64_t,
 				std::string,
 				std::string >()
 	};
 	co_await transaction.commit();
 	if ( rows.empty() ) co_return std::nullopt;
 
-	auto [ session, root, next_run_at, synced, dead, error, discovered, previous, generator, parameters ] {
+	auto [ session, root, next_run_at, synced, dead, error, discovered, imported, previous, generator, parameters ] {
 		rows.row( 0 )
 	};
 	co_return FinishedSubscriptionRun {
@@ -361,6 +398,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		dead,
 		std::move( error ),
 		discovered,
+		imported,
 		previous,
 		std::move( generator ),
 		std::move( parameters )
@@ -414,22 +452,38 @@ runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
 	co_return exists ? SubscriptionRunRequest::disabled : SubscriptionRunRequest::missing;
 }
 
-runtime::Task< std::optional< std::vector< RecordID > > > subscriptionRecords( DBContext& db, const SubscriptionID id )
+runtime::Task< std::optional< std::vector< RecordID > > > subscriptionRecords(
+	DBContext& db,
+	const SubscriptionID id,
+	const std::int32_t limit )
 {
 	DBBindings bindings;
 	bindings.bind( id );
+	bindings.bind( limit );
 	const auto rows {
 		co_await db
 			.query(
 				R"SQL(
 			SELECT ARRAY(
-			    SELECT log.record_id FROM subscriptions_log AS log
-			    WHERE log.subscription_id = s.subscription_id AND log.record_id IS NOT NULL
-			    UNION
-			    SELECT result.record_id FROM session_urls_status AS work
-			    JOIN session_url_records AS result USING (session_url_id)
-			    WHERE work.session_id = s.session_id
-			    ORDER BY record_id
+			    SELECT linked.record_id FROM (
+			        SELECT log.record_id FROM subscriptions_log AS log
+			        WHERE log.subscription_id = s.subscription_id AND log.record_id IS NOT NULL
+			        UNION
+			        SELECT result.record_id FROM session_urls_status AS work
+			        JOIN session_url_records AS result USING (session_url_id)
+			        WHERE work.session_id = s.session_id
+			    ) AS linked
+			    -- Newest post first. Record IDs follow import order, which a first sync runs newest post
+			    -- first, and a record that was already in IDHAN keeps its older ID; they only break ties
+			    -- and order records without a known post time, which go last.
+			    LEFT JOIN LATERAL (
+			        SELECT max(times.posted_at) AS posted_at
+			        FROM url_mappings AS mapping
+			        JOIN url_post_times AS times USING (url_id)
+			        WHERE mapping.record_id = linked.record_id
+			    ) AS post ON true
+			    ORDER BY post.posted_at DESC NULLS LAST, linked.record_id DESC
+			    LIMIT NULLIF($2::integer, 0)
 			)
 			FROM subscriptions AS s WHERE s.subscription_id = $1
 		)SQL",
@@ -454,14 +508,17 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 			.query(
 				std::format(
 					R"SQL(
-		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.target_files_per_check, g.max_running,
-		       g.idle_seconds,
+		SELECT g.subscription_group_id, g.name, g.generator, g.origin, g.interval_seconds, g.min_interval_seconds,
+		       g.max_interval_seconds, g.target_files_per_check, g.max_running,
+		       g.idle_seconds, g.death_post_count, g.death_period_seconds,
 		       CASE WHEN g.last_run_finished_at + g.idle_seconds * interval '1 second' > now() AT TIME ZONE 'UTC'
 		            THEN floor(extract(epoch FROM g.last_run_finished_at + g.idle_seconds * interval '1 second'))::bigint
 		       END,
 		       g.enabled, s.subscription_id, s.values::text, s.enabled AND g.enabled,
 		       s.dead, s.run_requested, s.initial_sync_complete, floor(extract(epoch FROM s.next_run_at))::bigint,
-		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error, ({}) IS TRUE,
+		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error, s.seconds_per_post,
+		       s.rate_post_count, s.rate_window_seconds, s.last_imported_count,
+		       floor(extract(epoch FROM s.latest_post_at))::bigint, ({}) IS TRUE,
 		       records.record_count, records.record_ids
 		FROM subscription_groups AS g LEFT JOIN subscriptions AS s USING (subscription_group_id)
 		LEFT JOIN LATERAL (
@@ -489,7 +546,11 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 				std::string,
 				std::string,
 				std::int64_t,
+				std::int64_t,
+				std::int64_t,
 				std::int32_t,
+				std::int32_t,
+				std::int64_t,
 				std::int32_t,
 				std::int64_t,
 				std::optional< std::int64_t >,
@@ -504,35 +565,50 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 				std::optional< DownloadSessionID >,
 				std::optional< std::int64_t >,
 				std::optional< std::string >,
+				std::optional< double >,
+				std::optional< std::int64_t >,
+				std::optional< std::int64_t >,
+				std::optional< std::int64_t >,
+				std::optional< std::int64_t >,
 				bool,
 				std::int64_t,
 				std::optional< std::vector< RecordID > > >()
 	};
 	std::vector< SubscriptionGroupStatus > groups;
-	for ( auto
-	      [ group_id,
-	        name,
-	        generator,
-	        origin,
-	        interval_seconds,
-	        target_files_per_check,
-	        max_running,
-	        idle_seconds,
-	        idle_until,
-	        group_enabled,
-	        id,
-	        parameters,
-	        enabled,
-	        dead,
-	        requested,
-	        synced,
-	        next,
-	        session,
-	        finished,
-	        error,
-	        ready,
-	        record_count,
-	        record_ids ] : rows )
+	for (
+		auto
+		[ group_id,
+		  name,
+		  generator,
+		  origin,
+		  interval_seconds,
+		  min_interval_seconds,
+		  max_interval_seconds,
+		  target_files_per_check,
+		  max_running,
+		  idle_seconds,
+		  death_post_count,
+		  death_period_seconds,
+		  idle_until,
+		  group_enabled,
+		  id,
+		  parameters,
+		  enabled,
+		  dead,
+		  requested,
+		  synced,
+		  next,
+		  session,
+		  finished,
+		  error,
+		  seconds_per_post,
+		  rate_post_count,
+		  rate_window_seconds,
+		  last_imported_count,
+		  latest_post_at,
+		  ready,
+		  record_count,
+		  record_ids ] : rows )
 	{
 		if ( groups.empty() || groups.back().id != group_id )
 			groups.push_back(
@@ -541,9 +617,13 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 				  .generator = std::move( generator ),
 				  .origin = std::move( origin ),
 				  .interval_seconds = interval_seconds,
+				  .min_interval_seconds = min_interval_seconds,
+				  .max_interval_seconds = max_interval_seconds,
 				  .target_files_per_check = target_files_per_check,
 				  .max_running = max_running,
 				  .idle_seconds = idle_seconds,
+				  .death_post_count = death_post_count,
+				  .death_period_seconds = death_period_seconds,
 				  .idle_until = idle_until,
 				  .enabled = group_enabled,
 				  .items = {} } );
@@ -561,6 +641,11 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 			  .session_id = session,
 			  .last_finished_at = finished,
 			  .last_error = std::move( error ),
+			  .seconds_per_post = seconds_per_post,
+			  .rate_post_count = rate_post_count,
+			  .rate_window_seconds = rate_window_seconds,
+			  .last_imported_count = last_imported_count,
+			  .latest_post_at = latest_post_at,
 			  .ready = ready,
 			  .record_count = record_count,
 			  .record_ids = std::move( record_ids ).value_or( std::vector< RecordID > {} ) } );
@@ -610,13 +695,18 @@ runtime::Task< SubscriptionGroupID > createSubscriptionGroup( DBContext& db, New
 	bindings.bind( group.max_running );
 	bindings.bind( group.idle_seconds );
 	bindings.bind( group.target_files_per_check );
+	bindings.bind( group.death_post_count );
+	bindings.bind( group.death_period_seconds );
+	bindings.bind( group.min_interval_seconds );
+	bindings.bind( group.max_interval_seconds );
 	const auto rows {
 		co_await db
 			.query(
 				R"SQL(
 		INSERT INTO subscription_groups (name, generator, origin, interval_seconds, enabled, max_running, idle_seconds,
-		                                 target_files_per_check)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		                                 target_files_per_check, death_post_count, death_period_seconds,
+		                                 min_interval_seconds, max_interval_seconds)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING subscription_group_id
 	)SQL",
 				std::move( bindings ) )
@@ -639,6 +729,10 @@ runtime::Task< bool > updateSubscriptionGroup(
 	bindings.bind( changes.max_running );
 	bindings.bind( changes.idle_seconds );
 	bindings.bind( changes.target_files_per_check );
+	bindings.bind( changes.death_post_count );
+	bindings.bind( changes.death_period_seconds );
+	bindings.bind( changes.min_interval_seconds );
+	bindings.bind( changes.max_interval_seconds );
 	const auto rows {
 		co_await db
 			.query(
@@ -649,17 +743,25 @@ runtime::Task< bool > updateSubscriptionGroup(
 		        interval_seconds = COALESCE($4::bigint, interval_seconds), enabled = COALESCE($5::boolean, enabled),
 		        max_running = COALESCE($6::integer, max_running),
 		        idle_seconds = COALESCE($7::bigint, idle_seconds),
-		        target_files_per_check = COALESCE($8::integer, target_files_per_check)
+		        target_files_per_check = COALESCE($8::integer, target_files_per_check),
+		        death_post_count = COALESCE($9::integer, death_post_count),
+		        death_period_seconds = COALESCE($10::bigint, death_period_seconds),
+		        min_interval_seconds = COALESCE($11::bigint, min_interval_seconds),
+		        max_interval_seconds = COALESCE($12::bigint, max_interval_seconds)
 		    WHERE subscription_group_id = $1
-		    RETURNING subscription_group_id, interval_seconds, target_files_per_check
+		    RETURNING subscription_group_id, interval_seconds, min_interval_seconds, max_interval_seconds,
+		              target_files_per_check
 		), rescheduled AS (
 		    UPDATE subscriptions AS s
-		    SET next_run_at = s.last_finished_at + interval '1 second' * CASE
-		        WHEN s.last_error IS NOT NULL OR s.seconds_per_post IS NULL THEN changed.interval_seconds
-		        ELSE LEAST(changed.interval_seconds, GREATEST(60, ceil(s.seconds_per_post *
-		             changed.target_files_per_check))) END
+		    SET next_run_at = s.last_finished_at + interval '1 second' * LEAST(changed.max_interval_seconds,
+		        GREATEST(changed.min_interval_seconds, CASE
+		            WHEN s.last_error IS NOT NULL OR s.seconds_per_post IS NULL THEN changed.interval_seconds
+		            ELSE GREATEST(ceil(s.seconds_per_post * changed.target_files_per_check),
+		                          ceil(0.25 * extract(epoch FROM
+		                              (s.last_finished_at AT TIME ZONE 'UTC') - s.latest_post_at))) END))
 		    FROM changed
-		    WHERE ($4::bigint IS NOT NULL OR $8::integer IS NOT NULL)
+		    WHERE ($4::bigint IS NOT NULL OR $8::integer IS NOT NULL OR $11::bigint IS NOT NULL
+		           OR $12::bigint IS NOT NULL)
 		      AND s.subscription_group_id = changed.subscription_group_id
 		      AND s.last_finished_at IS NOT NULL AND NOT s.run_requested
 		      AND (s.initial_sync_complete OR s.last_error IS NOT NULL)
@@ -836,6 +938,8 @@ runtime::Task< SubscriptionChange > updateSubscription(
 		    initial_sync_complete = initial_sync_complete AND NOT $4::boolean,
 		    latest_post_at = CASE WHEN $4::boolean THEN NULL ELSE latest_post_at END,
 		    seconds_per_post = CASE WHEN $4::boolean THEN NULL ELSE seconds_per_post END,
+		    rate_post_count = CASE WHEN $4::boolean THEN NULL ELSE rate_post_count END,
+		    rate_window_seconds = CASE WHEN $4::boolean THEN NULL ELSE rate_window_seconds END,
 		    last_successful_run_started_at = CASE WHEN $4::boolean THEN NULL ELSE last_successful_run_started_at END,
 		    last_error = CASE WHEN $4::boolean THEN NULL ELSE last_error END,
 		    dead = dead AND NOT $4::boolean,

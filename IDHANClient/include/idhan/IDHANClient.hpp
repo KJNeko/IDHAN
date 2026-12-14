@@ -103,6 +103,8 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	QFuture< RecordID > getRandomActiveRecord();
 
+	QFuture< std::int64_t > setImportTimes( const std::vector< std::pair< std::string, std::int64_t > >& import_times );
+
 	QFuture< VersionInfo > queryVersion();
 
 	QFuture< std::vector< TagID > > createTags( const std::vector< std::string >& tags );

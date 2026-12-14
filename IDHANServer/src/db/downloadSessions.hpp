@@ -155,7 +155,7 @@ struct LearnedDownloadHost
 [[nodiscard]] runtime::Task< std::vector< DownloadSessionWorkStatus > > downloadSessionItems(
 	DBContext& db,
 	DownloadSessionID session,
-	std::vector< SessionUrlID > ids );
+	std::optional< std::vector< SessionUrlID > > ids );
 [[nodiscard]] runtime::Task< std::optional< DownloadSessionWorkStatus > > downloadSessionItem(
 	DBContext& db,
 	DownloadSessionID session,

@@ -1,10 +1,11 @@
-import {StrictMode, useSyncExternalStore} from 'react';
+import {StrictMode, useCallback, useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
 	IDHANClient,
-	type DownloadSessionSummary,
-	type SessionItemState,
-	type SubscriptionGroupSummary
+	type DownloadSessionState,
+	type EventStore,
+	type SessionItem,
+	type SubscriptionGroupState
 } from "@idhan/client";
 
 const root = document.getElementById('root');
@@ -21,7 +22,12 @@ const auth = await client.event_stream.ready;
 
 client.log.subscribe("info");
 
-const subscriptions = client.subscriptions;
+const {subscriptions, sessions, workers} = client;
+
+function useStore(store: EventStore<any>) {
+	const subscribe = useCallback((listener: () => void) => store.onChange(listener), [store]);
+	useSyncExternalStore(subscribe, () => store.version);
+}
 
 function sorted<T extends { id: number }>(entries: Record<string, T>): T[] {
 	return Object.values(entries).sort((a, b) => a.id - b.id);
@@ -35,57 +41,52 @@ function report(promise: Promise<void>) {
 	promise.catch(error => console.error(error));
 }
 
-function GroupNode({summary}: { summary: SubscriptionGroupSummary }) {
-	const id = summary.id;
+function GroupNode({group}: { group: SubscriptionGroupState }) {
+	const id = group.id;
 	const watched = subscriptions.isWatchingGroup(id);
-	const group = subscriptions.group(id);
 
 	return (
 		<li>
 			<label>
 				<input type="checkbox" checked={watched}
 					   onChange={event => report(subscriptions.watchGroup(id, event.target.checked))}/>
-				<Raw value={summary}/>
+				<Raw value={{...group, subscriptions: undefined}}/>
 			</label>
-			{watched && group && (
-				<>
-					<pre>{JSON.stringify({...group, subscriptions: undefined}, null, 2)}</pre>
-					<ul>
-						{sorted(group.subscriptions).map(summary => <li key={summary.id}><Raw value={summary}/></li>)}
-					</ul>
-				</>
+			{watched && (
+				<ul>
+					{sorted(group.subscriptions).map(subscription => <li key={subscription.id}><Raw
+						value={subscription}/></li>)}
+				</ul>
 			)}
 		</li>
 	);
 }
 
 function SubscriptionTree() {
-	useSyncExternalStore(listener => subscriptions.onChange(listener), () => subscriptions.version);
-
-	const watched = subscriptions.isWatchingGroupList();
+	useStore(subscriptions);
 
 	return (
 		<ul>
 			<li>
 				<label>
-					<input type="checkbox" checked={watched}
+					<input type="checkbox" checked={subscriptions.isWatchingGroupList()}
 						   onChange={event => report(subscriptions.watchGroupList(event.target.checked))}/>
 					Subscription groups
 				</label>
-				{watched && subscriptions.group_list && (
-					<ul>
-						{sorted(subscriptions.group_list).map(summary => <GroupNode key={summary.id}
-						                                                            summary={summary}/>)}
-					</ul>
-				)}
+				<label>
+					<input type="checkbox" checked={subscriptions.isWatchingCounts()}
+						   onChange={event => report(subscriptions.watchCounts(event.target.checked))}/>
+					Counts only
+				</label>
+				<ul>
+					{sorted(subscriptions.groups).map(group => <GroupNode key={group.id} group={group}/>)}
+				</ul>
 			</li>
 		</ul>
 	);
 }
 
-const sessions = client.sessions;
-
-function ItemNode({item, children}: { item: SessionItemState, children: Map<number | null, SessionItemState[]> }) {
+function ItemNode({item, children}: { item: SessionItem, children: Map<number | null, SessionItem[]> }) {
 	return (
 		<li>
 			<Raw value={item}/>
@@ -98,12 +99,14 @@ function ItemNode({item, children}: { item: SessionItemState, children: Map<numb
 	);
 }
 
-function ItemTree({items}: { items: Record<string, SessionItemState> }) {
-	const children = new Map<number | null, SessionItemState[]>();
+function ItemTree({items}: { items: Record<string, SessionItem> }) {
+	const children = new Map<number | null, SessionItem[]>();
 	for (const item of sorted(items)) {
-		const siblings = children.get(item.parent_id) ?? [];
+		const has_parent = item.parent_id !== undefined && item.parent_id !== null && items[item.parent_id] !== undefined;
+		const parent = has_parent ? item.parent_id! : null;
+		const siblings = children.get(parent) ?? [];
 		siblings.push(item);
-		children.set(item.parent_id, siblings);
+		children.set(parent, siblings);
 	}
 
 	return (
@@ -113,53 +116,62 @@ function ItemTree({items}: { items: Record<string, SessionItemState> }) {
 	);
 }
 
-function SessionNode({summary}: { summary: DownloadSessionSummary }) {
-	const id = summary.id;
-	const watched = sessions.isWatchingSession(id);
-	const session = sessions.session(id);
+function SessionNode({session}: { session: DownloadSessionState }) {
+	const id = session.id;
 
 	return (
 		<li>
 			<label>
-				<input type="checkbox" checked={watched}
-					   onChange={event => report(sessions.watchSession(id, event.target.checked))}/>
-				<Raw value={summary}/>
+				<input type="checkbox" checked={sessions.isWatchingItems(id)}
+					   onChange={event => report(sessions.watchItems(id, event.target.checked))}/>
+				<Raw value={{...session, items: undefined}}/>
 			</label>
-			{watched && session && (
-				<>
-					<pre>{JSON.stringify({...session, items: undefined}, null, 2)}</pre>
-					<ItemTree items={session.items}/>
-				</>
-			)}
+			{Object.keys(session.items).length > 0 && <ItemTree items={session.items}/>}
 		</li>
 	);
 }
 
 function SessionTree() {
-	useSyncExternalStore(listener => sessions.onChange(listener), () => sessions.version);
-
-	const watched = sessions.isWatchingList();
-	const subscribeAll = () => {
-		for (const summary of sorted(sessions.session_list ?? {}))
-			if (!sessions.isWatchingSession(summary.id))
-				report(sessions.watchSession(summary.id, true));
-	};
+	useStore(sessions);
 
 	return (
 		<ul>
 			<li>
 				<label>
-					<input type="checkbox" checked={watched}
+					<input type="checkbox" checked={sessions.isWatchingList()}
 						   onChange={event => report(sessions.watchList(event.target.checked))}/>
 					Download sessions
 				</label>
-				{watched && sessions.session_list && <button onClick={subscribeAll}>Subscribe to all</button>}
-				{watched && sessions.session_list && (
-					<ul>
-						{sorted(sessions.session_list).map(summary => <SessionNode key={summary.id}
-						                                                           summary={summary}/>)}
-					</ul>
-				)}
+				<label>
+					<input type="checkbox" checked={sessions.isWatchingCounts()}
+						   onChange={event => report(sessions.watchCounts(event.target.checked))}/>
+					Counts only
+				</label>
+				<label>
+					<input type="checkbox" checked={sessions.isWatchingItems()}
+						   onChange={event => report(sessions.watchItems(undefined, event.target.checked))}/>
+					Items of all sessions
+				</label>
+				<ul>
+					{sorted(sessions.sessions).map(session => <SessionNode key={session.id} session={session}/>)}
+				</ul>
+			</li>
+		</ul>
+	);
+}
+
+function WorkerPanel() {
+	useStore(workers);
+
+	return (
+		<ul>
+			<li>
+				<label>
+					<input type="checkbox" checked={workers.isWatching()}
+						   onChange={event => report(workers.watch(event.target.checked))}/>
+					Worker stats
+				</label>
+				{workers.stats && <pre>{JSON.stringify(workers.stats, null, 2)}</pre>}
 			</li>
 		</ul>
 	);
@@ -175,5 +187,6 @@ createRoot(root).render(
 		<br/>
 		<SubscriptionTree/>
 		<SessionTree/>
+		<WorkerPanel/>
 	</StrictMode>,
 );

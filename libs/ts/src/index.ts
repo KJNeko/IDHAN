@@ -1,28 +1,59 @@
 export {IDHANClient} from './Client.js';
 export {IDHANEventStream} from './EventStream.js';
+export {EventStore} from './EventStore.js';
 export {Logger} from './Logger.js';
-export {Subscriptions} from './Subscriptions.js';
-export {DownloadSessions} from './DownloadSessions.js';
+export {
+	Subscriptions,
+	group_list_events,
+	group_detail_events,
+	group_count_events,
+	subscription_run_events
+} from './Subscriptions.js';
+export {
+	DownloadSessions,
+	session_list_events,
+	session_item_events,
+	session_count_events
+} from './DownloadSessions.js';
+export {WorkerStats} from './WorkerStats.js';
+export type {ScopeKey} from './EventStore.js';
+export type {DownloadSessionEventName, DownloadSessionState, SessionItem} from './DownloadSessions.js';
+export type {SubscriptionEventName, SubscriptionGroupState, SubscriptionState} from './Subscriptions.js';
+export type {Keyed} from './state.js';
+export type {LogLevel, LogEntry, IDHANLogEvent, LogListener} from './Logger.js';
 export type {
-	DownloadSessionSummary,
-	DownloadSessionState,
+	IDHANEvent,
+	AuthEvent,
+	ResyncEvent,
+	IDHANErrorEvent,
+	IDHANEvents,
+	SnapshotEvent,
+	StateEvent,
+	StateEventName,
+	SessionCounts,
 	SessionItemStatus,
 	SessionItemRecord,
-	SessionItemState,
-	DownloadSessionsEvent,
-	DownloadSessionEvent
-} from './DownloadSessions.js';
-export type {Keyed, RemoveTree, DeepPartial} from './state.js';
-export type {
+	SessionCreatedEvent,
+	SessionRenamedEvent,
+	SessionRemovedEvent,
+	SessionStateEvent,
+	SessionCountsEvent,
+	ItemAddedEvent,
+	ItemStatusEvent,
+	ItemRecordsEvent,
+	SubscriptionGroupSettings,
 	SubscriptionGroupCounts,
-	SubscriptionGroupSummary,
-	SubscriptionGroupState,
-	SubscriptionSummary,
-	SubscriptionGroupsEvent,
-	SubscriptionGroupEvent,
+	GroupCreatedEvent,
+	GroupUpdatedEvent,
+	GroupRemovedEvent,
+	GroupCountsEvent,
+	SubscriptionStateEvent,
+	SubscriptionRemovedEvent,
 	SubscriptionStartedEvent,
-	SubscriptionFinishedEvent
-} from './Subscriptions.js';
-export type {LogLevel, LogEntry, IDHANLogEvent, LogListener} from './Logger.js';
-export type {IDHANEvent, AuthEvent, ResyncEvent, IDHANErrorEvent, IDHANEvents} from './events.js';
-export type {ClientOptions, VersionResponse} from './types.js';
+	SubscriptionFinishedEvent,
+	WorkerRuntime,
+	WorkerStatsEvent
+} from './events.js';
+export type {
+	ClientOptions, ImportHistoryDay, ImportHistoryOptions, ImportHistoryResponse, VersionResponse
+} from './types.js';

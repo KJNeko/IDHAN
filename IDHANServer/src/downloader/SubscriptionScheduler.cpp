@@ -113,16 +113,18 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 			describeSubscription( data, due->generator, due->parameters );
 			data[ "mode" ] = due->initial_sync_complete ? "check" : "sync";
 			data[ "discovered_count" ] = 0;
+			data[ "imported_count" ] = 0;
 			data[ "previous_download_count" ] = Json::Int64 { due->previous_download_count };
 			notifyProgress(
 				subscriptionProgress( due->id, root.session, root.id ), "subscription.started", std::move( data ) );
 		}
+		itemsAdded( work );
 		schedule(
 			work,
 			due->id,
 			due->initial_sync_complete,
 			db::SubscriptionRunCounts {
-				root.session, root.id, 0, due->previous_download_count, due->generator, due->parameters } );
+				root.session, root.id, 0, 0, due->previous_download_count, due->generator, due->parameters } );
 	}
 }
 
@@ -144,16 +146,19 @@ runtime::Task<> ServerDownloadSessions::publishSubscriptionProgress()
 	{
 		const auto active { m_active.find( count.session ) };
 		if ( active == m_active.end() || !active->second.subscription || !active->second.subscription_run
-		     || active->second.subscription_run->root_item != count.root_item
-		     || active->second.subscription_run->discovered_count == count.discovered_count )
+		     || active->second.subscription_run->root_item != count.root_item )
 			continue;
 
 		auto& run { *active->second.subscription_run };
+		if ( run.discovered_count == count.discovered_count && run.imported_count == count.imported_count ) continue;
+
 		run.discovered_count = count.discovered_count;
+		run.imported_count = count.imported_count;
 		Json::Value data;
 		describeSubscription( data, run.generator, run.parameters );
 		data[ "mode" ] = active->second.subscription_check ? "check" : "sync";
 		data[ "discovered_count" ] = Json::Int64 { count.discovered_count };
+		data[ "imported_count" ] = Json::Int64 { count.imported_count };
 		if ( run.previous_download_count )
 			data[ "previous_download_count" ] = Json::Int64 { *run.previous_download_count };
 		notifyProgress(

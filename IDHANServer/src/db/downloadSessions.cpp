@@ -386,7 +386,7 @@ runtime::Task< std::optional< DownloadSessionDetails > > downloadSessionDetails(
 runtime::Task< std::vector< DownloadSessionWorkStatus > > downloadSessionItems(
 	DBContext& db,
 	const DownloadSessionID session,
-	std::vector< SessionUrlID > ids )
+	std::optional< std::vector< SessionUrlID > > ids )
 {
 	auto transaction { co_await db.transaction() };
 	co_await transaction.query( "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" ).result();

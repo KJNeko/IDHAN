@@ -1,151 +1,138 @@
 import type {IDHANClient} from './Client.js';
-import type {IDHANEvent} from './events.js';
-import {deletedIds, type Keyed} from './state.js';
+import {EventStore} from './EventStore.js';
+import type {SessionCounts, SessionItemRecord, SessionItemStatus, StateEvent} from './events.js';
+import type {Keyed} from './state.js';
 
-export interface DownloadSessionSummary {
+export const session_list_events = [
+	"session_created",
+	"session_renamed",
+	"session_removed",
+	"session_state",
+	"session_counts"
+] as const;
+
+export const session_item_events = ["item_added", "item_status", "item_records"] as const;
+
+export const session_count_events = ["session_counts", "session_removed"] as const;
+
+export type DownloadSessionEventName = typeof session_list_events[number] | typeof session_item_events[number];
+
+export interface SessionItem {
 	id: number;
-	name: string;
-	is_subscription: boolean;
-	active: boolean;
+	parent_id?: number | null;
+	created_at?: number;
+	url?: string | null;
+	generator_invocation?: Record<string, unknown> | null;
+	status?: SessionItemStatus;
+	finished_at?: number | null;
+	error_message?: string | null;
+	records?: Keyed<SessionItemRecord>;
 }
 
-export type SessionItemStatus = "pending" | "active" | "completed" | "failed_error" | "canceled" | "skipped";
-
-export interface SessionItemRecord {
-	imported_time: number | null;
-	existing: boolean | null;
-}
-
-export interface SessionItemState {
+export interface DownloadSessionState {
 	id: number;
-	parent_id: number | null;
-	status: SessionItemStatus;
-	created_at: number;
-	finished_at: number | null;
-	error_message: string | null;
-	url: string | null;
-	generator_invocation: Record<string, unknown> | null;
-	records: Keyed<SessionItemRecord>;
+	name?: string;
+	is_subscription?: boolean;
+	active?: boolean;
+	counts?: SessionCounts;
+	items: Keyed<SessionItem>;
 }
 
-export interface DownloadSessionState extends DownloadSessionSummary {
-	pending: number;
-	running: number;
-	completed: number;
-	failed: number;
-	canceled: number;
-	skipped: number;
-	items: Keyed<SessionItemState>;
-}
-
-export interface DownloadSessionsEvent extends IDHANEvent {
-	type: "download_sessions";
-	sessions: Keyed<DownloadSessionSummary>;
-}
-
-export interface DownloadSessionEvent extends IDHANEvent {
-	type: "download_session";
-	sessions: Keyed<DownloadSessionState>;
-}
-
-const notify_delay_ms = 16;
-
-export class DownloadSessions {
-	public version = 0;
-	public session_list?: Keyed<DownloadSessionSummary>;
-	private readonly client: IDHANClient;
-	private listeners = new Set<() => void>();
-	private notify_timer?: ReturnType<typeof setTimeout>;
-	private watching_list = false;
-	private readonly watched_sessions = new Set<number>();
-	private sessions: Keyed<DownloadSessionState> = {};
+export class DownloadSessions extends EventStore<DownloadSessionEventName> {
+	public sessions: Keyed<DownloadSessionState> = {};
 
 	constructor(client: IDHANClient) {
-		this.client = client;
-
-		const events = client.event_stream.events;
-		events.on("download_sessions", state => {
-			this.session_list = state.sessions;
-			this.changed();
-		});
-		events.on("download_session", state => {
-			this.sessions = state.sessions;
-			this.changed();
-		});
-		events.onPartial("download_session", () => {
-		}, changes => {
-			for (const id of deletedIds(changes.remove?.sessions, changes.sessions))
-				this.watched_sessions.delete(id);
-		});
-		events.on("auth", auth => {
-			if (auth.authed)
-				this.resubscribe();
-		});
-		events.on("resync", () => this.resubscribe());
-	}
-
-	public session(id: number): DownloadSessionState | undefined {
-		return this.watched_sessions.has(id) ? this.sessions[id] : undefined;
+		super(client, [...session_list_events, ...session_item_events], "session_id");
 	}
 
 	public isWatchingList(): boolean {
-		return this.watching_list;
-	}
-
-	public isWatchingSession(id: number): boolean {
-		return this.watched_sessions.has(id);
+		return this.watching(session_list_events, undefined, "list");
 	}
 
 	public async watchList(watch: boolean) {
-		this.watching_list = watch;
-		if (!watch)
-			this.session_list = undefined;
-		this.changed();
-
-		const type = watch ? "subscribe_download_sessions" : "unsubscribe_download_sessions";
-		await this.client.event_stream.sendExpectResponse({type});
+		await this.setWatching(session_list_events, undefined, "list", watch);
 	}
 
-	public async watchSession(id: number, watch: boolean) {
-		if (watch)
-			this.watched_sessions.add(id);
-		else
-			this.watched_sessions.delete(id);
-		this.changed();
-
-		const type = watch ? "subscribe_download_session" : "unsubscribe_download_session";
-		await this.client.event_stream.sendExpectResponse({type, session_id: id});
+	public isWatchingCounts(): boolean {
+		return this.watching(session_count_events, undefined, "counts");
 	}
 
-	public onChange(listener: () => void): () => void {
-		this.listeners.add(listener);
-		return () => {
-			this.listeners.delete(listener);
-		};
+	public async watchCounts(watch: boolean) {
+		await this.setWatching(session_count_events, undefined, "counts", watch);
 	}
 
-	private resubscribe() {
-		const stream = this.client.event_stream;
-		const requests: object[] = [];
-
-		if (this.watching_list)
-			requests.push({type: "subscribe_download_sessions"});
-		for (const id of this.watched_sessions)
-			requests.push({type: "subscribe_download_session", session_id: id});
-
-		for (const request of requests)
-			stream.sendExpectResponse(request).catch(error => console.error("Could not resubscribe", request, error));
+	public isWatchingItems(id?: number): boolean {
+		return this.watching(session_item_events, id, "items");
 	}
 
-	private changed() {
-		if (this.notify_timer !== undefined)
-			return;
+	public async watchItems(id: number | undefined, watch: boolean) {
+		await this.setWatching(session_item_events, id, "items", watch);
+	}
 
-		this.notify_timer = setTimeout(() => {
-			this.notify_timer = undefined;
-			++this.version;
-			for (const listener of this.listeners)
-				listener();
-		}, notify_delay_ms);
+	protected clear() {
+		this.sessions = {};
+	}
+
+	protected apply(event: StateEvent) {
+		switch (event.type) {
+			case "session_created": {
+				const session = this.entry(event.session_id);
+				session.name = event.name;
+				session.is_subscription = event.is_subscription;
+				break;
+			}
+			case "session_renamed":
+				this.entry(event.session_id).name = event.name;
+				break;
+			case "session_removed":
+				delete this.sessions[event.session_id];
+				this.forget(event.session_id);
+				break;
+			case "session_state":
+				this.entry(event.session_id).active = event.active;
+				break;
+			case "session_counts":
+				this.entry(event.session_id).counts = event.counts;
+				break;
+			case "item_added": {
+				const item = this.item(event.session_id, event.item_id);
+				item.parent_id = event.parent_id;
+				item.created_at = event.created_at;
+				item.url = event.url;
+				item.generator_invocation = event.generator_invocation;
+				break;
+			}
+			case "item_status": {
+				const item = this.item(event.session_id, event.item_id);
+				item.status = event.status;
+				item.finished_at = event.finished_at;
+				item.error_message = event.error_message;
+				break;
+			}
+			case "item_records":
+				this.item(event.session_id, event.item_id).records = event.records;
+				break;
+		}
+	}
+
+	private entry(id: number): DownloadSessionState {
+		const existing = this.sessions[id];
+		if (existing !== undefined)
+			return existing;
+
+		const created: DownloadSessionState = {id, items: {}};
+		this.sessions[id] = created;
+		return created;
+	}
+
+	private item(session_id: number, id: number): SessionItem {
+		const items = this.entry(session_id).items;
+		const existing = items[id];
+		if (existing !== undefined)
+			return existing;
+
+		const created: SessionItem = {id};
+		items[id] = created;
+		return created;
 	}
 }

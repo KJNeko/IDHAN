@@ -137,6 +137,14 @@ struct SubscriptionStatusResponse
 	bool pending;
 	std::optional< std::int64_t > last_finished_at;
 	std::optional< std::string > last_error;
+	//! Estimated seconds between posts, if enough dated posts were observed.
+	std::optional< double > seconds_per_post;
+	std::optional< std::int64_t > rate_post_count;
+	std::optional< std::int64_t > rate_window_seconds;
+	//! Files newly imported in the last run, if a count was recorded.
+	std::optional< std::int64_t > last_imported_count;
+	//! The newest post seen, in unix seconds; a subscription dies when this is too long ago.
+	std::optional< std::int64_t > latest_post_at;
 	std::int64_t record_count;
 	std::vector< RecordID > record_ids;
 };
@@ -148,9 +156,13 @@ struct SubscriptionGroupResponse
 	std::string generator;
 	std::optional< std::string > site_id;
 	std::int64_t interval_seconds;
+	std::int64_t min_interval_seconds;
+	std::int64_t max_interval_seconds;
 	std::int32_t target_files_per_check;
 	std::int32_t max_running;
 	std::int64_t idle_seconds;
+	std::int32_t death_post_count;
+	std::int64_t death_period_seconds;
 	//! When the group's idle period after its last run ends, while it is still idling.
 	std::optional< std::int64_t > idle_until;
 	bool enabled;
@@ -163,14 +175,20 @@ struct CreateSubscriptionGroupRequest
 	std::string parser;
 	std::string generator;
 	std::optional< std::string > site_id;
-	//! Maximum time between scheduled checks.
+	//! Time between checks for a subscription without a post rate, or after a failed run.
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::int64_t interval_seconds { 2592000 };
-	[[= http::Minimum { 1 }]] std::int32_t target_files_per_check { 4 };
+	//! Shortest time between scheduled checks.
+	[[ = http::Minimum { 60 }, = http::Maximum { 31536000 } ]] std::int64_t min_interval_seconds { 3600 };
+	//! Longest time between scheduled checks.
+	[[ = http::Minimum { 60 }, = http::Maximum { 31536000 } ]] std::int64_t max_interval_seconds { 604800 };
+	[[= http::Minimum { 1 }]] std::int32_t target_files_per_check { 3 };
 	//! How many subscriptions in the group may run at once.
 	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::int32_t max_running { 2 };
 	//! How long the group stays idle after a run finishes before it starts the next one. Above zero, its
 	//! subscriptions run one at a time. A requested run skips the wait.
 	[[= http::Minimum { 0 }]][ [= http::Maximum { 31536000 }] ] std::int64_t idle_seconds { 0 };
+	[[= http::Minimum { 0 }]] std::int32_t death_post_count { 1 };
+	[[= http::Minimum { 86400 }]][ [= http::Maximum { 315360000 }] ] std::int64_t death_period_seconds { 15552000 };
 	bool enabled { true };
 };
 
@@ -184,11 +202,17 @@ struct UpdateSubscriptionGroupRequest
 	std::optional< std::string > name;
 	//! An empty string lets a generator with one site choose it automatically.
 	std::optional< std::string > site_id;
-	//! Maximum time between scheduled checks.
+	//! Time between checks for a subscription without a post rate, or after a failed run.
 	[[= http::Minimum { 60 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > interval_seconds;
+	//! Shortest time between scheduled checks.
+	[[ = http::Minimum { 60 }, = http::Maximum { 31536000 } ]] std::optional< std::int64_t > min_interval_seconds;
+	//! Longest time between scheduled checks.
+	[[ = http::Minimum { 60 }, = http::Maximum { 31536000 } ]] std::optional< std::int64_t > max_interval_seconds;
 	[[= http::Minimum { 1 }]] std::optional< std::int32_t > target_files_per_check;
 	[[= http::Minimum { 1 }]][ [= http::Maximum { 100 }] ] std::optional< std::int32_t > max_running;
 	[[= http::Minimum { 0 }]][ [= http::Maximum { 31536000 }] ] std::optional< std::int64_t > idle_seconds;
+	[[= http::Minimum { 0 }]] std::optional< std::int32_t > death_post_count;
+	[[= http::Minimum { 86400 }]][ [= http::Maximum { 315360000 }] ] std::optional< std::int64_t > death_period_seconds;
 	std::optional< bool > enabled;
 };
 
@@ -392,6 +416,12 @@ struct ListSubscriptionsQuery
 	bool include_records { true };
 };
 
+struct ListSubscriptionRecordsQuery
+{
+	//! Only this many records, the newest.
+	[[= http::Minimum { 1 }]] http::possiblyMissing< std::int32_t > limit;
+};
+
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions"}]]
 [[= http::Group{"Subscriptions"}]]
 [[= http::Description{"Lists subscription groups with scheduling status and record counts. Set include_records to false to omit the record IDs."}]]
@@ -400,11 +430,11 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/subscriptions/{subscription_id}/records"}]]
 [[= http::Group{"Subscriptions"}]]
-[[= http::Description{"Lists the distinct records linked by a subscription."}]]
+[[= http::Description{"Lists the distinct records linked by a subscription, newest post first. With limit, lists only that many."}]]
 [[= http::Validation< http::validation::PositiveInteger< SubscriptionID > >{"subscription_id"}]]
 [[= http::Output< http::ErrorResponse >{404}]]
 http::HTTPTask< http::JsonResult< std::vector< RecordID > > > listSubscriptionRecords(
-	db::DBContext& db, http::RequestContext context );
+	db::DBContext& db, http::RequestContext context, http::Query< ListSubscriptionRecordsQuery > query );
 
 [[nodiscard]] runtime::Task< http::SSEInitialEvent > downloadListsEvent(
 	db::DBContext& db,
