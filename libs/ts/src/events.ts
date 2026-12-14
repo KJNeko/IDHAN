@@ -5,7 +5,8 @@ import type {TypedEmitter} from './TypedEmitter.js';
 export interface IDHANEvent {
 	type: string;
 	uid?: string;
-	seq?: number;
+	/** Unsigned 64-bit sequence, kept as decimal digits for JSON serialization. */
+	seq?: string;
 }
 
 export interface AuthEvent extends IDHANEvent {

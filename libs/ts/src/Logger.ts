@@ -4,9 +4,10 @@ import type {AuthEvent, IDHANEvent} from './events.js';
 export type LogLevel = "trace" | "debug" | "info" | "warning" | "error" | "critical";
 
 export interface LogEntry {
-	time: number;
+	/** Unix microseconds as decimal digits. */
+	time: string;
 	level: LogLevel;
-	thread: number;
+	thread: string;
 	message: string;
 }
 

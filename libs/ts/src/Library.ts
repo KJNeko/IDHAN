@@ -1,0 +1,153 @@
+import {SubscriptionApi} from './SubscriptionApi.js';
+import type {RecordID, TagDomainID, TagID} from './ids.js';
+import {checkRecordID} from './internal/integers.js';
+import {Http, jsonBody, query} from './Http.js';
+import {IDHANRecord, type TagInput} from './Record.js';
+import type {RecordBatch} from './RecordInfo.js';
+import {metadataBatches} from './internal/recordMetadata.js';
+import type {
+	AutocompleteOptions, ClientOptions, FileImportResult, ImportHistoryOptions, ImportHistoryResponse,
+	SearchOptions, SearchResult, TagDomain, TagInfo, TagMatch, VersionResponse
+} from './types.js';
+
+const importTimeBatchSize = 10000;
+
+/** HTTP-only access to the media library. */
+export class IDHANLibrary {
+	public readonly host: string;
+	public api_key?: string;
+	readonly #http = new Http(this);
+	public readonly subscriptionApi = new SubscriptionApi(this.#http);
+
+	constructor(options: ClientOptions) {
+		this.host = options.host.replace(/\/+$/, '');
+		this.api_key = options.api_key;
+	}
+
+	public version(): Promise<VersionResponse> {
+		return this.#http.version();
+	}
+
+	public verifyAuthentication(): Promise<{ authenticated: boolean }> {
+		return this.#http.json('/auth/verify');
+	}
+
+	public record(id: RecordID): IDHANRecord {
+		return new IDHANRecord(id, this.#http);
+	}
+
+	public async findRecord(sha256: string, signal?: AbortSignal): Promise<IDHANRecord | undefined> {
+		const result = await this.#http.json<{ found: boolean, record_id?: number }>(
+			'/records/search' + query({sha256}), {signal}
+		);
+		return result.record_id === undefined ? undefined : this.record(result.record_id);
+	}
+
+	public async randomRecord(signal?: AbortSignal): Promise<IDHANRecord> {
+		const {record_id} = await this.#http.json<{ record_id: number }>('/records/random', {signal});
+		return this.record(record_id);
+	}
+
+	public search(options: SearchOptions = {}, signal?: AbortSignal): Promise<SearchResult> {
+		return this.#http.json('/search', jsonBody(options, signal), {keys: ['query_ms', 'rows', 'micros']});
+	}
+
+	/** Yield results as they arrive, with at most one request in flight. */
+	public metadataBatches(ids: readonly RecordID[], signal?: AbortSignal): AsyncGenerator<RecordBatch> {
+		return metadataBatches(this.#http, ids, signal);
+	}
+
+	public async metadata(record_ids: readonly RecordID[], signal?: AbortSignal): Promise<RecordBatch> {
+		const result: RecordBatch = {records: [], missing: []};
+		for await (const batch of this.metadataBatches(record_ids, signal)) {
+			result.records.push(...batch.records);
+			result.missing.push(...batch.missing);
+		}
+		return result;
+	}
+
+	public tagDomains(signal?: AbortSignal): Promise<TagDomain[]> {
+		return this.#http.json('/tags/domain/list', {signal});
+	}
+
+	public tagInfo(tag_id: TagID, signal?: AbortSignal): Promise<TagInfo> {
+		return this.#http.json('/tags/info' + query({tag_id}), {signal}, {keys: ['storage_count', 'display_count']});
+	}
+
+	public autocomplete(tag: string, options: AutocompleteOptions = {}, signal?: AbortSignal): Promise<TagMatch[]> {
+		const limit = options.limit === undefined ? undefined : Math.min(options.limit, 256);
+		return this.#http.json('/tags/autocomplete' + query({...options, tag, limit}), {signal}, {keys: ['count']});
+	}
+
+	public addTags(tag_domain_id: TagDomainID, records: RecordID[], input: { tags: TagInput[] } | {
+		sets: TagInput[][]
+	}): Promise<void> {
+		if ('sets' in input && input.sets.length !== records.length)
+			throw new RangeError('Expected one tag set per record');
+
+		records.forEach(checkRecordID);
+		return this.#http.update('/records/tags/add' + query({tag_domain_id}), {...input, records});
+	}
+
+	public removeTags(tag_domain_id: TagDomainID, records: RecordID[], sets: TagID[][]): Promise<void> {
+		if (sets.length !== records.length)
+			throw new RangeError('Expected one tag set per record');
+
+		records.forEach(checkRecordID);
+		return this.#http.update('/records/tags/remove' + query({tag_domain_id}), {records, sets});
+	}
+
+	public async createRecord(sha256: string): Promise<IDHANRecord> {
+		const {record_id} = await this.#http.json<{ record_id: number }>('/records/create', jsonBody({sha256}));
+		return this.record(record_id);
+	}
+
+	public createRecords(sha256: string[]): Promise<RecordID[]> {
+		return this.#http.json('/records/create', jsonBody({sha256}));
+	}
+
+	public importFile(
+		file: Blob | ArrayBuffer,
+		options: { filename?: string, force_import?: boolean } = {},
+		signal?: AbortSignal
+	): Promise<FileImportResult> {
+		return this.#http.json('/file/import' + query(options), {
+			method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: file, signal
+		});
+	}
+
+	/** Backdate existing imports using Unix timestamps in seconds. */
+	public async setImportTimes(
+		records: readonly { sha256: string, import_time: number }[],
+		signal?: AbortSignal
+	): Promise<{ updated: number }> {
+		// Match the server's MIN(import_time) per hash before splitting across requests.
+		const earliest = new Map<string, number>();
+		for (const {sha256, import_time} of records) {
+			if (!/^[a-f0-9]{64}$/i.test(sha256) || !Number.isSafeInteger(import_time) || import_time < 0)
+				throw new RangeError('Expected a SHA-256 hex string and non-negative Unix seconds');
+
+			const hash = sha256.toLowerCase();
+			earliest.set(hash, Math.min(import_time, earliest.get(hash) ?? import_time));
+		}
+
+		const entries = Array.from(earliest, ([sha256, import_time]) => ({sha256, import_time}));
+		let updated = 0;
+		for (let start = 0; start < entries.length; start += importTimeBatchSize) {
+			signal?.throwIfAborted?.();
+			const batch = entries.slice(start, start + importTimeBatchSize);
+			const result = await this.#http.json<{ updated: number }>(
+				'/records/import-times', jsonBody({records: batch}, signal)
+			);
+			updated += result.updated;
+		}
+		return {updated};
+	}
+
+	public importHistory(options: ImportHistoryOptions = {}): Promise<ImportHistoryResponse> {
+		const utc_offset_minutes = options.utc_offset_minutes ?? -new Date().getTimezoneOffset();
+		return this.#http.json('/records/stats/imports' + query({...options, utc_offset_minutes}), {}, {
+			keys: ['imported', 'imported_size', 'deleted', 'total']
+		});
+	}
+}

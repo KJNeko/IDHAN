@@ -11,12 +11,221 @@ npm run build
 
 Install the folder into another app with `npm install /path/to/IDHAN/libs/ts`.
 
-```ts
-import {IdhanClient} from '@idhan/client';
+## Connect
 
-const client = new IdhanClient({baseUrl: 'http://localhost:8080'});
-const {status} = await client.health();
+```ts
+import {IDHANLibrary, IDHANApiError} from '@idhan/client';
+
+const client = new IDHANLibrary({host: 'https://archive.example', api_key: userKey});
+await client.verifyAuthentication();
 ```
 
-Set `baseUrl` to your server URL. Pass `apiKey` to the constructor to use it with `verifyAuthentication()`. HTTP errors
-throw `IdhanApiError`, which exposes the response status.
+Use `IDHANLibrary` for HTTP access. `IDHANClient` includes the same methods and opens a WebSocket for
+subscriptions, download sessions, logs and worker stats. Call `client.close()` when disposing of that client.
+
+The SDK sends the key in the Authorization header, including for media. Supply a user key at runtime.
+HTTP failures throw `IDHANApiError` with a numeric `status` and the server's error message when available.
+Handle cancellation and network failures separately from HTTP errors.
+
+## IDs and numeric precision
+
+The exported [ID types](src/ids.ts) follow the [server definitions](../../IDHAN/include/IDHANTypes.hpp).
+Use `number` for record, archive, tag, namespace, note and tag domain IDs. A record ID must be an
+integer from 1 through 2,147,483,647. `JobID` is an unsigned 64-bit value represented by `bigint`.
+
+| SDK value                                                                     | Type             |
+|-------------------------------------------------------------------------------|------------------|
+| File size in bytes, archive file count, tag usage counts, daily import totals | `bigint`         |
+| Search timing, debug row counts and step timings                              | `bigint`         |
+| Page count, offsets, dimensions, durations and import timestamps in seconds   | `number`         |
+| File creation and modification times                                          | `Date`           |
+| Event sequence, log thread ID and log time in microseconds                    | Decimal `string` |
+
+Use bigint literals for arithmetic, for example `(info.file?.sizeBytes ?? 0n) / 1024n`.
+For JSON storage, explicitly encode bigint values as decimal strings.
+
+```ts
+const json = JSON.stringify(info, (_, value) => typeof value === 'bigint' ? value.toString() : value);
+```
+
+## Gallery
+
+```ts
+async function loadPage(tags: string[], offset: number, signal: AbortSignal) {
+    const page = await client.search({
+        tags, offset, limit: 60, sort: {by: 'import_time', order: 'desc'}
+    }, signal);
+    const {records, missing} = await client.metadata(page.record_ids ?? [], signal);
+    return {records, missing, nextOffset: page.truncated ? offset + page.count : undefined};
+}
+
+const controller = new AbortController();
+const firstPage = await loadPage([], 0, controller.signal);
+```
+
+Call `controller.abort()` when leaving the screen or replacing a search. Use a new controller for the next search.
+An empty tag list browses active records. Supply either `tags` or `tag_ids`. Use `tag_domains` to restrict the
+search. By default the server returns IDs. Request `return: ['ids', 'hashes']` for both.
+
+`count` is the page size. A full page sets `truncated`, so the next page may be empty.
+Advance by the number of search hits even if some IDs went missing before metadata loaded.
+
+`metadata(ids, signal)` automatically sends up to 1,000 IDs per request and merges the responses.
+Both `records` and `missing` preserve their relative input order and duplicates. Empty input makes no request.
+For progressive rendering, use the same batching logic directly.
+
+```ts
+for await (const {records, missing} of client.metadataBatches(ids, controller.signal)) {
+    appendToGallery(records, missing);
+}
+```
+
+Only one batch is in flight at a time. Breaking the loop skips later requests. A failed request stops
+iteration and rejects the combined call if using `metadata()`.
+
+## Media and details
+
+```ts
+const record = client.record(42);
+const [info, notes] = await Promise.all([record.info(), record.notes()]);
+const thumbnail = await record.thumbnail({size: 256});
+const preview = URL.createObjectURL(thumbnail);
+image.src = preview;
+// When the image is replaced or unmounted, call URL.revokeObjectURL(preview).
+```
+
+Load thumbnails for visible cells. Sizes range from 1 to 4096 pixels. On mobile, use the runtime's Blob
+or file APIs. For originals, `await record.file({download: true})` returns a Fetch Response so you can
+read its stream where supported, or call `.blob()`. The download option sets the server disposition.
+The app controls saving the response.
+
+`info()`, `scanMetadata()`, `metadata()` and `metadataBatches()` all use the same grouped `RecordInfo`.
+Use `info.id`, `info.sha256`, `info.archiveIds`, `info.tags` and `info.urls` directly.
+The handle's `record.id` is also available before a request completes.
+
+| Optional group | Available fields                                                             |
+|----------------|------------------------------------------------------------------------------|
+| `info.file`    | `sizeBytes`, `mimeType`, `extension`, `createdAt`, `modifiedAt` and `parsed` |
+| `info.media`   | Fields for an image, image project, video, audio track or animation          |
+| `info.archive` | `id`, `encrypted` and `fileCount` when the record itself is an archive       |
+
+```ts
+const {file, media} = info;
+console.log(file?.mimeType, file?.sizeBytes, file?.modifiedAt?.toISOString());
+if (media && 'width' in media) console.log(media.width, media.height);
+if (media?.type === 'video') console.log(media.frameRate, media.hasAudio);
+if (media?.type === 'audio') console.log(media.sampleRate, media.channels);
+```
+
+File timestamps are JavaScript `Date` objects with millisecond precision. The SDK omits `media` when
+the type is unknown or its required fields are incomplete. Other record details remain available.
+`scanMetadata()` requests a rescan and returns updated info.
+
+Use `relationships()` for alternatives and duplicates, or `similar({distance: 8, limit: 40})` for matches.
+Similarity results are capped at 1,024 and autocomplete at 256. These endpoints have no offset.
+
+## Editing
+
+```ts
+const domains = await client.tagDomains();
+const domain = domains[0]; // In an editor, use the selected domain.
+if (domain) {
+    const matches = await client.autocomplete('land', {tag_domains: [domain.tag_domain_id]});
+    const selected = matches[0];
+    if (selected) await record.addTags(domain.tag_domain_id, [selected.tag_id]);
+}
+const updatedNotes = await record.addNote('Reviewed');
+await record.addUrls(['https://example.org/source']);
+```
+
+- `tags()` lists stored IDs by domain. Use these IDs for `removeTags(domainId, ids)`.
+  `activeTags()` includes resolved tags. `tagProvenance()` explains aliases and inheritance.
+  `client.tagInfo(id)` resolves a tag's text and usage counts.
+- `client.addTags(domainId, ids, {tags: ['landscape']})` applies shared tags. For individual sets use
+  `{sets: [['sky'], ['sea']]}` with two records. `client.removeTags(domainId, ids, sets)` takes one
+  array of numeric tag IDs per record.
+- `addNote(text)` and `removeNote(noteId)` return the updated list. Refresh `urls()` after
+  `addUrls(urls)` or `removeUrls(urls)`. Record handles do not cache responses.
+
+## Imports and lookup
+
+```ts
+const result = await client.importFile(file, {filename: file.name});
+if (result.status === 4) {
+    console.warn(result.reason);
+} else if (result.status === 3) {
+    console.log('Previously deleted', result.record_id);
+} else {
+    console.log(result.status === 1 ? 'Imported' : 'Already present', result.record_id);
+}
+```
+
+Pass a browser File, Blob or ArrayBuffer. Use `force_import: true` only for an intentional reimport.
+`record.deleteFile()` deletes the stored file and returns `{deleted}`.
+
+- `findRecord(sha256)` returns a handle or undefined. `randomRecord()` returns a handle or throws HTTP 404
+  when no active records exist.
+- `createRecord(sha256)` returns a handle and `createRecords(hashes)` returns IDs in input order.
+  These register hashes without uploading media.
+- `setImportTimes([{sha256, import_time}])` backdates imports using Unix seconds. The SDK keeps the earliest
+  timestamp per hash, splits requests at 10,000 entries and totals the updated count. If a later request
+  fails or is cancelled, earlier updates remain committed. Retrying the same timestamps is safe.
+- `importHistory({from, to})` lists daily statistics using the local UTC offset by default.
+
+## Subscriptions and native media
+
+Use `client.subscriptionApi` on either client for snapshots and commands. The event client also
+exposes `client.subscriptions` for live state. For example, `schedule(signal)` omits record IDs,
+`newestGroupRecords(5, signal)` returns preview IDs per group, and `records(id, {limit: 5}, signal)`
+returns one subscription's newest IDs. Use `recommendations`, `setRecommendationDisabled`, `add`,
+`updateGroup` and `run` for recommendations and scheduling changes.
+
+For native loaders, `record.thumbnailSource(size)` and `record.fileSource()` provide a URI and
+authentication headers. Keep these credentials private. The file source points to the original.
+Record sheets can display `info.parserFields` and `info.otherFields` as label and value pairs.
+
+## Maintaining the record model
+
+Keep server field names, timestamp units, parser conventions and request limits in the
+[metadata adapter](src/internal/recordMetadata.ts). The SDK uses it for both single and batch requests.
+Define the [public types](src/RecordInfo.ts) independently. When the server changes a field, update the
+adapter to preserve the existing application contract. Expose new fields when they have a clear use in
+the app. Parser-specific JSON stays internal.
+
+### Moving a field between endpoints
+
+Register a replacement for the affected operation in `src/internal/recordMetadata.ts`. For example,
+if a future API 1.2.0 moves URLs out of the info response, the read adapter could use both endpoints.
+
+```ts
+async function readInfoWithUrls(http: Http, id: number, signal?: AbortSignal): Promise<RecordInfo> {
+	const [info, urls] = await Promise.all([
+		http.json<Omit<RecordResponse, 'urls'>>(`/records/${id}/info`, {signal}, integerFields),
+		http.json<string[]>(`/records/${id}/urls`, {signal})
+	]);
+	return recordInfo({...info, urls});
+}
+
+const infoSource = versioned(readInfo, {since: [1, 2, 0], use: readInfoWithUrls});
+```
+
+This example is hypothetical. Register scan and batch changes independently when those contracts change.
+Keep batch reads batched where the server supports them. A batch iteration selects its source once.
+
+The SDK chooses the newest applicable implementation using the numeric `idhan_api_version` from
+`/version`. Operations with only a baseline skip discovery. Concurrent lookups share one request per
+client. A failed initial lookup rejects the operation and can be retried. Call `client.version()` after
+a server upgrade to refresh the cached API version.
+
+## Record checklist
+
+Based on the [OpenAPI document](../../openapi.json) and the server handlers.
+
+- [x] Authenticate, search, look up hashes and pick random records.
+- [x] Read metadata in batches, rescan, display thumbnails and fetch originals.
+- [x] Inspect stored and active tags, autocomplete tags and edit individually or in bulk.
+- [x] Read and edit notes and URLs.
+- [x] Create records, import files, backdate imports, view history and delete files.
+- [x] Read relationships and similar records.
+- [ ] Edit relationships and review undecided duplicates.
+- [ ] Verify SDK behavior with mocked HTTP responses and a live test server.

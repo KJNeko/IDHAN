@@ -1,4 +1,9 @@
+export * from './SubscriptionApi.js';
 export {IDHANClient} from './Client.js';
+export {IDHANLibrary} from './Library.js';
+export {IDHANApiError} from './Http.js';
+export * from './Record.js';
+export type * from './RecordInfo.js';
 export {IDHANEventStream} from './EventStream.js';
 export {EventStore} from './EventStore.js';
 export {Logger} from './Logger.js';
@@ -54,6 +59,5 @@ export type {
 	WorkerRuntime,
 	WorkerStatsEvent
 } from './events.js';
-export type {
-	ClientOptions, ImportHistoryDay, ImportHistoryOptions, ImportHistoryResponse, VersionResponse
-} from './types.js';
+export type * from './types.js';
+export type * from './ids.js';

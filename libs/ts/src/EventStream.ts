@@ -1,3 +1,4 @@
+import {parseIntegers} from './internal/integers.js';
 import type {IDHANClient} from './Client.js';
 import type {AuthEvent, IDHANErrorEvent, EventEmitter, IDHANEvent, IDHANEvents, SnapshotEvent} from './events.js';
 import {TypedEmitter} from './TypedEmitter.js';
@@ -120,7 +121,11 @@ export class IDHANEventStream {
 	private handleEvent(event: MessageEvent<string>) {
 		// All events are JSON with a `type` field as well as a UID if the response is for a specific event
 
-		const data = JSON.parse(event.data) as IDHANEvent;
+		const data = parseIntegers<IDHANEvent>(event.data, {
+			keys: ['seq', 'time', 'thread'],
+			include: (parent, key) => key === 'seq' ? typeof parent.type === 'string' : parent.type === 'log',
+			format: 'string'
+		});
 
 		++this.received.messages;
 		this.received.chars += event.data.length;
