@@ -92,9 +92,18 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 	std::vector< DownloadSessionID > active;
 	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
 
-	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > {
-		co_await subscriptionGroups( db, query.value.include_records, active )
-	};
+	auto groups { co_await subscriptionGroups( db, query.value.include_records, active ) };
+	if ( const auto limit { query.value.record_limit } )
+	{
+		for ( auto& group : groups )
+			for ( auto& item : group.items )
+			{
+				auto& ids { item.record_ids };
+				if ( std::ssize( ids ) > *limit ) ids.erase( ids.begin(), ids.end() - *limit );
+			}
+	}
+
+	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > { std::move( groups ) };
 }
 
 runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionSnapshot( db::DBContext& db )

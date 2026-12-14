@@ -17,6 +17,7 @@
 #include "db/subscriptions.hpp"
 #include "filesystem/hashFile.hpp"
 #include "filesystem/recordFilePath.hpp"
+#include "httpapi/DownloaderStateFeed.hpp"
 #include "httpapi/ImportBody.hpp"
 #include "httpapi/records.hpp"
 #include "httpapi/tagHelpers.hpp"
@@ -487,6 +488,18 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 {
 	const bool linked { co_await db::addDownloadSessionRecord( m_db, m_item, record, existing ) };
 	ImportOutcome outcome { .existing = existing || !linked, .record_id = record };
+
+	if ( linked && m_subscription )
+	{
+		try
+		{
+			httpapi::DownloaderStateFeed::global().publishSubscriptionRecord( m_session, *m_subscription, record );
+		}
+		catch ( const std::exception& error )
+		{
+			log::warn( "Could not publish subscription record {}: {}", record, error.what() );
+		}
+	}
 
 	try
 	{

@@ -229,3 +229,43 @@ Based on the [OpenAPI document](../../openapi.json) and the server handlers.
 - [x] Read relationships and similar records.
 - [ ] Edit relationships and review undecided duplicates.
 - [ ] Verify SDK behavior with mocked HTTP responses and a live test server.
+
+## Live stream lifecycle
+
+Use HTTP for browsing, history, configuration and other occasional reads. Use the event stream for
+live changes. Desktop and high-volume clients can keep their chosen watches running indefinitely.
+
+Call `client.event_stream.pause()` to stop the socket and automatic retries without disposing of
+the HTTP client. Store watches and log levels can still change while paused. Offline watch calls
+record local intent and return before server acknowledgement. Raw sends require an authenticated
+socket. Call `client.event_stream.resume()` to authenticate a fresh session and rebuild current
+watches. Cached state may be stale until snapshots arrive. Transient events during a deliberate
+pause are skipped. Refresh any needed history over HTTP. `ready` resolves on first authentication
+only. Listen for subsequent `auth` events when tracking reconnections. `client.close()` is final.
+
+Unexpected disconnects retry with jitter and exponential backoff up to 30 seconds. If watches are
+unchanged and acknowledged, the client requests replay from its last processed sequence. A new
+session or server resync rebuilds watches. Replay is bounded and does not guarantee durable delivery.
+
+## Live subscription runs
+
+Both live feeds use the subscription's numeric `session_id`. Wait for a session ID before
+watching. Passing no scope to a raw subscribe requests every session.
+
+- `await client.sessions.watchProgress(sessionId, true, holder)` requests `subscription_progress`.
+  Read `client.sessions.sessions[sessionId]?.progress` on store changes. An active run sends
+  an initial snapshot and subsequent totals. The generator's item ID identifies the run.
+  `done` counts terminal items including failures, cancellations and skips. `total` includes
+  the generator and grows as it discovers work. Use subscription state for completion.
+  Release with the same holder and `false`.
+- `client.sessions.followRecords(subscriptionId, sessionId, {limit, onRecords, onError})`
+  returns a cleanup function. It watches `subscription_records_added`, then reads the initial
+  HTTP page and merges links that arrived during the read. The live event has no historical
+  snapshot. Each committed link can point to a pre-existing library record. New links appear
+  first, including older IDs. Omit the limit for a full file list. Fresh sessions and resyncs
+  reload the page. Use `subscriptionApi.records` for authoritative post order after completion.
+- `subscriptionApi.newestGroupRecords(count)` requests up to `count` highest IDs per
+  subscription via HTTP `record_limit`. The full count remains available. Omit the parameter
+  on the groups endpoint for all IDs.
+
+Only request item events when displaying individual jobs. They include historical data.

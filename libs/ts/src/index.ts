@@ -54,6 +54,8 @@ export type {
 	GroupCountsEvent,
 	SubscriptionStateEvent,
 	SubscriptionRemovedEvent,
+	SubscriptionProgressEvent,
+	SubscriptionRecordsAddedEvent,
 	SubscriptionStartedEvent,
 	SubscriptionFinishedEvent,
 	WorkerRuntime,

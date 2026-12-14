@@ -22,6 +22,20 @@ struct DueSubscription
 	std::int64_t previous_download_count;
 };
 
+struct SubscriptionProgress
+{
+	DownloadSessionID session_id;
+	SubscriptionID subscription_id;
+	SessionUrlID run_id;
+	std::int64_t done;
+	std::int64_t total;
+	std::int64_t failed;
+};
+
+[[nodiscard]] runtime::Task< std::vector< SubscriptionProgress > > liveSubscriptionProgress(
+	DBContext& db,
+	std::vector< DownloadSessionID > sessions );
+
 struct SubscriptionRunCounts
 {
 	DownloadSessionID session;

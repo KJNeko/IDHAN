@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "db/subscriptions.hpp"
 #include "downloadSession.hpp"
 #include "idhan/http/response/ReflectedResponses.hpp"
 
@@ -165,6 +166,52 @@ static std::string encode( const T& value )
 	return std::move( *json );
 }
 
+static std::string subscriptionProgress( const db::SubscriptionProgress& progress )
+{
+	struct ProgressEvent
+	{
+		std::string type { "subscription_progress" };
+		DownloadSessionID session_id;
+		SubscriptionID subscription_id;
+		SessionUrlID run_id;
+		std::int64_t done;
+		std::int64_t total;
+		std::int64_t failed;
+	};
+
+	return encode(
+		ProgressEvent {
+			.session_id = progress.session_id,
+			.subscription_id = progress.subscription_id,
+			.run_id = progress.run_id,
+			.done = progress.done,
+			.total = progress.total,
+			.failed = progress.failed } );
+}
+
+void DownloaderStateFeed::publishSubscriptionRecord(
+	const DownloadSessionID session,
+	const SubscriptionID subscription,
+	const RecordID record )
+{
+	struct RecordsEvent
+	{
+		std::string type { "subscription_records_added" };
+		DownloadSessionID session_id;
+		SubscriptionID subscription_id;
+		std::vector< RecordID > record_ids;
+	};
+
+	EventSessions::global()->publish(
+		EventKind::subscription_records_added,
+		session,
+		[ & ]
+		{
+			return encode(
+				RecordsEvent { .session_id = session, .subscription_id = subscription, .record_ids = { record } } );
+		} );
+}
+
 static std::string sessionCreated( const DownloadSessionID id, const CachedSession& session )
 {
 	return encode(
@@ -275,17 +322,10 @@ static std::optional< std::string > itemEvent(
 	const DownloadSessionID session,
 	const db::DownloadSessionWorkStatus& row )
 {
-	switch ( kind )
-	{
-		case EventKind::item_added:
-			return itemAdded( session, row );
-		case EventKind::item_status:
-			return itemStatus( session, row );
-		case EventKind::item_records:
-			return itemRecords( session, row );
-		default:
-			return std::nullopt;
-	}
+	if ( kind == EventKind::item_added ) return itemAdded( session, row );
+	if ( kind == EventKind::item_status ) return itemStatus( session, row );
+	if ( kind == EventKind::item_records ) return itemRecords( session, row );
+	return std::nullopt;
 }
 
 static void appendEvent( std::string& events, const std::string& json )
@@ -588,6 +628,7 @@ runtime::Task<> DownloaderStateFeed::reloadSessions( db::DBContext& db, SessionC
 
 	auto& registry { *EventSessions::global() };
 
+	std::vector< DownloadSessionID > progress_sessions;
 	for ( const auto id : ids )
 	{
 		const auto before { m_sessions.find( id ) };
@@ -604,11 +645,20 @@ runtime::Task<> DownloaderStateFeed::reloadSessions( db::DBContext& db, SessionC
 			continue;
 		}
 
+		if ( after->second.is_subscription && after->second.active
+		     && registry.wants( EventKind::subscription_progress, id ) )
+			progress_sessions.push_back( id );
+
 		publishSessionChanges( id, before == m_sessions.end() ? nullptr : &before->second, after->second );
 		m_sessions.insert_or_assign( id, std::move( after->second ) );
 
 		co_await publishItems( db, id, changes.added_items[ id ], changes.changed_items[ id ] );
 	}
+
+	const auto progress { co_await db::liveSubscriptionProgress( db, std::move( progress_sessions ) ) };
+	for ( const auto& row : progress )
+		registry.publish(
+			EventKind::subscription_progress, row.session_id, [ & ] { return subscriptionProgress( row ); } );
 }
 
 runtime::Task<> DownloaderStateFeed::refreshSubscriptions( db::DBContext& db )
@@ -734,6 +784,20 @@ runtime::Task< std::optional< std::string > > DownloaderStateFeed::subscribe(
 				}
 				break;
 
+			case EventKind::subscription_progress:
+				{
+					std::vector< DownloadSessionID > active;
+					for ( const auto& [ session_id, session ] : m_sessions )
+						if ( in_scope( session_id ) && session.is_subscription && session.active )
+							active.push_back( session_id );
+
+					const auto progress { co_await db::liveSubscriptionProgress( db, std::move( active ) ) };
+					for ( const auto& row : progress ) appendEvent( events, subscriptionProgress( row ) );
+					break;
+				}
+
+			// New links only. Historical records are available through the HTTP records endpoint.
+			case EventKind::subscription_records_added:
 			case EventKind::session_renamed:
 			case EventKind::session_removed:
 			case EventKind::group_updated:

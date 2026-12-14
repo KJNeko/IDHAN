@@ -178,6 +178,25 @@ export interface SubscriptionRemovedEvent extends IDHANEvent {
 	subscription_id: number;
 }
 
+/** Current run only. The root generator counts as one item and total can grow. */
+export interface SubscriptionProgressEvent extends IDHANEvent {
+	type: "subscription_progress";
+	session_id: number;
+	subscription_id: number;
+	run_id: number;
+	done: number;
+	total: number;
+	failed: number;
+}
+
+/** Newly committed links, including links to records already in the library. No snapshot. */
+export interface SubscriptionRecordsAddedEvent extends IDHANEvent {
+	type: "subscription_records_added";
+	session_id: number;
+	subscription_id: number;
+	record_ids: number[];
+}
+
 export interface SubscriptionStartedEvent extends IDHANEvent {
 	type: "subscription_started";
 	group_id: number;
@@ -225,6 +244,8 @@ export type StateEvent =
 	| GroupCountsEvent
 	| SubscriptionStateEvent
 	| SubscriptionRemovedEvent
+	| SubscriptionProgressEvent
+	| SubscriptionRecordsAddedEvent
 	| SubscriptionStartedEvent
 	| SubscriptionFinishedEvent
 	| WorkerStatsEvent;

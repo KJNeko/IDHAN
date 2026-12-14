@@ -144,6 +144,7 @@ class DownloaderStateFeed
 	void invalidate() noexcept;
 	runtime::Task<> refreshSubscriptions( db::DBContext& db );
 	runtime::Task<> refreshSessions( db::DBContext& db, SessionChanges changes );
+	void publishSubscriptionRecord( DownloadSessionID session, SubscriptionID subscription, RecordID record );
 	void publishWorkerStats( const Json::Value& stats );
 
 	//! Returns an error message when a scoped entity does not exist.

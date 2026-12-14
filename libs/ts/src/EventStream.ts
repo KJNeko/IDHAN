@@ -4,7 +4,9 @@ import type {AuthEvent, IDHANErrorEvent, EventEmitter, IDHANEvent, IDHANEvents, 
 import {TypedEmitter} from './TypedEmitter.js';
 import {randomUuid} from './uuid.js';
 
-const reconnect_delay_ms = 3000;
+/** An interrupted watch is restored on the next fresh connection. */
+export class StreamInterrupted extends Error {
+}
 
 interface PendingRequest {
 	resolve: (value: IDHANEvent) => void;
@@ -22,7 +24,13 @@ export class IDHANEventStream {
 	public readonly received = {messages: 0, events: 0, chars: 0};
 	private resolveReady!: (auth: AuthEvent) => void;
 
-	private socket!: WebSocket;
+	private socket?: WebSocket;
+	private paused = false;
+	private authenticated = false;
+	private failures = 0;
+	private sequence = "0";
+	private session?: string;
+	private resuming = false;
 	private pending = new Map<string, PendingRequest>();
 	private readonly client: IDHANClient;
 	private closed = false;
@@ -37,23 +45,69 @@ export class IDHANEventStream {
 		this.connect();
 	}
 
-	/** Closes the socket for good; the stream does not reconnect afterwards. */
+	/** Stop traffic and retries. Keep desired watches, including changes made while paused. */
+	pause() {
+		if (this.closed || this.paused) return;
+		this.paused = true;
+		this.disconnect();
+	}
+
+	/** Start a fresh live session without replaying stale progress. */
+	resume() {
+		if (this.closed || !this.paused) return;
+		this.paused = false;
+		this.failures = 0;
+		this.connect();
+	}
+
 	close() {
 		this.closed = true;
-		clearTimeout(this.reconnect_timer);
-		this.socket.close();
+		this.disconnect();
+	}
+
+	/** @internal Offline watch changes require a fresh session, not a replay of obsolete watches. */
+	deferWatch(): boolean {
+		if (this.closed) throw new Error("Event stream closed");
+		if (this.authenticated) return false;
+		this.session = undefined;
+		if (this.resuming) {
+			this.disconnect();
+			this.connect();
+		}
+		return true;
 	}
 
 	send<T>(data: T) {
+		if (!this.authenticated || !this.socket) throw new Error("Event stream offline");
 		this.socket.send(JSON.stringify(data));
 	}
 
 	sendExpectResponse<TResponse>(data: object): Promise<TResponse> {
+		return this.request(uid => this.send({...data, uid}));
+	}
+
+	private disconnect() {
+		clearTimeout(this.reconnect_timer);
+		const socket = this.socket;
+		this.socket = undefined;
+		this.session = undefined;
+		this.authenticated = this.resuming = false;
+		this.interrupt();
+		socket?.close();
+	}
+
+	private interrupt() {
+		for (const pending of this.pending.values())
+			pending.reject(new StreamInterrupted("Socket closed before a reply arrived"));
+		this.pending.clear();
+	}
+
+	private request<T>(send: (uid: string) => void): Promise<T> {
 		const uid = randomUuid();
-		return new Promise<TResponse>((resolve, reject) => {
-			this.pending.set(uid, {resolve: (data) => resolve(data as TResponse), reject});
+		return new Promise<T>((resolve, reject) => {
+			this.pending.set(uid, {resolve: data => resolve(data as T), reject});
 			try {
-				this.send({...data, uid});
+				send(uid);
 			} catch (error) {
 				this.pending.delete(uid);
 				reject(error);
@@ -61,61 +115,57 @@ export class IDHANEventStream {
 		});
 	}
 
-	private submitAuth() {
-		const auth = this.sendExpectResponse<AuthEvent>({
-			type: "auth",
-			api_key: this.client.api_key,
-			session_id: this.auth_info?.session_id
-		});
-
-		auth.then(
-			(auth_status) => {
-				this.auth_info = auth_status;
-				this.resolveReady(auth_status);
-				this.events.emit('auth', auth_status);
-			},
-			() => {
-				// The socket closed before the reply; handleClose retries
+	private async submitAuth(socket: WebSocket) {
+		this.resuming = this.session !== undefined;
+		let auth: AuthEvent;
+		try {
+			auth = await this.request<AuthEvent>(uid => {
+				const json = JSON.stringify({
+					type: "auth",
+					uid,
+					api_key: this.client.api_key,
+					session_id: this.session
+				});
+				// The server expects a numeric uint64. Never round through a JS number.
+				socket.send(this.resuming ? json.slice(0, -1) + ',"seq":' + this.sequence + '}' : json);
 			});
+		} catch {
+			if (this.socket === socket) socket.close();
+			return;
+		}
+		if (this.socket !== socket) return;
+		this.resuming = false;
+		this.auth_info = auth;
+		this.authenticated = auth.authed;
+		this.session = auth.session_id;
+		if (!auth.resumed) this.sequence = "0";
+		this.failures = 0;
+		this.resolveReady(auth);
+		this.events.emit("auth", auth);
 	}
 
 	private connect() {
-		if (this.closed)
-			return;
-
-		const events_url = this.client.host.replace(/^http/, 'ws') + '/events';
-		this.socket = new WebSocket(events_url);
-
-		this.socket.onopen = () => {
-			console.log("Socket Opened");
-			this.submitAuth();
+		if (this.closed || this.paused || this.socket) return;
+		const socket = new WebSocket(this.client.host.replace(/^http/, 'ws') + '/events');
+		this.socket = socket;
+		socket.onopen = () => {
+			if (this.socket === socket) void this.submitAuth(socket);
 		};
-
-		this.socket.onmessage = (event) => {
-			this.handleEvent(event);
+		socket.onmessage = event => {
+			if (this.socket === socket) this.handleEvent(event);
 		};
-
-		this.socket.onclose = () => {
-			this.handleClose();
+		socket.onclose = () => {
+			if (this.socket !== socket) return;
+			this.socket = undefined;
+			// A lost watch acknowledgement makes the server's targets uncertain.
+			// A failed handshake alone doesn't change them, so keep the replay cursor.
+			if (this.authenticated && this.pending.size) this.session = undefined;
+			this.authenticated = this.resuming = false;
+			this.interrupt();
+			if (this.auth_info?.authed === false) return;
+			const delay = Math.min(30000, 3000 * 2 ** this.failures++);
+			this.reconnect_timer = setTimeout(() => this.connect(), delay * (0.8 + Math.random() * 0.2));
 		};
-	}
-
-	private handleClose() {
-		for (const pending of this.pending.values())
-			pending.reject(new Error("Socket closed before a reply arrived"));
-
-		this.pending.clear();
-
-		if (this.closed)
-			return;
-
-		if (this.auth_info?.authed === false) {
-			console.log("Socket closed because auth failed");
-			return;
-		}
-
-		console.log(`Socket closed, reconnecting in ${reconnect_delay_ms / 1000}s`);
-		this.reconnect_timer = setTimeout(() => this.connect(), reconnect_delay_ms);
 	}
 
 	private handleEvent(event: MessageEvent<string>) {
@@ -147,6 +197,8 @@ export class IDHANEventStream {
 			// general event, Does not go to a specific request
 			const type = data.type as keyof IDHANEvents;
 			this.events.emit(type, data as IDHANEvents[keyof IDHANEvents]);
+			if (data.seq !== undefined && /^(0|[1-9][0-9]*)$/.test(data.seq))
+				this.sequence = data.seq;
 		}
 	}
 

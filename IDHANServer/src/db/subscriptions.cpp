@@ -157,6 +157,44 @@ runtime::Task< std::optional< SubscriptionAdmissionError > > failSubscriptionAdm
 	co_return SubscriptionAdmissionError { next_run_at, std::move( message ) };
 }
 
+runtime::Task< std::vector< SubscriptionProgress > > liveSubscriptionProgress(
+	DBContext& db,
+	std::vector< DownloadSessionID > sessions )
+{
+	if ( sessions.empty() ) co_return std::vector< SubscriptionProgress > {};
+
+	// The same root boundary is used by finishSubscriptionRun. Include the generator itself.
+	DBBindings bindings;
+	bindings.bind( std::move( sessions ) );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+				SELECT s.session_id, s.subscription_id, root.run_id,
+				       count(*) FILTER (WHERE work.status NOT IN ('pending', 'active')),
+				       count(*), count(*) FILTER (WHERE work.status = 'failed_error')
+				FROM subscriptions AS s
+				CROSS JOIN LATERAL (
+				    SELECT session_url_id AS run_id FROM session_urls_status
+				    WHERE session_id = s.session_id AND parent_id IS NULL
+				    ORDER BY session_url_id DESC LIMIT 1
+				) AS root
+				JOIN session_urls_status AS work ON work.session_id = s.session_id
+				    AND work.session_url_id >= root.run_id
+				WHERE s.session_id = ANY ($1::integer[])
+				GROUP BY s.session_id, s.subscription_id, root.run_id
+			)SQL",
+				std::move( bindings ) )
+			.rows< DownloadSessionID, SubscriptionID, SessionUrlID, std::int64_t, std::int64_t, std::int64_t >()
+	};
+	std::vector< SubscriptionProgress > result;
+	result.reserve( rows.size() );
+	for ( const auto& [ session, subscription, root, done, total, failed ] : rows )
+		result.push_back( { session, subscription, root, done, total, failed } );
+
+	co_return result;
+}
+
 runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
 	DBContext& db,
 	std::vector< SessionUrlID > roots,

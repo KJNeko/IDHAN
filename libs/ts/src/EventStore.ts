@@ -1,3 +1,4 @@
+import {StreamInterrupted} from './EventStream.js';
 import type {IDHANClient} from './Client.js';
 import type {StateEvent, StateEventName} from './events.js';
 
@@ -47,10 +48,6 @@ export abstract class EventStore<Name extends StateEventName> {
 		events.on("resync", () => this.restore());
 	}
 
-	public isSubscribed(event: Name, id: number | undefined, holder: string): boolean {
-		return this.targets.get(targetKey(event, id))?.holders.has(holder) ?? false;
-	}
-
 	/** Holders let overlapping helpers share an event: it stays subscribed until its last holder releases it. */
 	public async subscribe(events: readonly Name[], id: number | undefined, holder: string) {
 		const added: Name[] = [];
@@ -67,20 +64,35 @@ export abstract class EventStore<Name extends StateEventName> {
 			return;
 
 		try {
+			if (this.client.event_stream.deferWatch()) return;
 			await this.client.event_stream.sendExpectResponse(this.request("subscribe", added, id));
+			this.subscribed(added, id);
 		} catch (error) {
+			if (error instanceof StreamInterrupted) return;
 			this.release(added, id, holder);
 			this.changed();
 			throw error;
 		}
 	}
 
+	public isSubscribed(event: Name, id: number | undefined, holder: string): boolean {
+		return this.targets.get(targetKey(event, id))?.holders.has(holder) ?? false;
+	}
+
 	public async unsubscribe(events: readonly Name[], id: number | undefined, holder: string) {
 		const released = this.release(events, id, holder);
+		this.released(released, id);
 		this.changed();
 
-		if (released.length > 0)
-			await this.client.event_stream.sendExpectResponse(this.request("unsubscribe", released, id));
+		if (released.length > 0 && !this.client.event_stream.deferWatch())
+			await this.client.event_stream.sendExpectResponse(this.request("unsubscribe", released, id))
+			.catch(error => {
+				if (!(error instanceof StreamInterrupted)) throw error;
+			});
+	}
+
+	protected hasTarget(event: Name, id?: number): boolean {
+		return this.targets.has(targetKey(event, id));
 	}
 
 	public onChange(listener: () => void): () => void {
@@ -104,6 +116,13 @@ export abstract class EventStore<Name extends StateEventName> {
 	protected abstract apply(event: StateEvent): void;
 
 	protected abstract clear(): void;
+
+	/** Establish HTTP baselines once delta-only watches have been acknowledged. */
+	protected subscribed(_events: readonly Name[], _id?: number) {
+	}
+
+	protected released(_events: readonly Name[], _id?: number) {
+	}
 
 	protected forget(id: number) {
 		for (const [key, target] of this.targets)
@@ -162,6 +181,9 @@ export abstract class EventStore<Name extends StateEventName> {
 
 		for (const [id, events] of by_scope)
 			this.client.event_stream.sendExpectResponse(this.request("subscribe", events, id))
-			.catch(error => console.error("Could not resubscribe", events, id, error));
+			.then(() => this.subscribed(events, id))
+			.catch(error => {
+				if (!(error instanceof StreamInterrupted)) console.error("Could not resubscribe", events, id, error);
+			});
 	}
 }

@@ -50,6 +50,8 @@ enum class EventKind : std::uint8_t
 	subscription_removed,
 	subscription_started,
 	subscription_finished,
+	subscription_progress,
+	subscription_records_added,
 	worker_stats,
 };
 
@@ -84,6 +86,8 @@ inline constexpr auto event_kinds { std::to_array< EventKindInfo >( {
 	{ EventKind::subscription_removed, "subscription_removed", EventScope::group },
 	{ EventKind::subscription_started, "subscription_started", EventScope::group },
 	{ EventKind::subscription_finished, "subscription_finished", EventScope::group },
+	{ EventKind::subscription_progress, "subscription_progress", EventScope::session },
+	{ EventKind::subscription_records_added, "subscription_records_added", EventScope::session },
 	{ EventKind::worker_stats, "worker_stats", EventScope::global },
 } ) };
 

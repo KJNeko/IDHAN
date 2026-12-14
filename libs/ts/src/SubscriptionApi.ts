@@ -44,13 +44,17 @@ export class SubscriptionApi {
 		return this.http.json('/subscriptions?include_records=false', {signal});
 	}
 
-	public groupsWithRecords(signal?: AbortSignal): Promise<{ id: number, items: { record_ids: RecordID[] }[] }[]> {
-		return this.http.json('/subscriptions?include_records=true', {signal});
+	public groupsWithRecords(signal?: AbortSignal, record_limit?: number): Promise<{
+		id: number,
+		items: { record_ids: RecordID[] }[]
+	}[]> {
+		return this.http.json('/subscriptions' + query({include_records: true, record_limit}), {signal});
 	}
 
 	/** Each subscription's snapshot is ascending. Only its last IDs can be among the newest. */
 	public async newestGroupRecords(count: number, signal?: AbortSignal): Promise<Map<number, RecordID[]>> {
-		const groups = await this.groupsWithRecords(signal);
+		if (count <= 0) return new Map();
+		const groups = await this.groupsWithRecords(signal, count);
 		const previews = new Map<number, RecordID[]>();
 		for (const group of groups) {
 			const candidates = group.items.flatMap(item => item.record_ids.slice(-count));

@@ -22,7 +22,7 @@ test('subscription reads forward cancellation, limits and authentication', async
     await api.recommendations({limit: 1000}, signal);
     await api.records(7, {limit: 5}, signal);
     await api.records(7, {}, signal);
-    assert.deepEqual(paths, ['/subscriptions?include_records=true', '/subscriptions?include_records=false',
+    assert.deepEqual(paths, ['/subscriptions?include_records=true&record_limit=2', '/subscriptions?include_records=false',
         '/subscriptions/recommendations?limit=1000', '/subscriptions/7/records?limit=5', '/subscriptions/7/records']);
     controller.abort();
     await assert.rejects(api.schedule(signal), {name: 'AbortError'});

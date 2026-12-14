@@ -414,6 +414,8 @@ http::HTTPTask< http::JsonResult< OAuthCompleteResponse > > completeDownloaderOA
 struct ListSubscriptionsQuery
 {
 	bool include_records { true };
+	//! Return at most this many highest record IDs per subscription, preserving record_count.
+	[[= http::Minimum { 1 }]] http::possiblyMissing< std::int32_t > record_limit;
 };
 
 struct ListSubscriptionRecordsQuery

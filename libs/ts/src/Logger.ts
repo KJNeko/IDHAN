@@ -33,12 +33,12 @@ export class Logger {
 
 	public subscribe(level: LogLevel = "info") {
 		this.level = level;
-		this.client.event_stream.send({type: "subscribe_logs", level});
+		if (!this.client.event_stream.deferWatch()) this.client.event_stream.send({type: "subscribe_logs", level});
 	}
 
 	public unsubscribe() {
 		this.level = undefined;
-		this.client.event_stream.send({type: "unsubscribe_logs"});
+		if (!this.client.event_stream.deferWatch()) this.client.event_stream.send({type: "unsubscribe_logs"});
 	}
 
 	public onLog(listener: LogListener): () => void {
