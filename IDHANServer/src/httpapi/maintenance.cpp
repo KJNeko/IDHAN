@@ -1,5 +1,6 @@
 #include "maintenance.hpp"
 
+#include <folly/executors/GlobalExecutor.h>
 #include <folly/io/IOBuf.h>
 #include <json/writer.h>
 
@@ -129,7 +130,8 @@ http::HTTPTask< http::JsonResult< PurgeThumbnailsResponse > > purgeThumbnails(
 {
 	log::info( "Starting thumbnail purge from: {}", getThumbnailsPath().string() );
 
-	const auto deleted { filesystem::clearThumbnailCache( getThumbnailsPath() ) };
+	const auto deleted { co_await folly::coro::co_withExecutor(
+		folly::getGlobalCPUExecutor(), filesystem::clearThumbnailCache( getThumbnailsPath() ) ) };
 	if ( !deleted )
 	{
 		log::error( "Error purging thumbnails: {}", deleted.error() );

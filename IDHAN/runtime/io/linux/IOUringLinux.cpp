@@ -2,17 +2,17 @@
 
 #include "idhan/io/linux/IOUringLinux.hpp"
 
-#include <atomic>
-#include <fcntl.h>
-#include <linux/falloc.h>
-
 #include <folly/coro/CurrentExecutor.h>
+#include <linux/falloc.h>
+#include <spdlog/spdlog.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <liburing.h>
 #include <malloc.h>
@@ -25,7 +25,6 @@
 #include "idhan/io/linux/ReadAwaiter.hpp"
 #include "idhan/io/linux/WriteAwaiter.hpp"
 #include "logging/format_ns.hpp"
-#include <spdlog/spdlog.h>
 
 namespace idhan
 {
@@ -474,12 +473,12 @@ static WriteAwaiter prepareWrite(
 
 static OpAwaiter prepareUnlink(
 	IOUringLinux& uring,
+	const int directory,
 	const std::filesystem::path& path,
-	const int flags,
 	folly::Executor* executor )
 {
 	io_uring_sqe sqe {};
-	io_uring_prep_unlinkat( &sqe, AT_FDCWD, path.c_str(), flags );
+	io_uring_prep_unlinkat( &sqe, directory, path.c_str(), 0 );
 	return uring.sendOp( sqe, executor );
 }
 
@@ -501,13 +500,14 @@ static OpAwaiter prepareFsync( IOUringLinux& uring, const IOUring::NativeHandle 
 
 static OpAwaiter prepareOpen(
 	IOUringLinux& uring,
+	const int directory,
 	const std::filesystem::path& path,
 	const int flags,
 	const unsigned int mode,
 	folly::Executor* executor )
 {
 	io_uring_sqe sqe {};
-	io_uring_prep_openat( &sqe, AT_FDCWD, path.c_str(), flags, static_cast< mode_t >( mode ) );
+	io_uring_prep_openat( &sqe, directory, path.c_str(), flags, static_cast< mode_t >( mode ) );
 	sqe.flags |= IOSQE_ASYNC;
 	return uring.sendOp( sqe, executor );
 }
@@ -536,13 +536,14 @@ static OpAwaiter prepareMkdir(
 
 static OpAwaiter prepareStat(
 	IOUringLinux& uring,
+	const int directory,
 	const std::filesystem::path& path,
+	const int flags,
 	struct statx& stx,
 	folly::Executor* executor )
 {
 	io_uring_sqe sqe {};
-	io_uring_prep_statx(
-		&sqe, AT_FDCWD, path.c_str(), AT_STATX_SYNC_AS_STAT, STATX_SIZE | STATX_TYPE | STATX_MODE, &stx );
+	io_uring_prep_statx( &sqe, directory, path.c_str(), flags, STATX_TYPE | STATX_MODE, &stx );
 	return uring.sendOp( sqe, executor );
 }
 
@@ -614,10 +615,10 @@ runtime::Task< void > IOUringLinux::write(
 
 runtime::Task< int > IOUringLinux::removeFile( std::filesystem::path path )
 {
-	return removePath( std::move( path ), 0 );
+	return removeFileAt( AT_FDCWD, std::move( path ) );
 }
 
-runtime::Task< int > IOUringLinux::removePath( const std::filesystem::path path, const int flags )
+runtime::Task< int > IOUringLinux::removeFileAt( const int directory, const std::filesystem::path path )
 {
 	spdlog::trace( "unlink {}", path.native() );
 
@@ -625,16 +626,22 @@ runtime::Task< int > IOUringLinux::removePath( const std::filesystem::path path,
 	{
 		auto* executor { co_await folly::coro::co_current_executor };
 
-		const auto result { co_await prepareUnlink( *this, path, flags, executor ) };
+		const auto result { co_await prepareUnlink( *this, directory, path, executor ) };
 		if ( !opUnsupported( result ) ) co_return traceOp( result, "unlinkat", path.native() );
 
 		spdlog::trace( "unlinkat unsupported, falling back to blocking unlinkat for {}", path.native() );
 	}
 
-	co_return traceOp( unlinkat( AT_FDCWD, path.c_str(), flags ) == 0 ? 0 : -errno, "unlinkat", path.native() );
+	co_return traceOp( unlinkat( directory, path.c_str(), 0 ) == 0 ? 0 : -errno, "unlinkat", path.native() );
 }
 
-runtime::Task< int > IOUringLinux::openFile(
+runtime::Task< int > IOUringLinux::openFile( std::filesystem::path path, const int flags, const unsigned int mode )
+{
+	return openFileAt( AT_FDCWD, std::move( path ), flags, mode );
+}
+
+runtime::Task< int > IOUringLinux::openFileAt(
+	const int directory,
 	const std::filesystem::path path,
 	const int flags,
 	const unsigned int mode )
@@ -645,13 +652,13 @@ runtime::Task< int > IOUringLinux::openFile(
 	{
 		auto* executor { co_await folly::coro::co_current_executor };
 
-		const auto result { co_await prepareOpen( *this, path, flags, mode, executor ) };
+		const auto result { co_await prepareOpen( *this, directory, path, flags, mode, executor ) };
 		if ( !opUnsupported( result ) ) co_return traceOp( result, "openat", path.native() );
 
 		spdlog::trace( "openat unsupported, falling back to open for {}", path.native() );
 	}
 
-	const int descriptor { ::open( path.c_str(), flags, static_cast< mode_t >( mode ) ) };
+	const int descriptor { ::openat( directory, path.c_str(), flags, static_cast< mode_t >( mode ) ) };
 	co_return traceOp( descriptor >= 0 ? descriptor : -errno, "open", path.native() );
 }
 
@@ -786,13 +793,21 @@ static std::filesystem::file_status statusFromStat( const struct statx& status )
 }
 
 runtime::Task< std::expected< std::filesystem::file_status, int > > IOUringLinux::fileStatus(
-	const std::filesystem::path path )
+	std::filesystem::path path )
+{
+	return fileStatusAt( AT_FDCWD, std::move( path ), AT_STATX_SYNC_AS_STAT );
+}
+
+runtime::Task< std::expected< std::filesystem::file_status, int > > IOUringLinux::fileStatusAt(
+	const int directory,
+	const std::filesystem::path path,
+	const int flags )
 {
 	struct statx status {};
 	if ( m_iouring_setup )
 	{
 		auto* executor { co_await folly::coro::co_current_executor };
-		const int result { co_await prepareStat( *this, path, status, executor ) };
+		const int result { co_await prepareStat( *this, directory, path, flags, status, executor ) };
 		if ( !opUnsupported( result ) )
 		{
 			if ( result < 0 ) co_return std::unexpected( result );
@@ -803,7 +818,7 @@ runtime::Task< std::expected< std::filesystem::file_status, int > > IOUringLinux
 		spdlog::trace( "statx unsupported, falling back to blocking statx for {}", path.native() );
 	}
 
-	if ( statx( AT_FDCWD, path.c_str(), AT_STATX_SYNC_AS_STAT, STATX_TYPE | STATX_MODE, &status ) != 0 )
+	if ( statx( directory, path.c_str(), flags, STATX_TYPE | STATX_MODE, &status ) != 0 )
 		co_return std::unexpected( -errno );
 
 	co_return statusFromStat( status );

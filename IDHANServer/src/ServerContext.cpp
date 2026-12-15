@@ -4,6 +4,7 @@
 #include "maintenance/ModuleMaintenance.hpp"
 #include "config/consumeFlag.hpp"
 
+#include <folly/executors/GlobalExecutor.h>
 #include <folly/coro/Task.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/SerialExecutor.h>
@@ -332,7 +333,12 @@ ServerContext::ServerContext( const ConnectionArguments& arguments ) :
 
 	if ( getPurgeThumbnailsOnBoot() )
 	{
-		const auto deleted { filesystem::clearThumbnailCache( getThumbnailsPath() ) };
+		const auto deleted {
+			folly::coro::co_withExecutor(
+				folly::getGlobalCPUExecutor(), filesystem::clearThumbnailCache( getThumbnailsPath() ) )
+				.start()
+				.get()
+		};
 		if ( deleted )
 			log::info( "Purged {} cached thumbnails on boot", *deleted );
 		else

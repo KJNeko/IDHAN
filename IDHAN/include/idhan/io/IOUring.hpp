@@ -31,8 +31,14 @@ class IOUring
 		std::size_t offset ) = 0;
 
 	virtual runtime::Task< int > removeFile( std::filesystem::path path ) = 0;
+	virtual runtime::Task< int > removeFileAt( int directory, std::filesystem::path path ) = 0;
 
 	virtual runtime::Task< int > openFile( std::filesystem::path path, int flags, unsigned int mode ) = 0;
+	virtual runtime::Task< int > openFileAt(
+		int directory,
+		std::filesystem::path path,
+		int flags,
+		unsigned int mode ) = 0;
 
 	virtual runtime::Task< int > closeFile( NativeHandle handle ) = 0;
 
@@ -47,6 +53,10 @@ class IOUring
 
 	virtual runtime::Task< std::expected< std::filesystem::file_status, int > > fileStatus(
 		std::filesystem::path path ) = 0;
+	virtual runtime::Task< std::expected< std::filesystem::file_status, int > > fileStatusAt(
+		int directory,
+		std::filesystem::path path,
+		int flags ) = 0;
 
 	virtual ~IOUring() = default;
 	IOUring() = default;
