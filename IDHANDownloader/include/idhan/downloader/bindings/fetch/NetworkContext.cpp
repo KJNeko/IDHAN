@@ -161,7 +161,22 @@ struct NetworkContext::Transfer
 	Transfer( std::string url, std::string host ) : hostname( std::move( host ) ), response { .url = std::move( url ) }
 	{}
 
-	[[nodiscard]] bool retriesRateLimit() const { return response.status == too_many_requests && !headers_sent; }
+	// Decide before publishing headers. A retry must never expose its intermediate body.
+	[[nodiscard]] std::optional< std::chrono::milliseconds > retryDelay()
+	{
+		auto rule { std::ranges::find( retries, response.status, &HostLaneRetry::code ) };
+		if ( rule != retries.end() )
+		{
+			if ( rule->count == 0 ) return std::nullopt;
+
+			--rule->count;
+			return rule->wait;
+		}
+
+		if ( response.status == too_many_requests && retry_rate_limit ) return std::chrono::milliseconds::zero();
+
+		return std::nullopt;
+	}
 
 	std::string hostname;
 	std::string method { "GET" };
@@ -179,6 +194,8 @@ struct NetworkContext::Transfer
 	std::chrono::steady_clock::time_point queued {};
 	std::chrono::steady_clock::time_point started {};
 	bool retry_rate_limit {};
+	std::vector< HostLaneRetry > retries {};
+	std::optional< std::chrono::milliseconds > retry_wait {};
 	downloader::ProgressObserver progress {};
 	std::string request_id;
 	std::string request_url;
@@ -520,17 +537,10 @@ std::size_t NetworkContext::writeBody( char* bytes, std::size_t size, std::size_
 	try
 	{
 		const auto chunk { std::as_bytes( std::span { bytes, length } ) };
-		switch ( transfer.response.body->push( chunk ) )
-		{
-			case ResponseBody::PushResult::accepted:
-				transfer.reportBytes( length );
-				return length;
-			case ResponseBody::PushResult::full:
-				return CURL_WRITEFUNC_PAUSE;
-			case ResponseBody::PushResult::closed:
-				return 0;
-		}
-		return 0;
+		if ( !transfer.response.body->push( chunk ) ) return 0;
+
+		transfer.reportBytes( length );
+		return length;
 	}
 	catch ( ... )
 	{
@@ -557,12 +567,13 @@ std::size_t NetworkContext::writeHeader( char* bytes, std::size_t size, std::siz
 
 			if ( retry_after > 0 )
 				transfer.retry_after = std::min( std::chrono::seconds { retry_after }, longest_retry_after );
-
-			if ( transfer.retry_rate_limit ) return 0;
 		}
 
 		if ( transfer.response.status >= 200 || transfer.response.status == 101 )
 		{
+			transfer.retry_wait = transfer.retryDelay();
+			if ( transfer.retry_wait ) return 0;
+
 			logResponseTiming( transfer.easy.get(), transfer.response.status, transfer.method, transfer.response.url );
 			transfer.encoded_body =
 				transfer.progress
@@ -771,6 +782,9 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 		if ( !lane )
 			lane = std::make_unique< HostLane >( *this, transfer->lane, transfer->hostname, assignment.policy );
 
+		if ( transfer->method == "GET" || transfer->method == "HEAD" )
+			transfer->retries = std::move( assignment.policy.retries );
+
 		transfer->queued = HostLane::Clock::now();
 		lane->waiting.push_back( transfer );
 		reportStats();
@@ -878,41 +892,43 @@ void NetworkContext::abandon( HostLane& lane ) noexcept
 
 bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& transfer ) noexcept
 {
-	const bool rate_limited { transfer->response.status == too_many_requests };
-	if ( !rate_limited )
-	{
-		if ( transfer->headers_sent ) lane.succeeded( transfer->started );
-
-		return false;
-	}
-
 	const auto now { HostLane::Clock::now() };
-	lane.rateLimited( now, transfer->retry_after );
-	const auto pause { std::chrono::duration_cast< std::chrono::milliseconds >( lane.paused_until - now ) };
-	spdlog::warn(
-		"Host lane {} was rate limited by {} (HTTP {}), pausing for {} ms",
-		lane.key,
-		transfer->response.url,
-		transfer->response.status,
-		pause.count() );
-
-	if ( spdlog::should_log( spdlog::level::debug ) )
+	if ( transfer->response.status == too_many_requests )
 	{
-		const auto retry_after { transfer->retry_after ? std::to_string( transfer->retry_after->count() ) : "none" };
-		const auto backoff { std::chrono::duration_cast< std::chrono::milliseconds >( lane.backoff ) };
-		spdlog::debug(
-			"Host lane {} rate limit backoff for {} {} (HTTP {}): pause {} ms, usable Retry-After (seconds) {}, "
-			"exponential backoff {} ms",
+		lane.rateLimited( now, transfer->retry_after );
+		const auto pause { std::chrono::duration_cast< std::chrono::milliseconds >( lane.paused_until - now ) };
+		spdlog::warn(
+			"Host lane {} was rate limited by {} (HTTP {}), pausing for {} ms",
 			lane.key,
-			transfer->method,
 			transfer->response.url,
 			transfer->response.status,
-			pause.count(),
-			retry_after,
-			backoff.count() );
-	}
+			pause.count() );
 
-	if ( !transfer->retriesRateLimit() ) return false;
+		if ( spdlog::should_log( spdlog::level::debug ) )
+		{
+			const auto retry_after {
+				transfer->retry_after ? std::to_string( transfer->retry_after->count() ) : "none"
+			};
+			const auto backoff { std::chrono::duration_cast< std::chrono::milliseconds >( lane.backoff ) };
+			spdlog::debug(
+				"Host lane {} rate limit backoff for {} {} (HTTP {}): pause {} ms, usable Retry-After (seconds) {}, "
+				"exponential backoff {} ms",
+				lane.key,
+				transfer->method,
+				transfer->response.url,
+				transfer->response.status,
+				pause.count(),
+				retry_after,
+				backoff.count() );
+		}
+	}
+	else if ( transfer->headers_sent )
+		lane.succeeded( transfer->started );
+
+	if ( transfer->headers_sent || !transfer->retry_wait ) return false;
+
+	lane.paused_until = std::max( lane.paused_until, now + *transfer->retry_wait );
+	transfer->retry_wait = {};
 
 	try
 	{
@@ -1395,22 +1411,6 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto context { shared_from_this() };
 	const std::weak_ptr< NetworkContext > weak_context { context };
 	const std::weak_ptr< Transfer > weak_transfer { transfer };
-
-	transfer->response.body->resume = [ weak_context, weak_transfer ]
-	{
-		const auto owner { weak_context.lock() };
-		const auto active { weak_transfer.lock() };
-		if ( !owner || !active ) return;
-
-		owner->loop()->runInEventBaseThreadAlwaysEnqueue(
-			[ self = owner.get(), active ]
-			{
-				if ( !active->easy ) return;
-
-				const auto result { curl_easy_pause( active->easy.get(), CURLPAUSE_CONT ) };
-				if ( result != CURLE_OK ) self->remove( active, result );
-			} );
-	};
 
 	transfer->response.body->abort = [ weak_context, weak_transfer ]
 	{

@@ -61,6 +61,14 @@ TEST( DownloaderGeneratorSites, ListsBothLearnedHyShareOrigins )
 	EXPECT_EQ( registry.sitesFor( "pixiv", "post" ), ( std::vector< std::string > { "https://www.pixiv.net" } ) );
 }
 
+TEST( DownloaderURLIdentity, UsesGelbooruImageAliasOnlyForComparison )
+{
+	const auto image { sharedRegistry().tryParseUrl( "https://img2.gelbooru.com/images/path/image.jpg?id=42" ) };
+	ASSERT_TRUE( image );
+	EXPECT_EQ( image->match.identity.normalized, "https://img2.gelbooru.com/images/path/image.jpg?id=42" );
+	EXPECT_EQ( image->match.identity.canonical_url, "https://img4.gelbooru.com/images/path/image.jpg?id=42" );
+}
+
 TEST( DownloaderURLIdentity, CanonicalizesGelbooruPostsAndPreservesSearchTags )
 {
 	auto& registry { sharedRegistry() };

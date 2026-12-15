@@ -88,6 +88,11 @@ TEST( HostLanes, AppliesParserManifestRates )
 	ASSERT_TRUE( images.rate.has_value() );
 	EXPECT_EQ( images.rate->requests, 2 );
 	EXPECT_EQ( images.concurrency, 2 );
+	ASSERT_EQ( images.retries.size(), 1u );
+	EXPECT_EQ( images.retries.front().code, 404 );
+	EXPECT_EQ( images.retries.front().count, 3u );
+	EXPECT_EQ( images.retries.front().wait, 10s );
+	EXPECT_TRUE( gelbooru.retries.empty() );
 
 	const auto e621 { lanes.resolve( "static1.e621.net" ).policy };
 	ASSERT_TRUE( e621.rate.has_value() );
@@ -130,6 +135,22 @@ TEST( URLClassHost, ReadsAndValidatesUserAgents )
 	EXPECT_FALSE( parseHost( R"({"host":"a.test"})" ).m_user_agent.has_value() );
 	EXPECT_THROW( parseHost( R"({"host":"a.test","userAgent":""})" ), std::runtime_error );
 	EXPECT_THROW( parseHost( R"({"host":"a.test","userAgent":"a\r\nX-Injected: 1"})" ), std::runtime_error );
+}
+
+TEST( URLClassHost, RejectsWildcardAliasesAndNonHostTargets )
+{
+	EXPECT_THROW( parseHost( R"({"host":"*.test","pointsTo":"b.test"})" ), std::runtime_error );
+	EXPECT_THROW( parseHost( R"({"host":"a.test","pointsTo":"b.test/path"})" ), std::runtime_error );
+}
+
+TEST( URLClassHost, ValidatesRetryDelays )
+{
+	const auto host { parseHost( R"({"host":"a.test","retry":[{"code":404,"count":1,"wait":0.25}]})" ) };
+	ASSERT_EQ( host.m_retry.size(), 1u );
+	EXPECT_EQ( host.m_retry.front().m_wait, 0.25 );
+	EXPECT_THROW( parseHost( R"({"host":"a.test","retry":[{"code":404,"count":1,"wait":-1}]})" ), std::runtime_error );
+	EXPECT_THROW(
+		parseHost( R"({"host":"a.test","retry":[{"code":404,"count":1,"wait":1e30}]})" ), std::runtime_error );
 }
 
 static RequestRate parseRate( const std::string_view json )
@@ -308,6 +329,45 @@ TEST_F( HostLaneScheduling, UnlimitedLanesStartImmediately )
 	useLocalPolicy( HostLanePolicy {} );
 
 	EXPECT_LT( timeRequests( "/small", 4 ), 1s );
+}
+
+TEST_F( HostLaneScheduling, RetriesOnlyTheConfiguredNumberOfTimesPerRequest )
+{
+	useLocalPolicy( HostLanePolicy { .retries = { { .code = 404, .count = 3 } } } );
+
+	for ( const auto* expected : { "4", "8" } )
+	{
+		auto request { startFetch( "/missing" ) };
+		const auto response { std::move( request ).get( 3s ) };
+		ASSERT_TRUE( response.has_value() ) << response.error();
+		EXPECT_EQ( response->status, 404 );
+		EXPECT_EQ( folly::coro::blockingWait( fetch::readResponseText( response->body ) ), expected );
+	}
+}
+
+TEST_F( HostLaneScheduling, ConfiguredRetriesDoNotReplayPostRequests )
+{
+	useLocalPolicy( HostLanePolicy { .retries = { { .code = 404, .count = 3 } } } );
+
+	NetworkContext::Request request { .url = m_http.origin() + "/missing", .method = "POST" };
+	const auto response { folly::coro::blockingWait( m_network->request( std::move( request ) ) ) };
+	ASSERT_TRUE( response.has_value() ) << response.error();
+	EXPECT_EQ( response->status, 404 );
+	EXPECT_EQ( folly::coro::blockingWait( fetch::readResponseText( response->body ) ), "1" );
+}
+
+TEST_F( HostLaneScheduling, ConfiguredRetriesPauseTheWholeLaneAndHideIntermediateResponses )
+{
+	useLocalPolicy( HostLanePolicy { .concurrency = 2, .retries = { { .code = 404, .count = 1, .wait = 500ms } } } );
+
+	auto missing { startFetch( "/missing-once" ) };
+	std::this_thread::sleep_for( 100ms );
+	EXPECT_GE( timeRequests( "/small" ), 300ms );
+
+	const auto response { std::move( missing ).get( 3s ) };
+	ASSERT_TRUE( response.has_value() ) << response.error();
+	EXPECT_EQ( response->status, 200 );
+	EXPECT_EQ( folly::coro::blockingWait( fetch::readResponseText( response->body ) ), "available" );
 }
 
 TEST_F( HostLaneScheduling, BacksOffExponentiallyWithoutRetryAfter )

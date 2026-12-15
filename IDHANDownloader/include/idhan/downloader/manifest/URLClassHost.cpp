@@ -1,7 +1,9 @@
 #include "URLClassHost.hpp"
 
+#include <ada.h>
+#include <chrono>
+
 #include "JsonDecoding.hpp"
-#include <spdlog/spdlog.h>
 
 using namespace idhan::downloader::manifest_json;
 
@@ -12,7 +14,9 @@ URLClassRetry::URLClassRetry( element json ) :
 {
 	if ( m_code < 100 || m_code > 599 ) invalid( "code", "invalid HTTP status" );
 
-	if ( m_wait && m_wait.value() < 0 ) invalid( "wait", "must be nonnegative" );
+	constexpr std::chrono::seconds longest_wait { std::chrono::years { 1 } };
+	if ( m_wait && ( *m_wait < 0 || *m_wait > longest_wait.count() ) )
+		invalid( "wait", "must be between zero and one year in seconds" );
 }
 
 URLClassHost::URLClassHost( element json )
@@ -28,4 +32,10 @@ URLClassHost::URLClassHost( element json )
 	m_user_agent = userAgent( json );
 	m_retry = list< URLClassRetry >( json, "retry" );
 	m_points_to = optional< std::string >( json, "pointsTo" );
+	if ( m_points_to )
+	{
+		const auto target { ada::parse< ada::url_aggregator >( "https://" + *m_points_to ) };
+		if ( name.contains( '*' ) || m_points_to->contains( '*' ) || !target || target->get_hostname() != *m_points_to )
+			invalid( "pointsTo", "expected an exact, normalized hostname" );
+	}
 }

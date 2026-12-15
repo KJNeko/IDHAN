@@ -203,6 +203,24 @@ void FetchHTTPFixture::serve( const std::stop_token stop, const int socket )
 		return;
 	}
 
+	if ( path == "/missing" || path == "/missing-once" )
+	{
+		const int attempt { ++m_rate_limit_hits };
+		if ( path == "/missing-once" && attempt > 1 )
+			sendBody( socket, "available" );
+		else
+		{
+			const auto body { std::to_string( attempt ) };
+			sendBytes(
+				socket,
+				std::format(
+					"HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+					body.size(),
+					body ) );
+		}
+		return;
+	}
+
 	if ( method != "GET" ) return;
 
 	if ( path == "/release" )

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -239,12 +240,19 @@ static void addHostLane(
 	idhan::network::HostLanes& lanes,
 	const std::string_view host,
 	const RequestRatePolicy& rate,
-	std::optional< std::string > user_agent )
+	std::optional< std::string > user_agent,
+	std::span< const URLClassRetry > retries = {} )
 {
 	const auto* configured { std::get_if< RequestRate >( &rate ) };
 	const bool share_subdomains { configured != nullptr && configured->m_shared_subdomains };
 	auto policy { lanePolicy( rate ) };
 	policy.user_agent = std::move( user_agent );
+	for ( const auto& retry : retries )
+	{
+		const std::chrono::duration< double > wait { retry.m_wait.value_or( 0 ) };
+		policy.retries.push_back(
+			{ retry.m_code, retry.m_count, std::chrono::ceil< std::chrono::milliseconds >( wait ) } );
+	}
 	lanes.add( host, share_subdomains, std::move( policy ) );
 }
 
@@ -361,7 +369,7 @@ idhan::network::HostLanes ParserRegistry::hostLanes() const
 			const bool host_rated { !std::holds_alternative< std::monostate >( host.m_request_rate ) };
 			const auto& rate { host_rated ? host.m_request_rate : url_class.m_request_rate };
 			const auto& user_agent { host.m_user_agent ? host.m_user_agent : url_class.m_user_agent };
-			addHostLane( lanes, host.name, rate, user_agent );
+			addHostLane( lanes, host.name, rate, user_agent, host.m_retry );
 		}
 	}
 

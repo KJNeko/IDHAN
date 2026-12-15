@@ -74,7 +74,17 @@ idhan::downloader::URLIdentity URLClass::identity(
 	const bool keep_fragment ) const
 {
 	const auto normalized { idhan::downloader::normalizeQuery( url, m_sort_query ) };
-	const auto canonical { idhan::downloader::canonicalizeUrl( url, m_sort_query, keep, keep_fragment ) };
+	auto canonical { idhan::downloader::canonicalizeUrl( url, m_sort_query, keep, keep_fragment ) };
+
+	const auto hostname { idhan::downloader::normalizeHostname( url.get_hostname() ) };
+	for ( const auto& host : m_hosts )
+	{
+		if ( !host.m_points_to || idhan::downloader::normalizeHostname( host.name ) != hostname ) continue;
+
+		if ( !canonical.set_hostname( *host.m_points_to ) )
+			throw std::invalid_argument { "Invalid pointsTo hostname for " + host.name };
+		break;
+	}
 
 	return { .normalized = std::string { normalized.get_href() },
 	         .canonical_url = std::string { canonical.get_href() },
