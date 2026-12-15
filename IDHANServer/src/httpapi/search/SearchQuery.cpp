@@ -945,32 +945,31 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setTags(
 	db::DBContext& db,
 	const std::vector< std::string >& tags )
 {
-	std::vector< std::string > positive_tags {};
-	std::vector< std::string > negative_tags {};
-
+	// Resolve positives first to preserve which unknown tag is reported.
+	std::vector< std::string > names;
+	names.reserve( tags.size() );
 	for ( const auto& tag : tags )
+		if ( !tag.starts_with( '-' ) ) names.push_back( tag );
+
+	const auto positive_count { names.size() };
+	for ( const auto& tag : tags )
+		if ( tag.starts_with( '-' ) ) names.push_back( tag.substr( 1 ) );
+
+	auto resolved { co_await resolveTags( db, names ) };
+	if ( !resolved ) co_return std::move( resolved.error() );
+
+	std::vector< TagID > positive_ids;
+	std::vector< TagID > negative_ids;
+	for ( std::size_t i = 0; i < names.size(); ++i )
 	{
-		if ( tag.starts_with( "-" ) )
-			negative_tags.push_back( tag.substr( 1 ) );
-		else
-			positive_tags.push_back( tag );
+		const auto id { resolved->at( names[ i ] ) };
+		m_tag_names.insert_or_assign( id, names[ i ] );
+		auto& ids { i < positive_count ? positive_ids : negative_ids };
+		ids.push_back( id );
 	}
 
-	auto positive_map { co_await resolveTags( db, positive_tags ) };
-	if ( !positive_map ) co_return std::move( positive_map.error() );
-	auto negative_map { co_await resolveTags( db, negative_tags ) };
-	if ( !negative_map ) co_return std::move( negative_map.error() );
-
-	std::vector< TagID > positive_ids {};
-	for ( const auto& tag_id : *positive_map | std::views::values ) positive_ids.emplace_back( tag_id );
-	std::vector< TagID > negative_ids {};
-	for ( const auto& tag_id : *negative_map | std::views::values ) negative_ids.emplace_back( tag_id );
-
-	for ( const auto& [ text, tag_id ] : *positive_map ) m_tag_names.insert_or_assign( tag_id, text );
-	for ( const auto& [ text, tag_id ] : *negative_map ) m_tag_names.insert_or_assign( tag_id, text );
-
-	addPositiveTags( positive_ids );
-	addNegativeTags( negative_ids );
+	addPositiveTags( std::move( positive_ids ) );
+	addNegativeTags( std::move( negative_ids ) );
 
 	co_return std::nullopt;
 }
