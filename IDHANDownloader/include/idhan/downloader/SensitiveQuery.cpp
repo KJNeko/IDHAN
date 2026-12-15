@@ -1,6 +1,7 @@
 #include "SensitiveQuery.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <mutex>
 #include <ranges>
 #include <set>
@@ -60,11 +61,14 @@ static std::optional< std::string > redactedUrl( const ada::url_aggregator& url 
 
 static std::size_t findUrlStart( const std::string_view text, const std::size_t from )
 {
-	for ( auto start { text.find( "http", from ) }; start != std::string_view::npos;
-	      start = text.find( "http", start + 1 ) )
+	for ( auto start { from }; start < text.size(); ++start )
 	{
+		if ( std::tolower( static_cast< unsigned char >( text[ start ] ) ) != 'h' ) continue;
+
 		const auto rest { text.substr( start ) };
-		if ( rest.starts_with( "http://" ) || rest.starts_with( "https://" ) ) return start;
+		if ( network::equalsIgnoreCase( rest.substr( 0, 7 ), "http://" )
+		     || network::equalsIgnoreCase( rest.substr( 0, 8 ), "https://" ) )
+			return start;
 	}
 
 	return std::string_view::npos;

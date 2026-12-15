@@ -64,7 +64,7 @@ TEST( DownloaderRedaction, LoggerRedactsBeforeRawSinks )
 	const auto ring { std::make_shared< spdlog::sinks::ringbuffer_sink_mt >( 4 ) };
 	RedactingLogger logger { "redaction-test", ring };
 
-	logger.warn( "failed: https://example.com/?redaction_test_key=secret" );
+	logger.warn( "failed: HtTpS://example.com/?redaction_test_key=secret" );
 
 	const auto entries { ring->last_raw() };
 	ASSERT_EQ( entries.size(), 1u );
