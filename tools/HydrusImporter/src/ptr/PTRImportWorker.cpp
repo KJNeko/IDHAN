@@ -19,6 +19,7 @@
 #include <thread>
 #include <type_traits>
 
+#include "TagIdCache.hpp"
 #include "idhan/IDHANClient.hpp"
 #include "ptr/PTRConstants.hpp"
 #include "ptr/PTRFileParser.hpp"
@@ -697,7 +698,8 @@ ContentStats PTRImportWorker::processSingleContentFile(
 			m_cancelled,
 			[ & ]( const std::size_t s, const std::size_t e )
 			{
-				return client.createTags(
+				return resolveTags(
+					client,
 					std::vector< std::pair< std::string, std::string > >(
 						tag_pairs.begin() + static_cast< std::ptrdiff_t >( s ),
 						tag_pairs.begin() + static_cast< std::ptrdiff_t >( e ) ) );
@@ -950,7 +952,7 @@ std::vector< TagID > PTRImportWorker::resolveChunkTags(
 			std::vector< std::pair< std::string, std::string > > tags;
 			tags.reserve( end - start );
 			for ( auto i = start; i < end; ++i ) tags.push_back( splitTag( strings[ unseen[ i ] ].tag ) );
-			return client.createTags( tags );
+			return resolveTags( client, tags );
 		},
 		[ & ]( const std::size_t done, const std::size_t total )
 		{

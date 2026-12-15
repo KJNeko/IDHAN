@@ -7,6 +7,7 @@
 
 #include <fstream>
 
+#include "TagIdCache.hpp"
 #include "sqlitehelper/Query.hpp"
 #include "sqlitehelper/Transaction.hpp"
 #include "sqlitehelper/TransactionBaseCoro.hpp"
@@ -233,8 +234,8 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 		record_future.waitForFinished();
 		auto records = record_future.result();
 		FGL_ASSERT( records.size() == hashes.size(), "Records size was different from hashes size!" );
-		emit statusMessage( QString( "Waiting for server to create or find %L1 tags" ).arg( tags.size() ) );
-		auto tag_ids_future = client.createTags( tags );
+		emit statusMessage( QString( "Resolving %L1 tags" ).arg( tags.size() ) );
+		auto tag_ids_future = idhan::hydrus::resolveTags( client, tags );
 		tag_ids_future.waitForFinished();
 		const auto tag_ids = tag_ids_future.result();
 		FGL_ASSERT( tag_ids.size() == tags.size(), "Tag IDs size was different from tag names size!" );
@@ -627,9 +628,8 @@ void TagServiceWorker::processRelationships()
 
 	auto flushTags = [ & ]()
 	{
-		emit statusMessage(
-			QString( "Waiting for server to create or find %L1 relationship tags" ).arg( tags.size() ) );
-		auto tag_f { client.createTags( tags ) };
+		emit statusMessage( QString( "Resolving %L1 relationship tags" ).arg( tags.size() ) );
+		auto tag_f { idhan::hydrus::resolveTags( client, tags ) };
 		tag_f.waitForFinished();
 		const auto result { tag_f.result() };
 
