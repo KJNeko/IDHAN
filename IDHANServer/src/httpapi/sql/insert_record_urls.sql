@@ -1,4 +1,4 @@
--- $1: URLs; $2: matching domains; $3: record to map the URLs to.
+-- $1: URLs; $2: matching domains; $3: records to map the URLs to.
 WITH submitted AS (SELECT DISTINCT pairs.url,
                                    pairs.domain
                    FROM UNNEST($1, $2) AS pairs (url,
@@ -25,7 +25,8 @@ WITH submitted AS (SELECT DISTINCT pairs.url,
 INSERT
 INTO url_mappings (url_id, record_id)
 SELECT url_id,
-       $3
+       records.record_id
 FROM inserted_urls
+         CROSS JOIN UNNEST($3::integer[]) AS records (record_id)
 ON CONFLICT
     DO NOTHING;

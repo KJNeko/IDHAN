@@ -488,6 +488,15 @@ runtime::Task<> mapRecordUrls(
 	const RecordID record_id,
 	const std::vector< helpers::CanonicalUrl >& identified )
 {
+	const std::vector< RecordID > record_ids { record_id };
+	co_await mapRecordUrls( db, record_ids, identified );
+}
+
+runtime::Task<> mapRecordUrls(
+	db::DBContext& db,
+	const std::vector< RecordID >& record_ids,
+	const std::vector< helpers::CanonicalUrl >& identified )
+{
 	if ( identified.empty() ) co_return;
 
 	std::vector< std::string > urls {};
@@ -509,7 +518,7 @@ runtime::Task<> mapRecordUrls(
 	db::DBBindings bindings {};
 	bindings.bind( urls );
 	bindings.bind( domains );
-	bindings.bind( record_id );
+	bindings.bind( record_ids );
 	co_await db.query( query, std::move( bindings ) ).result();
 
 	co_await db::applyUrlTypes( db, identified );

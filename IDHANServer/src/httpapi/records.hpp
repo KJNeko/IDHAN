@@ -161,6 +161,11 @@ http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls( db::
 
 [[nodiscard]] runtime::Task<> mapRecordUrls(
 	db::DBContext& db,
+	const std::vector< RecordID >& record_ids,
+	const std::vector< helpers::CanonicalUrl >& urls );
+
+[[nodiscard]] runtime::Task<> mapRecordUrls(
+	db::DBContext& db,
 	RecordID record_id,
 	const std::vector< helpers::CanonicalUrl >& urls );
 
