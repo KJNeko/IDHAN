@@ -69,61 +69,35 @@ runtime::Task< std::optional< TagDomainInfo > > findTagDomain( const TagDomainID
 	co_return TagDomainInfo { .id = domain_id, .name = domain_name };
 }
 
-runtime::Task< std::optional< TagDomainInfo > > findTagDomain( const std::string_view name, db::DBContext& db )
-{
-	db::DBBindings bindings {};
-	bindings.bind( std::string { name } );
-
-	const auto rows {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    tag_domain_id,
-					    domain_name
-					FROM tag_domains
-					WHERE domain_name = $1
-				)SQL",
-					 std::move( bindings ) )
-				 .rows< TagDomainID, std::string >()
-	};
-
-	if ( rows.empty() ) co_return std::nullopt;
-
-	const auto& [ domain_id, domain_name ] { rows.row( 0 ) };
-	co_return TagDomainInfo { .id = domain_id, .name = domain_name };
-}
-
 runtime::Task< std::optional< TagDomainCreation > > ensureTagDomain( std::string name, db::DBContext& db )
 {
-	auto existing { co_await findTagDomain( name, db ) };
-	if ( existing ) co_return TagDomainCreation { std::move( *existing ), false };
-
-	db::DBBindings bindings;
-	bindings.bind( name );
+	db::DBBindings bindings {};
+	bindings.bind( std::move( name ) );
 	const auto rows {
 		co_await db
 			.query(
+				//language=postgresql
 				R"SQL(
-		INSERT INTO tag_domains (domain_name)
-		VALUES ($1)
-		ON CONFLICT (domain_name) DO NOTHING
-		RETURNING tag_domain_id, domain_name
-	)SQL",
+					-- Repeated lookups must not consume the SMALLSERIAL domain IDs.
+					WITH existing AS (
+					    SELECT tag_domain_id, domain_name FROM tag_domains WHERE domain_name = $1
+					), saved AS (
+					    INSERT INTO tag_domains (domain_name)
+					    SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM existing)
+					    ON CONFLICT (domain_name) DO SELECT
+					    RETURNING tag_domain_id, domain_name, OLD.tag_domain_id IS NULL AS created
+					)
+					SELECT tag_domain_id, domain_name, false FROM existing
+					UNION ALL
+					SELECT tag_domain_id, domain_name, created FROM saved
+				)SQL",
 				std::move( bindings ) )
-			.rows< TagDomainID, std::string >()
+			.rows< TagDomainID, std::string, bool >()
 	};
-	if ( !rows.empty() )
-	{
-		const auto& [ id, saved_name ] { rows.row( 0 ) };
-		co_return TagDomainCreation { { id, saved_name }, true };
-	}
+	if ( rows.empty() ) co_return std::nullopt;
 
-	existing = co_await findTagDomain( name, db );
-	if ( !existing ) co_return std::nullopt;
-
-	co_return TagDomainCreation { std::move( *existing ), false };
+	auto [ id, saved_name, created ] { rows.row( 0 ) };
+	co_return TagDomainCreation { { id, std::move( saved_name ) }, created };
 }
 
 runtime::Task< std::vector< TagDomainInfo > > listTagDomains( db::DBContext& db )
@@ -281,7 +255,7 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 	}
 }
 
-runtime::Task< std::optional< TagID > > findTag(
+runtime::Task< std::expected< TagID, http::Response > > createTag(
 	const NamespaceID namespace_id,
 	std::string subtag_text,
 	db::DBContext& db )
@@ -298,44 +272,18 @@ runtime::Task< std::optional< TagID > > findTag(
 			.query(
 				//language=postgresql
 				R"SQL(
-					SELECT
-					    tag_id
-					FROM tags
-					WHERE namespace_id = $1
-					    AND subtag_text = fold_tag_text ($2)
-				)SQL",
-				std::move( bindings ) )
-			.rows< TagID >()
-	};
-
-	if ( rows.empty() ) co_return std::nullopt;
-
-	const auto id { std::get< 0 >( rows.row( 0 ) ) };
-	tag_cache::insert( std::move( key ), id );
-	co_return id;
-}
-
-runtime::Task< std::expected< TagID, http::Response > > createTag(
-	const NamespaceID namespace_id,
-	std::string subtag_text,
-	db::DBContext& db )
-{
-	if ( const auto existing { co_await findTag( namespace_id, subtag_text, db ) }; existing ) co_return *existing;
-
-	db::DBBindings bindings {};
-	bindings.bind( namespace_id );
-	bindings.bind( subtag_text );
-
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					INSERT INTO tags (namespace_id, subtag_text)
-					    VALUES ($1, $2)
-					ON CONFLICT (namespace_id, subtag_text)
-					    DO SELECT
-					RETURNING tag_id
+					WITH existing AS (
+					    SELECT tag_id FROM tags
+					    WHERE namespace_id = $1 AND subtag_text = fold_tag_text($2)
+					), saved AS (
+					    INSERT INTO tags (namespace_id, subtag_text)
+					    SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM existing)
+					    ON CONFLICT (namespace_id, subtag_text) DO SELECT
+					    RETURNING tag_id
+					)
+					SELECT tag_id FROM existing
+					UNION ALL
+					SELECT tag_id FROM saved
 				)SQL",
 				std::move( bindings ) )
 			.rows< TagID >()
@@ -346,7 +294,7 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 			http::Response::error( 500, std::format( "Failed to create tag: {}:{}", namespace_id, subtag_text ) ) );
 
 	const auto id { std::get< 0 >( rows.row( 0 ) ) };
-	tag_cache::insert( tag_cache::key( namespace_id, subtag_text ), id );
+	tag_cache::insert( std::move( key ), id );
 	co_return id;
 }
 

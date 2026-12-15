@@ -12,8 +12,7 @@
 namespace idhan::db
 {
 
-template < typename Database >
-static runtime::Task< std::optional< RecordID > > findRecordWith( const SHA256& sha256, Database& db )
+static runtime::Task< std::optional< RecordID > > findRecordWith( const SHA256& sha256, DBContext& db )
 {
 	db::DBBindings bindings {};
 	bindings.bind( std::vector< std::byte > { sha256.data().begin(), sha256.data().end() } );
@@ -29,7 +28,7 @@ static runtime::Task< std::optional< RecordID > > findRecordWith( const SHA256& 
 					WHERE sha256 = $1
 				)SQL",
 					 std::move( bindings ) )
-				 .template rows< RecordID >()
+			.rows< RecordID >()
 	};
 
 	if ( rows.empty() ) co_return std::nullopt;
@@ -39,9 +38,6 @@ static runtime::Task< std::optional< RecordID > > findRecordWith( const SHA256& 
 template < typename Database >
 static runtime::Task< std::expected< RecordID, std::string > > createRecordWith( const SHA256& sha256, Database& db )
 {
-	const auto existing { co_await findRecordWith( sha256, db ) };
-	if ( existing ) co_return *existing;
-
 	db::DBBindings bindings {};
 	bindings.bind( std::vector< std::byte > { sha256.data().begin(), sha256.data().end() } );
 
@@ -50,11 +46,18 @@ static runtime::Task< std::expected< RecordID, std::string > > createRecordWith(
 			.query(
 				//language=postgresql
 				R"SQL(
-					INSERT INTO records (sha256)
-					    VALUES ($1)
-					ON CONFLICT (sha256)
-					    DO SELECT
-					RETURNING record_id
+					-- Only allocate a serial ID on a miss. DO SELECT handles concurrent inserts.
+					WITH existing AS (
+					    SELECT record_id FROM records WHERE sha256 = $1
+					), saved AS (
+					    INSERT INTO records (sha256)
+					    SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM existing)
+					    ON CONFLICT (sha256) DO SELECT
+					    RETURNING record_id
+					)
+					SELECT record_id FROM existing
+					UNION ALL
+					SELECT record_id FROM saved
 				)SQL",
 				std::move( bindings ) )
 			.template rows< RecordID >()

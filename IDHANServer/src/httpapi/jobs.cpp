@@ -531,14 +531,20 @@ static runtime::Task< std::optional< UrlID > > saveCanonicalUrl(
 	update.bind( url );
 	update.bind( helpers::extractDomain( url ) );
 	co_await transaction
-			 .query(
-				 //language=postgresql
-				 R"SQL(
-				WITH domain AS (
+		.query(
+			//language=postgresql
+			R"SQL(
+				WITH existing AS (
+				    SELECT url_domain_id FROM url_domains WHERE url_domain = $3
+				), saved AS (
 				    INSERT INTO url_domains (url_domain)
-				    VALUES ($3)
+				    SELECT $3 WHERE NOT EXISTS (SELECT 1 FROM existing)
 				    ON CONFLICT (url_domain) DO SELECT
 				    RETURNING url_domain_id
+				), domain AS (
+				    SELECT url_domain_id FROM existing
+				    UNION ALL
+				    SELECT url_domain_id FROM saved
 				)
 				UPDATE
 				    urls
@@ -547,8 +553,8 @@ static runtime::Task< std::optional< UrlID > > saveCanonicalUrl(
 				WHERE url_id = $1
 				    AND (url <> $2 OR urls.url_domain_id <> domain.url_domain_id)
 			)SQL",
-				 std::move( update ) )
-			 .result();
+			std::move( update ) )
+		.result();
 	co_await transaction.commit();
 	co_return std::nullopt;
 }

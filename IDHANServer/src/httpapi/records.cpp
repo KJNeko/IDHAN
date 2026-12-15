@@ -89,12 +89,21 @@ static runtime::Task< std::vector< RecordID > > massCreateRecord(
 			.query(
 				//language=postgresql
 				R"SQL(
-					INSERT INTO records (sha256)
-					SELECT DISTINCT input.sha256
-					FROM UNNEST($1) AS input (sha256)
-					ORDER BY input.sha256
-					ON CONFLICT (sha256) DO SELECT
-					RETURNING record_id, sha256
+					WITH requested AS (
+					    SELECT DISTINCT sha256 FROM unnest($1) AS input(sha256)
+					), existing AS (
+					    SELECT record_id, sha256 FROM records JOIN requested USING (sha256)
+					), saved AS (
+					    INSERT INTO records (sha256)
+					    SELECT sha256 FROM requested
+					    WHERE NOT EXISTS (SELECT 1 FROM existing WHERE existing.sha256 = requested.sha256)
+					    ORDER BY sha256
+					    ON CONFLICT (sha256) DO SELECT
+					    RETURNING record_id, sha256
+					)
+					SELECT record_id, sha256 FROM existing
+					UNION ALL
+					SELECT record_id, sha256 FROM saved
 				)SQL",
 				std::move( bindings ) )
 			.rows< RecordID, std::span< const std::byte > >()
@@ -340,11 +349,17 @@ static runtime::Task< std::expected< NoteID, http::Response > > findOrCreateNote
 			.query(
 				//language=postgresql
 				R"SQL(
-					INSERT INTO notes (note)
-					    VALUES ($1)
-					ON CONFLICT (note)
-					    DO SELECT
-					RETURNING note_id
+					WITH existing AS (
+					    SELECT note_id FROM notes WHERE note = $1
+					), saved AS (
+					    INSERT INTO notes (note)
+					    SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM existing)
+					    ON CONFLICT (note) DO SELECT
+					    RETURNING note_id
+					)
+					SELECT note_id FROM existing
+					UNION ALL
+					SELECT note_id FROM saved
 				)SQL",
 				std::move( bindings ) )
 			.rows< NoteID >()

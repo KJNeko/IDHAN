@@ -184,13 +184,17 @@ runtime::Task< void > registerEmbeddingModels( db::DBContext& db )
 					.query(
 						//language=postgresql
 						R"SQL(
-							INSERT INTO embedding_models (model_name, model_dimensions)
-							    VALUES ($1, $2)
-							ON CONFLICT (model_name)
-							    DO SELECT
-							RETURNING
-							    model_id,
-							    model_dimensions
+							WITH existing AS (
+							    SELECT model_id, model_dimensions FROM embedding_models WHERE model_name = $1
+							), saved AS (
+							    INSERT INTO embedding_models (model_name, model_dimensions)
+							    SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM existing)
+							    ON CONFLICT (model_name) DO SELECT
+							    RETURNING model_id, model_dimensions
+							)
+							SELECT model_id, model_dimensions FROM existing
+							UNION ALL
+							SELECT model_id, model_dimensions FROM saved
 						)SQL",
 						std::move( bindings ) )
 					.rows< std::int32_t, std::int32_t >()
