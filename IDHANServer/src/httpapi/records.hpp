@@ -209,10 +209,9 @@ http::HTTPTask< http::JsonResult< std::vector< RecordTagProvenanceResponse > > >
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/{record_id}/tags/add"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Input< std::vector< RecordTagInput > > {}]]
 [[= http::Validation< http::validation::PositiveInteger< RecordID > >{"record_id"}]]
 [[= http::Before{&recordExistsValidation}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > addTags( db::DBContext& db, http::RequestContext context, http::Query< AddTagsQuery > query );
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > addTags( db::DBContext& db, http::RequestContext context, http::Query< AddTagsQuery > query, http::JsonBody< std::vector< RecordTagInput > > body );
 // clang-format on
 
 // clang-format off
