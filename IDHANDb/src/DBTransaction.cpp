@@ -20,10 +20,19 @@ struct DBTransaction::State
 	folly::Executor::KeepAlive<> application_executor {};
 	std::function< void( std::shared_ptr< DBConnection > ) > release {};
 	TransactionPhase current_phase { TransactionPhase::active };
+
+	bool beginFinalization()
+	{
+		std::lock_guard lock( mutex );
+		if ( current_phase != TransactionPhase::active ) return false;
+		current_phase = TransactionPhase::finalizing;
+		return true;
+	}
 };
 
 static DBTask createTask(
 	const std::shared_ptr< DBTransaction::State >& state,
+	TransactionPhase required_phase,
 	std::string sql,
 	DBBindings bindings = {},
 	QueryOptions options = {} )
@@ -31,9 +40,15 @@ static DBTask createTask(
 	auto operation {
 		std::make_shared< DBOperation >( std::move( sql ), std::move( bindings ), options, state->application_executor )
 	};
-	auto connection { state->connection };
-	operation->setStarter( [ connection = std::move( connection ) ]( std::shared_ptr< DBOperation > queued )
-	                       { connection->enqueue( std::move( queued ) ); } );
+	operation->setStarter(
+		[ state, required_phase ]( std::shared_ptr< DBOperation > queued )
+		{
+			// A cold query must enter the queue before finalization claims the lease.
+			std::lock_guard lock( state->mutex );
+			if ( state->current_phase != required_phase )
+				throw std::logic_error( "Cannot query a database transaction that is not active" );
+			state->connection->enqueue( std::move( queued ) );
+		} );
 	return DBTask { std::move( operation ) };
 }
 
@@ -51,11 +66,18 @@ static void releaseLease( const std::shared_ptr< DBTransaction::State >& state )
 	if ( connection && release ) release( std::move( connection ) );
 }
 
-static runtime::Task<> finalize( std::shared_ptr< DBTransaction::State > state, std::string command )
+enum class FinalCommand
+{
+	commit,
+	rollback
+};
+
+static runtime::Task<> finalize( std::shared_ptr< DBTransaction::State > state, FinalCommand command )
 {
 	try
 	{
-		co_await createTask( state, std::move( command ) ).result();
+		const auto sql { command == FinalCommand::commit ? "COMMIT" : "ROLLBACK" };
+		co_await createTask( state, TransactionPhase::finalizing, sql ).result();
 	}
 	catch ( ... )
 	{
@@ -65,30 +87,28 @@ static runtime::Task<> finalize( std::shared_ptr< DBTransaction::State > state, 
 	releaseLease( state );
 }
 
+static runtime::Task<> finishTransaction( std::shared_ptr< DBTransaction::State > state, FinalCommand command )
+{
+	if ( !state )
+		throw std::logic_error(
+			command == FinalCommand::commit ?
+				"Cannot commit a moved-from database transaction" :
+				"Cannot roll back a moved-from database transaction" );
+	if ( !state->beginFinalization() )
+		throw std::logic_error(
+			command == FinalCommand::commit ?
+				"Cannot commit a database transaction that is not active" :
+				"Cannot roll back a database transaction that is not active" );
+
+	co_await finalize( std::move( state ), command );
+}
+
 static void queueRollback( const std::shared_ptr< DBTransaction::State >& state )
 {
-	if ( !state ) return;
+	if ( !state || !state->beginFinalization() ) return;
 
-	bool rollback { false };
-	{
-		std::lock_guard lock( state->mutex );
-		if ( state->current_phase == TransactionPhase::active )
-		{
-			state->current_phase = TransactionPhase::finalizing;
-			rollback = true;
-		}
-	}
-	if ( !rollback ) return;
-
-	folly::coro::co_withExecutor(
-		state->application_executor,
-		finalize(
-			state,
-			//language=postgresql
-			R"SQL(
-				ROLLBACK
-			)SQL" ) )
-	.start( []( folly::Try< void >&& ) {} );
+	folly::coro::co_withExecutor( state->application_executor, finalize( state, FinalCommand::rollback ) )
+		.start( []( folly::Try< void >&& ) {} );
 }
 
 DBTransaction::DBTransaction( std::shared_ptr< State > state ) : m_state( std::move( state ) )
@@ -131,41 +151,17 @@ DBTask DBTransaction::query( std::string sql, DBBindings bindings, QueryOptions 
 	std::lock_guard lock( m_state->mutex );
 	if ( m_state->current_phase != TransactionPhase::active )
 		throw std::logic_error( "Cannot query a database transaction that is not active" );
-	return createTask( m_state, std::move( sql ), std::move( bindings ), options );
+	return createTask( m_state, TransactionPhase::active, std::move( sql ), std::move( bindings ), options );
 }
 
 runtime::Task<> DBTransaction::commit()
 {
-	if ( !m_state ) throw std::logic_error( "Cannot commit a moved-from database transaction" );
-	{
-		std::lock_guard lock( m_state->mutex );
-		if ( m_state->current_phase != TransactionPhase::active )
-			throw std::logic_error( "Cannot commit a database transaction that is not active" );
-		m_state->current_phase = TransactionPhase::finalizing;
-	}
-	co_await finalize(
-		m_state,
-		//language=postgresql
-		R"SQL(
-			COMMIT
-		)SQL" );
+	return finishTransaction( m_state, FinalCommand::commit );
 }
 
 runtime::Task<> DBTransaction::rollback()
 {
-	if ( !m_state ) throw std::logic_error( "Cannot roll back a moved-from database transaction" );
-	{
-		std::lock_guard lock( m_state->mutex );
-		if ( m_state->current_phase != TransactionPhase::active )
-			throw std::logic_error( "Cannot roll back a database transaction that is not active" );
-		m_state->current_phase = TransactionPhase::finalizing;
-	}
-	co_await finalize(
-		m_state,
-		//language=postgresql
-		R"SQL(
-			ROLLBACK
-		)SQL" );
+	return finishTransaction( m_state, FinalCommand::rollback );
 }
 
 TransactionPhase DBTransaction::phase() const noexcept
