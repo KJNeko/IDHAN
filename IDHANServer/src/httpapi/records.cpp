@@ -1028,36 +1028,46 @@ http::HTTPTask< http::JsonResult< TagUpdateStatusResponse > > removeMultipleTags
 		record_ids.push_back( *id );
 	}
 
-	std::vector< std::vector< TagID > > tag_sets {};
-	tag_sets.reserve( sets_array.size() );
+	std::vector< RecordID > flat_record_ids {};
+	std::vector< TagID > flat_tag_ids {};
+	std::size_t record_index {};
 	for ( const simdjson::dom::element set_item : sets_array )
 	{
 		simdjson::dom::array set_array {};
 		if ( set_item.get_array().get( set_array ) != simdjson::SUCCESS )
 			co_return http::Response::error( 400, "Invalid json: Each set must be an array of tag_ids" );
 
-		std::vector< TagID > tag_ids {};
-		tag_ids.reserve( set_array.size() );
+		const auto record_id { record_ids[ record_index++ ] };
 		for ( const simdjson::dom::element item : set_array )
 		{
 			auto id { parsePositiveId< TagID >( item, "tag_id" ) };
 			if ( !id ) co_return std::move( id.error() );
 
-			tag_ids.push_back( *id );
+			flat_record_ids.push_back( record_id );
+			flat_tag_ids.push_back( *id );
 		}
-		tag_sets.push_back( std::move( tag_ids ) );
 	}
+
+	if ( flat_record_ids.empty() ) co_return http::JsonResponse< TagUpdateStatusResponse > {};
 
 	try
 	{
-		std::vector< runtime::Task<> > tasks {};
-		tasks.reserve( record_ids.size() );
-		for ( std::size_t i = 0; i < record_ids.size(); ++i )
-		{
-			if ( tag_sets[ i ].empty() ) continue;
-			tasks.push_back( removeTagMappings( record_ids[ i ], std::move( tag_sets[ i ] ), tag_domain_id, db ) );
-		}
-		co_await folly::coro::collectAllRange( std::move( tasks ) );
+		db::DBBindings bindings {};
+		bindings.bind( flat_record_ids );
+		bindings.bind( flat_tag_ids );
+		bindings.bind( tag_domain_id );
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					DELETE FROM tag_mappings AS m
+					USING UNNEST($1, $2) AS pairs (record_id, tag_id)
+					WHERE m.tag_domain_id = $3
+					    AND m.record_id = pairs.record_id
+					    AND m.tag_id = pairs.tag_id
+				)SQL",
+				std::move( bindings ) )
+			.result();
 	}
 	catch ( const std::exception& e )
 	{

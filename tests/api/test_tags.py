@@ -126,3 +126,31 @@ def test_autocomplete_includes_unused_tag(api_client, tag_pair, created_tag):
 def test_autocomplete_limit(api_client):
     response = api_client.get("/tags/autocomplete", params={"tag": "pytest", "limit": 257})
     assert response.status_code == 400, response.text
+
+
+def test_batch_removal_preserves_record_tag_pairs(api_client, record, imported_record, isolated_tag_domain):
+    namespace = uuid4().hex
+    a, b, c = create_ids(api_client, [{"namespace": namespace, "subtag": tag} for tag in "abc"])
+    first, second = imported_record["id"], record["id"]
+    params = {"tag_domain_id": isolated_tag_domain}
+
+    def tags(record_id, suffix=""):
+        groups = json_response(api_client.get(f"/records/{record_id}/tags{suffix}"))
+        return {tag for group in groups if group["tag_domain_id"] == isolated_tag_domain
+                for tag in group["tag_ids"]}
+
+    for record_id in (first, second):
+        json_response(api_client.post(f"/records/{record_id}/tags/add", params=params, json=[a, b, c]))
+
+    # An invalid final pair must leave even the valid prefix untouched.
+    response = api_client.post("/records/tags/remove", params=params,
+                               json={"records": [first, second], "sets": [[a], [0]]})
+    assert response.status_code == 400, response.text
+    assert tags(first) == tags(second) == {a, b, c}
+
+    # An empty set still consumes its record. Duplicates and retries are harmless.
+    batch = {"records": [first, first, second, first], "sets": [[a, a], [], [b], [c]]}
+    for payload in (batch, batch, {"records": [first, second], "sets": [[], []]}):
+        json_response(api_client.post("/records/tags/remove", params=params, json=payload))
+        assert tags(first) == tags(first, "/active") == {b}
+        assert tags(second) == {a, c}
