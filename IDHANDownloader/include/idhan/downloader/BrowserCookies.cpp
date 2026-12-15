@@ -55,7 +55,7 @@ std::vector< BrowserCookieUpdate > BrowserCookies::apply( std::vector< BrowserCo
 		const auto existing { std::ranges::find_if(
 			m_entries,
 			[ &update ]( const BrowserCookie& cookie )
-			{ return cookie.name == update.name && cookie.path == update.path; } ) };
+			{ return cookie.name == update.name && cookie.domain == update.domain && cookie.path == update.path; } ) };
 		const bool found { existing != m_entries.end() };
 
 		if ( !update.value )
@@ -65,10 +65,13 @@ std::vector< BrowserCookieUpdate > BrowserCookies::apply( std::vector< BrowserCo
 			continue;
 		}
 
-		const bool unchanged { found && existing->value == *update.value && existing->expires == update.expires };
+		const bool unchanged { found && existing->value == *update.value && existing->host_only == update.host_only
+			                   && existing->expires == update.expires };
 		if ( unchanged ) continue;
 
-		BrowserCookie cookie { update.name, *update.value, update.path, update.expires };
+		BrowserCookie cookie {
+			update.name, *update.value, update.domain, update.path, update.host_only, update.expires
+		};
 		if ( found )
 			*existing = std::move( cookie );
 		else

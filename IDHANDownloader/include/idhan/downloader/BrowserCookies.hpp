@@ -21,7 +21,9 @@ struct BrowserCookie
 {
 	std::string name;
 	std::string value;
+	std::string domain;
 	std::string path;
+	bool host_only {};
 	std::optional< std::int64_t > expires;
 };
 

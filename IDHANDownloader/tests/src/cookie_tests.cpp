@@ -75,7 +75,9 @@ TEST( DownloaderCookies, RejectsForeignAndMalformedCookies )
 
 TEST( DownloaderCookies, ApplyReportsOnlyChanges )
 {
-	BrowserCookies cookies { "https://www.pixiv.net", { { "PHPSESSID", "old", "/", now + 60 } }, {} };
+	BrowserCookies cookies {
+		"https://www.pixiv.net", { { "PHPSESSID", "old", "pixiv.net", "/", false, now + 60 } }, {}
+	};
 
 	BrowserCookieUpdate same { "PHPSESSID", "old", "pixiv.net", "/", false, now + 60 };
 	EXPECT_TRUE( cookies.apply( { same } ).empty() );
@@ -87,6 +89,34 @@ TEST( DownloaderCookies, ApplyReportsOnlyChanges )
 	BrowserCookieUpdate removed { "PHPSESSID", std::nullopt, "pixiv.net", "/", false, std::nullopt };
 	EXPECT_EQ( cookies.apply( { removed } ).size(), 1 );
 	EXPECT_EQ( cookies.header( "/ajax", now ), "" );
+}
+
+TEST( DownloaderCookies, UpdatesOnlyTheMatchingDomain )
+{
+	BrowserCookies cookies {
+		"https://www.example.com",
+		{ { "id", "host", "www.example.com", "/", true, std::nullopt },
+		  { "id", "parent", "example.com", "/", false, std::nullopt } },
+		{}
+	};
+
+	BrowserCookieUpdate parent { "id", "renewed", "example.com", "/", false, std::nullopt };
+	EXPECT_EQ( cookies.apply( { parent } ).size(), 1 );
+	EXPECT_EQ( cookies.header( "/", now ), "id=host; id=renewed" );
+
+	parent.value.reset();
+	EXPECT_EQ( cookies.apply( { parent } ).size(), 1 );
+	EXPECT_EQ( cookies.header( "/", now ), "id=host" );
+}
+
+TEST( DownloaderCookies, ReportsHostOnlyChangesWithoutDuplicatingTheCookie )
+{
+	BrowserCookies cookies { "https://example.com", { { "id", "one", "example.com", "/", true, std::nullopt } }, {} };
+
+	const BrowserCookieUpdate shared { "id", "one", "example.com", "/", false, std::nullopt };
+	EXPECT_EQ( cookies.apply( { shared } ).size(), 1 );
+	EXPECT_TRUE( cookies.apply( { shared } ).empty() );
+	EXPECT_EQ( cookies.header( "/", now ), "id=one" );
 }
 
 } // namespace idhan::downloader::tests
