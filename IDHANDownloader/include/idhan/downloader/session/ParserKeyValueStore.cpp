@@ -33,23 +33,22 @@ std::expected< js::JSValueHandle, js::JSException > ParserKeyValueStore::get(
 	return value;
 }
 
-std::expected< void, js::JSException > ParserKeyValueStore::set(
+std::expected< KeyValueEntry, js::JSException > makeKeyValueEntry(
 	const js::JSObject& receiver,
-	std::string key,
-	js::JSValueHandle value,
-	std::optional< js::JSValueHandle > lifetime ) const
+	const js::JSValueHandle& value,
+	const std::optional< js::JSValueHandle >& lifetime,
+	const char* invalid_json )
 {
 	const auto& context { receiver.context() };
 	auto json_e { value.stringifyJson() };
 	if ( !json_e.has_value() ) return std::unexpected { std::move( json_e.error() ) };
 
-	if ( json_e->isUndefined() )
-		return std::unexpected { js::JSException::typeError( context, "Parser key-value entries must be JSON" ) };
+	if ( json_e->isUndefined() ) return std::unexpected { js::JSException::typeError( context, invalid_json ) };
 
 	auto text_e { json_e->toString() };
 	if ( !text_e.has_value() ) return std::unexpected { std::move( text_e.error() ) };
 
-	auto duration { default_lifetime };
+	std::optional< std::chrono::seconds > duration;
 	if ( lifetime && !lifetime->isUndefined() )
 	{
 		auto seconds_e { js::convertFromJS< std::int64_t >( context.get(), lifetime->get() ) };
@@ -58,7 +57,19 @@ std::expected< void, js::JSException > ParserKeyValueStore::set(
 		duration = std::chrono::seconds { std::clamp< std::int64_t >( *seconds_e, 0, longest_lifetime_seconds ) };
 	}
 
-	m_host->storeValue( m_parser, key, std::move( *text_e ), duration );
+	return KeyValueEntry { std::move( *text_e ), duration };
+}
+
+std::expected< void, js::JSException > ParserKeyValueStore::set(
+	const js::JSObject& receiver,
+	std::string key,
+	js::JSValueHandle value,
+	std::optional< js::JSValueHandle > lifetime ) const
+{
+	auto entry { makeKeyValueEntry( receiver, value, lifetime, "Parser key-value entries must be JSON" ) };
+	if ( !entry ) return std::unexpected { std::move( entry.error() ) };
+
+	m_host->storeValue( m_parser, key, std::move( entry->json ), entry->lifetime.value_or( default_lifetime ) );
 	return {};
 }
 
