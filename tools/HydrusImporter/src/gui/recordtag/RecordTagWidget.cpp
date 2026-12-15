@@ -5,6 +5,9 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
+#include <QSignalBlocker>
+
+#include <algorithm>
 
 
 void ActiveTagDelegate::paint( QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index ) const
@@ -331,6 +334,11 @@ void RecordTagWidget::populateLists()
 		return;
 	}
 
+	// Stored, active and provenance lists often refer to the same tag.
+	std::ranges::sort( all_ids );
+	const auto duplicates { std::ranges::unique( all_ids ) };
+	all_ids.erase( duplicates.begin(), duplicates.end() );
+
 	auto& client { idhan::IDHANClient::instance() };
 	auto future { client.getTagText( all_ids ) };
 
@@ -479,13 +487,6 @@ std::pair< std::string, std::string > RecordTagWidget::splitTagText( const std::
 
 void RecordTagWidget::onAddTagTextChanged( const QString& text )
 {
-	if ( text.trimmed().isEmpty() )
-	{
-		m_autocompletePopup->hide();
-		m_lastAutocompleteResults.clear();
-		return;
-	}
-
 	if ( m_autocompleteWatcher != nullptr )
 	{
 		m_autocompleteWatcher->disconnect();
@@ -494,20 +495,26 @@ void RecordTagWidget::onAddTagTextChanged( const QString& text )
 		m_autocompleteWatcher = nullptr;
 	}
 
-	auto& client { idhan::IDHANClient::instance() };
-	auto future { client.autocompleteTag( text.trimmed() ) };
+	m_autocompletePopup->hide();
+	m_lastAutocompleteResults.clear();
+
+	const auto query { text.trimmed() };
+	if ( query.isEmpty() ) return;
 
 	m_autocompleteWatcher = new QFutureWatcher< std::vector< std::pair< idhan::TagID, std::string > > >( this );
-	m_autocompleteWatcher->setFuture( future );
-
 	connect( m_autocompleteWatcher, &QFutureWatcherBase::finished, this, &RecordTagWidget::onAutocompleteFinished );
+	m_autocompleteWatcher->setFuture( idhan::IDHANClient::instance().autocompleteTag( query ) );
 }
 
 void RecordTagWidget::onAutocompleteFinished()
 {
+	auto* watcher = m_autocompleteWatcher;
+	m_autocompleteWatcher = nullptr;
+	watcher->deleteLater();
+
 	try
 	{
-		m_lastAutocompleteResults = m_autocompleteWatcher->result();
+		m_lastAutocompleteResults = watcher->result();
 		m_autocompletePopup->clear();
 
 		if ( m_lastAutocompleteResults.empty() )
@@ -534,15 +541,15 @@ void RecordTagWidget::onAutocompleteFinished()
 		m_autocompletePopup->hide();
 		m_lastAutocompleteResults.clear();
 	}
-
-	m_autocompleteWatcher->deleteLater();
-	m_autocompleteWatcher = nullptr;
 }
 
 void RecordTagWidget::onAutocompleteItemClicked( QListWidgetItem* item )
 {
 	m_selectedAutocompleteTagId = static_cast< idhan::TagID >( item->data( Qt::UserRole ).toULongLong() );
-	m_addTagInput->setText( item->text() );
+	{
+		const QSignalBlocker blocker { m_addTagInput };
+		m_addTagInput->setText( item->text() );
+	}
 	m_autocompletePopup->hide();
 	onAddTag();
 	m_addTagInput->setFocus();

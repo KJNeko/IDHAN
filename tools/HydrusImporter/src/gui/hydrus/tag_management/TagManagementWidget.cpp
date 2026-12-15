@@ -113,16 +113,13 @@ void TagManagementWidget::showDomainLoadFailure()
 
 void TagManagementWidget::on_tagSearchEdit_textChanged( const QString& text )
 {
-	if ( text.length() < 2 )
-	{
-		ui->autocompleteList->clear();
-		return;
-	}
-
 	if ( m_autocompleteWatcher->isRunning() )
 	{
 		m_autocompleteWatcher->cancel();
 	}
+
+	ui->autocompleteList->clear();
+	if ( text.length() < 2 ) return;
 
 	auto future = idhan::IDHANClient::instance().autocompleteTag( text );
 	m_autocompleteWatcher->setFuture( future );
@@ -130,7 +127,7 @@ void TagManagementWidget::on_tagSearchEdit_textChanged( const QString& text )
 
 void TagManagementWidget::on_autocompleteFinished()
 {
-	if ( m_autocompleteWatcher->isCanceled() ) return;
+	if ( ui->tagSearchEdit->text().length() < 2 || m_autocompleteWatcher->isCanceled() ) return;
 
 	std::vector< std::pair< idhan::TagID, std::string > > results {};
 
