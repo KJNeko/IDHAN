@@ -272,16 +272,45 @@ static http::HTTPTask< std::expected< std::vector< TagDomainID >, http::Response
 	const auto duplicates { std::ranges::unique( domains ) };
 	domains.erase( duplicates.begin(), duplicates.end() );
 
-	for ( const auto domain_id : domains )
-	{
-		if ( domain_id <= 0 )
-			co_return std::unexpected( http::Response::error( 400, "tag_domains must contain positive IDs" ) );
+	if ( domains.empty() ) co_return domains;
+	if ( domains.front() <= 0 )
+		co_return std::unexpected( http::Response::error( 400, "tag_domains must contain positive IDs" ) );
 
-		const auto domain { co_await findTagDomain( domain_id, db ) };
-		if ( !domain )
-			co_return std::unexpected(
-				http::Response::error( 404, std::format( "Tag domain {} does not exist", domain_id ) ) );
+	auto& cache { db::cache::tagDomains() };
+	const auto generation { cache.generation() };
+	std::vector< TagDomainID > missing;
+	for ( const auto id : domains )
+		if ( !cache.lookup( id ) ) missing.push_back( id );
+
+	if ( missing.empty() ) co_return domains;
+
+	db::DBBindings bindings {};
+	bindings.bind( missing );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					SELECT tag_domain_id, domain_name
+					FROM tag_domains
+					WHERE tag_domain_id = ANY ($1)
+					ORDER BY tag_domain_id
+				)SQL",
+				std::move( bindings ) )
+			.rows< TagDomainID, std::string >()
+	};
+
+	std::size_t found { 0 };
+	for ( const auto& [ id, name ] : rows )
+	{
+		if ( id != missing[ found ] ) break;
+		cache.insert( id, name, generation );
+		++found;
 	}
+
+	if ( found != missing.size() )
+		co_return std::unexpected(
+			http::Response::error( 404, std::format( "Tag domain {} does not exist", missing[ found ] ) ) );
 
 	co_return domains;
 }
