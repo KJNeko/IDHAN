@@ -191,8 +191,9 @@ struct TagPair
 	return tags;
 }
 
+// Keep one ID per input until the caller has separated the records.
 static runtime::Task< std::expected< std::vector< TagID >, http::Response > > resolveTagPairIds(
-	const std::vector< TagPair >& pairs,
+	std::vector< TagPair > pairs,
 	db::DBContext& db )
 {
 	std::vector< TagID > ids( pairs.size(), INVALID_TAG_ID );
@@ -203,14 +204,15 @@ static runtime::Task< std::expected< std::vector< TagID >, http::Response > > re
 
 	for ( std::size_t i = 0; i < pairs.size(); ++i )
 	{
-		const auto& pair { pairs[ i ] };
+		auto& pair { pairs[ i ] };
 
 		if ( pair.tag_id )
 			ids[ i ] = *pair.tag_id;
 		else if ( std::holds_alternative< std::string >( pair.tag_namespace ) )
 		{
 			string_indices.push_back( i );
-			string_pairs.emplace_back( std::get< std::string >( pair.tag_namespace ), pair.tag_subtag );
+			string_pairs.emplace_back(
+				std::move( std::get< std::string >( pair.tag_namespace ) ), std::move( pair.tag_subtag ) );
 		}
 		else
 			namespace_id_indices.push_back( i );
@@ -218,7 +220,7 @@ static runtime::Task< std::expected< std::vector< TagID >, http::Response > > re
 
 	if ( !string_pairs.empty() )
 	{
-		auto batch_ids { co_await createTagsFromPairs( string_pairs, db ) };
+		auto batch_ids { co_await createTagsFromPairs( std::move( string_pairs ), db ) };
 		if ( !batch_ids ) co_return std::unexpected( std::move( batch_ids.error() ) );
 
 		for ( std::size_t k = 0; k < string_indices.size(); ++k ) ids[ string_indices[ k ] ] = ( *batch_ids )[ k ];
@@ -227,17 +229,26 @@ static runtime::Task< std::expected< std::vector< TagID >, http::Response > > re
 	if ( !namespace_id_indices.empty() )
 	{
 		std::vector< runtime::Task< std::expected< TagID, http::Response > > > tasks {};
-		tasks.reserve( namespace_id_indices.size() );
+		std::unordered_map< std::string, std::size_t > task_indices;
+		std::vector< std::size_t > result_indices;
 		for ( const auto index : namespace_id_indices )
-			tasks.push_back(
-				createTag( std::get< NamespaceID >( pairs[ index ].tag_namespace ), pairs[ index ].tag_subtag, db ) );
+		{
+			auto& pair { pairs[ index ] };
+			const auto ns { std::get< NamespaceID >( pair.tag_namespace ) };
+			const auto [ task, inserted ] {
+				task_indices.try_emplace( tag_cache::key( ns, pair.tag_subtag ), tasks.size() )
+			};
+			if ( inserted ) tasks.push_back( createTag( ns, std::move( pair.tag_subtag ), db ) );
+			result_indices.push_back( task->second );
+		}
 
 		auto results { co_await folly::coro::collectAllRange( std::move( tasks ) ) };
 
 		for ( std::size_t k = 0; k < namespace_id_indices.size(); ++k )
 		{
-			if ( !results[ k ] ) co_return std::unexpected( std::move( results[ k ].error() ) );
-			ids[ namespace_id_indices[ k ] ] = *results[ k ];
+			auto& result { results[ result_indices[ k ] ] };
+			if ( !result ) co_return std::unexpected( std::move( result.error() ) );
+			ids[ namespace_id_indices[ k ] ] = *result;
 		}
 	}
 
@@ -246,15 +257,7 @@ static runtime::Task< std::expected< std::vector< TagID >, http::Response > > re
 			co_return std::unexpected(
 				http::Response::error( 400, std::format( "Tag ID was not valid. Must be tag_id > 0; Was {}", id ) ) );
 
-	deduplicateIds( ids );
 	co_return ids;
-}
-
-static runtime::Task< std::expected< std::vector< TagID >, http::Response > > resolveOwnedTagPairIds(
-	std::vector< TagPair > pairs,
-	db::DBContext& db )
-{
-	co_return co_await resolveTagPairIds( pairs, db );
 }
 
 static runtime::Task<> removeTagMappings(
@@ -826,9 +829,10 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addTags(
 	auto pairs { parseTagPairs( array ) };
 	if ( !pairs ) co_return std::move( pairs.error() );
 
-	auto tag_ids { co_await resolveTagPairIds( *pairs, db ) };
+	auto tag_ids { co_await resolveTagPairIds( std::move( *pairs ), db ) };
 	if ( !tag_ids ) co_return std::move( tag_ids.error() );
 
+	deduplicateIds( *tag_ids );
 	auto result { co_await addTagsToRecord( record_id, std::move( *tag_ids ), query.value.tag_domain_id, db ) };
 	if ( !result ) co_return std::move( result.error() );
 
@@ -953,30 +957,36 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 		auto pairs_e { ownedTagPairs( request.tags.value() ) };
 		if ( !pairs_e.has_value() ) co_return std::move( pairs_e.error() );
 
-		auto tags_e { co_await resolveTagPairIds( *pairs_e, db ) };
+		auto tags_e { co_await resolveTagPairIds( std::move( *pairs_e ), db ) };
 		if ( !tags_e.has_value() ) co_return std::move( tags_e.error() );
 
+		deduplicateIds( *tags_e );
 		auto result_e { co_await addTagsToRecords( request.records, std::move( *tags_e ), tag_domain_id, db ) };
 		if ( !result_e.has_value() ) co_return std::move( result_e.error() );
 	}
 
 	if ( request.sets.has_value() )
 	{
-		std::vector< runtime::Task< std::expected< std::vector< TagID >, http::Response > > > tasks;
+		std::vector< TagPair > pairs;
 		for ( const auto& set : request.sets.value() )
 		{
 			auto pairs_e { ownedTagPairs( set ) };
 			if ( !pairs_e.has_value() ) co_return std::move( pairs_e.error() );
 
-			tasks.push_back( resolveOwnedTagPairIds( std::move( *pairs_e ), db ) );
+			for ( auto& pair : *pairs_e ) pairs.push_back( std::move( pair ) );
 		}
-		auto results { co_await folly::coro::collectAllRange( std::move( tasks ) ) };
-		std::vector< std::vector< TagID > > sets;
-		for ( auto& result_e : results )
-		{
-			if ( !result_e.has_value() ) co_return std::move( result_e.error() );
 
-			sets.push_back( std::move( *result_e ) );
+		auto ids { co_await resolveTagPairIds( std::move( pairs ), db ) };
+		if ( !ids ) co_return std::move( ids.error() );
+
+		std::vector< std::vector< TagID > > sets;
+		auto first { ids->begin() };
+		for ( const auto& set : request.sets.value() )
+		{
+			const auto last { first + set.size() };
+			auto& record_tags { sets.emplace_back( first, last ) };
+			deduplicateIds( record_tags );
+			first = last;
 		}
 		auto result_e { co_await addTagSetsToRecords( request.records, sets, tag_domain_id, db ) };
 		if ( !result_e.has_value() ) co_return std::move( result_e.error() );

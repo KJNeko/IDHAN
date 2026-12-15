@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <format>
 #include <limits>
+#include <unordered_map>
 
 #include "db/LookupCaches.hpp"
 #include "helpers.hpp"
@@ -209,21 +210,31 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 	if ( tag_pairs.empty() ) co_return std::unexpected( http::Response::error( 400, "No tags to create" ) );
 
 	std::vector< TagID > tag_ids( tag_pairs.size() );
+	std::unordered_map< std::string, std::size_t > first_missing;
+	std::vector< std::pair< std::size_t, std::size_t > > duplicates;
 	std::vector< std::size_t > missing;
 	std::vector< std::string > namespaces;
 	std::vector< std::string > subtags;
 	for ( std::size_t i = 0; i < tag_pairs.size(); ++i )
 	{
-		const auto& [ tag_namespace, subtag ] { tag_pairs[ i ] };
-		if ( const auto id { tag_cache::lookup( tag_cache::key( tag_namespace, subtag ) ) } )
+		auto& [ tag_namespace, subtag ] { tag_pairs[ i ] };
+		auto key { tag_cache::key( tag_namespace, subtag ) };
+		if ( const auto id { tag_cache::lookup( key ) } )
 		{
 			tag_ids[ i ] = *id;
 			continue;
 		}
 
+		const auto [ first, inserted ] { first_missing.try_emplace( std::move( key ), i ) };
+		if ( !inserted )
+		{
+			duplicates.emplace_back( i, first->second );
+			continue;
+		}
+
 		missing.push_back( i );
-		namespaces.push_back( tag_namespace );
-		subtags.push_back( subtag );
+		namespaces.push_back( std::move( tag_namespace ) );
+		subtags.push_back( std::move( subtag ) );
 	}
 
 	if ( missing.empty() ) co_return tag_ids;
@@ -262,11 +273,11 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 					http::Response::error(
 						500, std::format( "Failed to create tag, got {}. Expected tag_id > 0", tag_id ) ) );
 
-			const auto index { missing[ row++ ] };
-			tag_ids[ index ] = tag_id;
-			const auto& [ tag_namespace, subtag ] { tag_pairs[ index ] };
-			tag_cache::insert( tag_cache::key( tag_namespace, subtag ), tag_id );
+			tag_ids[ missing[ row++ ] ] = tag_id;
 		}
+
+		for ( const auto& [ key, index ] : first_missing ) tag_cache::insert( key, tag_ids[ index ] );
+		for ( const auto& [ index, first ] : duplicates ) tag_ids[ index ] = tag_ids[ first ];
 
 		co_return tag_ids;
 	}

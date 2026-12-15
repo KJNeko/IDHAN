@@ -80,6 +80,33 @@ def test_batch_preserves_order_and_duplicates(api_client, tag_pair):
     for pair, tag_id in zip(pairs, ids, strict=True):
         assert lookup(api_client, text(pair)) == {"found": True, "tag_id": tag_id}
 
+    new = {**tag_pair, "subtag": "new"}
+    mixed = create_ids(api_client, [other, new, tag_pair, new, other])
+    assert mixed[1] not in ids
+    assert mixed == [ids[1], mixed[1], ids[0], mixed[1], ids[1]]
+
+
+def test_shared_tags_preserve_record_sets(api_client, record, imported_record, isolated_tag_domain,
+                                          tag_pair, created_tag):
+    first, second = record["id"], imported_record["id"]
+    info = json_response(api_client.get(f"/tags/{created_tag}/info"))
+    numeric = {"namespace": info["namespace"]["id"], "subtag": "numeric"}
+    shared = {**tag_pair, "subtag": "shared"}
+    other = {**tag_pair, "subtag": "other"}
+    batch = {"records": [first, first, second],
+             "sets": [[shared, numeric, created_tag, shared], [], [other, numeric, text(shared)]]}
+    json_response(api_client.post("/records/tags/add", params={"tag_domain_id": isolated_tag_domain}, json=batch))
+
+    def tags(record_id):
+        groups = json_response(api_client.get(f"/records/{record_id}/tags"))
+        return {tag for group in groups if group["tag_domain_id"] == isolated_tag_domain
+                for tag in group["tag_ids"]}
+
+    common = {lookup(api_client, text(shared))["tag_id"],
+              lookup(api_client, f"{tag_pair['namespace']}:numeric")["tag_id"]}
+    assert tags(first) == common | {created_tag}
+    assert tags(second) == common | {lookup(api_client, text(other))["tag_id"]}
+
 
 @pytest.mark.parametrize("invalid", [
     {"subtag": "x"}, {"namespace": "x"},
