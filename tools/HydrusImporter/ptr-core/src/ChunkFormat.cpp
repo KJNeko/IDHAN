@@ -1,11 +1,10 @@
 #include "ptr/flatten/ChunkFormat.hpp"
 
-#include <algorithm>
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <span>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 #include <zlib.h>
 
@@ -73,6 +72,99 @@ std::vector< std::byte > inflateBuffer( const std::vector< std::byte >& input, c
 	return out;
 }
 
+// Each dictionary block has its own zlib stream so neither side needs the whole table in memory.
+static constexpr std::array< char, 8 > TAG_MAGIC { { 'I', 'D', 'H', 'A', 'N', 'P', 'T', 'D' } };
+static constexpr std::size_t TAG_BATCH_SIZE { 65536 };
+
+bool writeTagDictionary(
+	const std::filesystem::path& path,
+	const TagUsageSet& usage,
+	const TagLookup& lookup,
+	const std::function< bool() >& cancelled )
+{
+	std::ofstream file { path, std::ios::binary | std::ios::trunc };
+	file.exceptions( std::ios::badbit | std::ios::failbit );
+	const ChunkHeader header {
+		TAG_MAGIC, CHUNK_FORMAT_VERSION, 0, static_cast< std::uint32_t >( usage.count() ), usage.capacity()
+	};
+	file.write( reinterpret_cast< const char* >( &header ), sizeof( header ) );
+
+	std::vector< std::byte > body;
+	std::uint32_t count {};
+	const auto flush = [ & ]
+	{
+		const auto compressed = compressPayload( body );
+		const std::array< std::uint64_t, 2 > sizes { { body.size(), compressed.size() } };
+		file.write( reinterpret_cast< const char* >( sizes.data() ), sizeof( sizes ) );
+		file.write(
+			reinterpret_cast< const char* >( compressed.data() ), static_cast< std::streamsize >( compressed.size() ) );
+		body.clear();
+		count = 0;
+	};
+
+	for ( std::uint32_t id = 0; id < usage.capacity(); ++id )
+	{
+		if ( id % TAG_BATCH_SIZE == 0 && cancelled && cancelled() ) return false;
+		if ( !usage.contains( id ) ) continue;
+		const auto tag = lookup( id );
+		if ( !tag || tag->empty() ) throw std::runtime_error( "Missing used tag definition" );
+		appendPod( body, id );
+		appendPod( body, static_cast< std::uint32_t >( tag->size() ) );
+		const auto bytes = std::as_bytes( std::span { *tag } );
+		body.append_range( bytes );
+		if ( ++count == TAG_BATCH_SIZE ) flush();
+	}
+	if ( count ) flush();
+	file.close();
+	return true;
+}
+
+void readTagDictionary(
+	const std::filesystem::path& path,
+	const std::uint64_t expected_count,
+	const std::function< bool( const std::vector< TagDefinition >& ) >& consume )
+{
+	std::ifstream file { path, std::ios::binary };
+	ChunkHeader header {};
+	if ( !file.read( reinterpret_cast< char* >( &header ), sizeof( header ) ) || header.magic != TAG_MAGIC
+	     || header.version != CHUNK_FORMAT_VERSION || header.record_count != expected_count
+	     || expected_count > header.tag_capacity )
+		throw std::runtime_error( "Missing or invalid tag dictionary" );
+
+	std::optional< std::uint32_t > previous;
+	std::vector< TagDefinition > tags;
+	for ( auto remaining = expected_count; remaining; )
+	{
+		std::array< std::uint64_t, 2 > sizes {};
+		if ( !file.read( reinterpret_cast< char* >( sizes.data() ), sizeof( sizes ) ) )
+			throw std::runtime_error( "Truncated tag dictionary" );
+		const auto [ raw_size, compressed_size ] = sizes;
+		if ( !raw_size || raw_size > UINT32_MAX || !compressed_size || compressed_size > compressBound( raw_size ) )
+			throw std::runtime_error( "Invalid dictionary block size" );
+		std::vector< std::byte > compressed( compressed_size );
+		if ( !file.read(
+				 reinterpret_cast< char* >( compressed.data() ), static_cast< std::streamsize >( compressed_size ) ) )
+			throw std::runtime_error( "Truncated dictionary block" );
+		const auto body = inflateBuffer( compressed, raw_size );
+		std::size_t offset {};
+		tags.clear();
+		while ( offset < body.size() )
+		{
+			const auto id = takePod< std::uint32_t >( body, offset, "tag ID" );
+			const auto length = takePod< std::uint32_t >( body, offset, "tag length" );
+			if ( id >= header.tag_capacity || ( previous && id <= *previous ) || !length
+			     || length > body.size() - offset || tags.size() >= TAG_BATCH_SIZE || tags.size() >= remaining )
+				throw std::runtime_error( "Invalid tag definition" );
+			tags.push_back( { id, std::string( reinterpret_cast< const char* >( body.data() + offset ), length ) } );
+			offset += length;
+			previous = id;
+		}
+		remaining -= tags.size();
+		if ( !consume( tags ) ) return;
+	}
+	if ( file.peek() != EOF ) throw std::runtime_error( "Trailing dictionary data" );
+}
+
 ChunkStats writeChunk(
 	const std::filesystem::path& path,
 	const RecordBatch& batch,
@@ -81,37 +173,8 @@ ChunkStats writeChunk(
 {
 	ChunkStats stats {};
 
-	auto distinct = batch.ids;
-	std::ranges::sort( distinct );
-	distinct.erase( std::ranges::unique( distinct ).begin(), distinct.end() );
-
-	// distinct is already ascending, so the table it produces is sorted by ptr_tag_id.
-	std::vector< ChunkStringEntry > strings;
-	std::unordered_map< std::uint32_t, std::uint32_t > id_to_index;
-	strings.reserve( distinct.size() );
-	id_to_index.reserve( distinct.size() );
-
-	for ( const auto tag_id : distinct )
-	{
-		const auto text = lookup( tag_id );
-		if ( !text.has_value() ) continue;
-
-		id_to_index.emplace( tag_id, static_cast< std::uint32_t >( strings.size() ) );
-		strings.push_back( ChunkStringEntry { tag_id, std::string( *text ) } );
-
-		usage.mark( tag_id );
-	}
-
 	std::vector< std::byte > body;
-	body.reserve( batch.records.size() * 40 + batch.ids.size() * 4 + strings.size() * 24 );
-
-	for ( const auto& entry : strings )
-	{
-		appendPod( body, entry.ptr_tag_id );
-		appendPod( body, static_cast< std::uint32_t >( entry.tag.size() ) );
-		const auto* const bytes = reinterpret_cast< const std::byte* >( entry.tag.data() );
-		body.insert( body.end(), bytes, bytes + entry.tag.size() );
-	}
+	body.reserve( batch.records.size() * 40 + batch.ids.size() * 4 );
 
 	auto remaining = std::span { batch.ids };
 	const auto encode = [ & ]( std::uint32_t count )
@@ -119,13 +182,17 @@ ChunkStats writeChunk(
 		std::uint32_t written {};
 		for ( const auto id : remaining.first( count ) )
 		{
-			const auto it = id_to_index.find( id );
-			if ( it == id_to_index.end() )
+			// A marked ID already has a valid definition in this generation.
+			if ( !usage.contains( id ) )
 			{
-				++stats.missing_definitions;
-				continue;
+				if ( !lookup( id ) )
+				{
+					++stats.missing_definitions;
+					continue;
+				}
+				usage.mark( id );
 			}
-			appendPod( body, it->second );
+			appendPod( body, id );
 			++written;
 		}
 		remaining = remaining.subspan( count );
@@ -156,7 +223,7 @@ ChunkStats writeChunk(
 	header.version = CHUNK_FORMAT_VERSION;
 	header.body_size = body.size();
 	header.record_count = static_cast< std::uint32_t >( stats.records );
-	header.string_count = static_cast< std::uint32_t >( strings.size() );
+	header.tag_capacity = usage.capacity();
 
 	const auto compressed = compressPayload( body );
 
@@ -176,8 +243,6 @@ struct DecodedFile
 {
 	ChunkHeader header;
 	std::vector< std::byte > body;
-	std::vector< ChunkStringEntry > strings;
-	std::size_t offset;
 };
 
 static DecodedFile readFileBody( const std::filesystem::path& path, const std::array< char, 8 >& magic )
@@ -207,33 +272,14 @@ static DecodedFile readFileBody( const std::filesystem::path& path, const std::a
 			reinterpret_cast< char* >( compressed.data() ), static_cast< std::streamsize >( compressed.size() ) );
 
 	if ( !file ) throw std::runtime_error( "Failed to read compact file" );
-	auto body = inflateBuffer( compressed, header.body_size );
-
-	std::vector< ChunkStringEntry > strings;
-	if ( header.string_count > body.size() / 8 ) throw std::runtime_error( "Invalid string count" );
-	std::size_t offset { 0 };
-
-	strings.reserve( header.string_count );
-	for ( std::uint32_t i = 0; i < header.string_count; ++i )
-	{
-		ChunkStringEntry entry {};
-		entry.ptr_tag_id = takePod< std::uint32_t >( body, offset, "a string table id" );
-		const auto length = takePod< std::uint32_t >( body, offset, "a string table length" );
-
-		if ( offset + length > body.size() ) throw std::runtime_error( "Chunk truncated inside the string table" );
-		entry.tag.assign( reinterpret_cast< const char* >( body.data() + offset ), length );
-		offset += length;
-
-		strings.push_back( std::move( entry ) );
-	}
-
-	return { header, std::move( body ), std::move( strings ), offset };
+	return { header, inflateBuffer( compressed, header.body_size ) };
 }
 
 RelationsFile readRelationsFile( const std::filesystem::path& path )
 {
-	auto [ header, body, strings, offset ] = readFileBody( path, RELATIONS_MAGIC );
-	RelationsFile result { .strings = std::move( strings ) };
+	auto [ header, body ] = readFileBody( path, RELATIONS_MAGIC );
+	RelationsFile result {};
+	std::size_t offset {};
 	const auto parents = takePod< std::uint32_t >( body, offset, "parent count" );
 	const auto siblings = takePod< std::uint32_t >( body, offset, "sibling count" );
 	if ( std::uint64_t { parents } + siblings != header.record_count
@@ -247,7 +293,7 @@ RelationsFile readRelationsFile( const std::filesystem::path& path )
 			auto a = takePod< std::uint32_t >( body, offset, "first tag" );
 			auto b = takePod< std::uint32_t >( body, offset, "second tag" );
 			auto op = takePod< std::uint8_t >( body, offset, "operation" );
-			if ( a >= header.string_count || b >= header.string_count || op > 1 )
+			if ( a >= header.tag_capacity || b >= header.tag_capacity || op > 1 )
 				throw std::runtime_error( "Invalid relationship" );
 			records.push_back( { a, b, static_cast< EventOp >( op ) } );
 		}
@@ -259,8 +305,9 @@ RelationsFile readRelationsFile( const std::filesystem::path& path )
 
 Chunk readChunk( const std::filesystem::path& path )
 {
-	auto [ header, body, strings, offset ] = readFileBody( path, CHUNK_MAGIC );
-	Chunk chunk { .strings = std::move( strings ) };
+	auto [ header, body ] = readFileBody( path, CHUNK_MAGIC );
+	Chunk chunk {};
+	std::size_t offset {};
 	if ( header.record_count > ( body.size() - offset ) / 40 ) throw std::runtime_error( "Invalid record count" );
 	const auto takeIndices = [ & ]( const std::uint32_t count )
 	{
@@ -270,7 +317,7 @@ Chunk readChunk( const std::filesystem::path& path )
 		for ( std::uint32_t i = 0; i < count; ++i )
 		{
 			auto index = takePod< std::uint32_t >( body, offset, "a tag index" );
-			if ( index >= header.string_count ) throw std::runtime_error( "Invalid tag index" );
+			if ( index >= header.tag_capacity ) throw std::runtime_error( "Invalid tag index" );
 			out.push_back( index );
 		}
 		return out;
@@ -288,8 +335,8 @@ Chunk readChunk( const std::filesystem::path& path )
 		const auto add_count = takePod< std::uint32_t >( body, offset, "an add count" );
 		const auto del_count = takePod< std::uint32_t >( body, offset, "a delete count" );
 
-		record.add_indices = takeIndices( add_count );
-		record.del_indices = takeIndices( del_count );
+		record.add_tag_ids = takeIndices( add_count );
+		record.del_tag_ids = takeIndices( del_count );
 
 		chunk.records.push_back( std::move( record ) );
 	}

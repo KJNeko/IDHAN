@@ -11,6 +11,7 @@
 namespace idhan::hydrus::ptr
 {
 
+inline constexpr const char* COMPACT_LOCK_FILENAME { ".ptr-compact.lock" };
 inline constexpr const char* MANIFEST_FILENAME { "compact_manifest.json" };
 
 //! One chunk as listed in the manifest.
@@ -49,6 +50,7 @@ struct CompactManifest
 	//! Whether the run dropped terminal deletes instead of writing them.
 	bool discard_terminal_deletes { false };
 	std::vector< ChunkEntry > chunks {};
+	std::string tags_file {};
 	std::string relations_file {};
 	FlattenStats stats {};
 };

@@ -63,7 +63,8 @@ struct FlattenOptions
 };
 
 //! Scans, collapses, writes relations, and finally writes the manifest. Output is staged and moved
-//! into \p out_dir at the end, so a cancelled or failed run leaves it untouched.
+//! into \p out_dir at the end. Only a successful publish retires previous generations.
+//! The caller must exclude concurrent imports and flattens in this output directory.
 FlattenOutcome runFlatten(
 	const std::filesystem::path& ptr_dir,
 	const std::filesystem::path& out_dir,

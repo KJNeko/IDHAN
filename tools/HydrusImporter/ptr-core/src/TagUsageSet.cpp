@@ -20,6 +20,13 @@ void TagUsageSet::mark( const std::uint32_t tag_id ) noexcept
 	m_words[ word ].fetch_or( bit, std::memory_order_relaxed );
 }
 
+bool TagUsageSet::contains( const std::uint32_t tag_id ) const noexcept
+{
+	if ( tag_id >= m_capacity ) return false;
+	const auto bits = m_words[ tag_id / BITS_PER_WORD ].load( std::memory_order_relaxed );
+	return ( bits & ( std::uint64_t { 1 } << ( tag_id % BITS_PER_WORD ) ) ) != 0;
+}
+
 std::uint64_t TagUsageSet::count() const noexcept
 {
 	std::uint64_t total { 0 };

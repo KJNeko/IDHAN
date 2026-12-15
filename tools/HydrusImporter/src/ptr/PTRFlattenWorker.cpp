@@ -1,6 +1,7 @@
 #include "PTRFlattenWorker.hpp"
 
 #include <QLocale>
+#include <QLockFile>
 
 #include <spdlog/spdlog.h>
 
@@ -33,6 +34,21 @@ void PTRFlattenWorker::run()
 {
 	spdlog::info( "PTR flatten worker started: {} -> {}", m_ptr_directory.string(), m_output_directory.string() );
 
+	std::error_code ec;
+	std::filesystem::create_directories( m_output_directory, ec );
+	if ( ec )
+	{
+		emit finished( false, QString::fromStdString( ec.message() ) );
+		return;
+	}
+	QLockFile lock( QString::fromStdString( ( m_output_directory / COMPACT_LOCK_FILENAME ).string() ) );
+	lock.setStaleLockTime( 0 );
+	if ( !lock.tryLock() )
+	{
+		emit finished( false, "Cannot lock the compact directory. Check permissions and active imports or flattens." );
+		return;
+	}
+
 	FlattenCallbacks callbacks {};
 
 	callbacks.cancelled = [ this ] { return m_cancelled.load(); };
@@ -40,6 +56,7 @@ void PTRFlattenWorker::run()
 	callbacks.statsUpdated = [ this ]( const FlattenLiveStats& stats ) { emit statsUpdated( stats ); };
 
 	const auto outcome = runFlatten( m_ptr_directory, m_output_directory, callbacks, m_options );
+	lock.unlock();
 	if ( outcome.cancelled )
 	{
 		emit finished( false, "Cancelled" );

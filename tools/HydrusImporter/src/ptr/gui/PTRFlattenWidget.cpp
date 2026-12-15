@@ -213,7 +213,7 @@ void PTRFlattenWidget::onStatsUpdated( const idhan::hydrus::ptr::FlattenLiveStat
 			stage = "3 / 5   Collapsing buckets";
 			break;
 		case FlattenStage::Relations:
-			stage = "4 / 5   Writing relationships";
+			stage = "4 / 5   Writing relationships and tag dictionary";
 			break;
 		case FlattenStage::Publish:
 			stage = "5 / 5   Publishing output";

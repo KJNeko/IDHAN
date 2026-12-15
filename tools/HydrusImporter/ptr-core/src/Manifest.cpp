@@ -60,6 +60,7 @@ void writeManifest( const std::filesystem::path& dir, const CompactManifest& man
 	root[ "last_update_index" ] = manifest.last_update_index;
 	root[ "max_records_per_chunk" ] = static_cast< Json::UInt64 >( manifest.max_records_per_chunk );
 	root[ "discard_terminal_deletes" ] = manifest.discard_terminal_deletes;
+	root[ "tags_file" ] = manifest.tags_file;
 	root[ "relations_file" ] = manifest.relations_file;
 	root[ "stats" ] = statsToJson( manifest.stats );
 
@@ -122,6 +123,7 @@ CompactManifest parseManifest( std::istream& file, const std::filesystem::path& 
 	manifest.last_update_index = require( root, "last_update_index" ).asInt();
 	manifest.max_records_per_chunk = require( root, "max_records_per_chunk" ).asUInt64();
 	manifest.discard_terminal_deletes = require( root, "discard_terminal_deletes" ).asBool();
+	manifest.tags_file = require( root, "tags_file" ).asString();
 	manifest.relations_file = require( root, "relations_file" ).asString();
 	manifest.stats = statsFromJson( require( root, "stats" ) );
 

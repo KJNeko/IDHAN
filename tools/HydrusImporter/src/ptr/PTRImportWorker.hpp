@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QLockFile>
 #include <QMetaType>
 #include <QObject>
 #include <QRunnable>
@@ -49,6 +50,7 @@ struct ContentStats
 enum class ImportStep
 {
 	Update,
+	Dictionary,
 	Chunk,
 	Relationships
 };
@@ -110,7 +112,7 @@ class PTRImportWorker : public QObject, public QRunnable
 		std::chrono::seconds heartbeat_age;
 	};
 
-	void loadMetadata();
+	void loadMetadata( QLockFile& lock );
 
 	//! Returns true when cancelled before all updates are imported.
 	bool processInOrder();
@@ -143,10 +145,8 @@ class PTRImportWorker : public QObject, public QRunnable
 	//! Imports every chunk the manifest lists. Returns true if cancelled mid-run.
 	bool processCompacted( idhan::TagDomainID domain_id );
 
-	//! Returns IDs in dictionary order. Missing IDs fail the batch.
-	std::vector< idhan::TagID > resolveChunkTags(
-		const std::vector< ChunkStringEntry >& strings,
-		const QString& progress_prefix );
+	void resolveDictionary();
+	idhan::TagID resolvedTag( std::uint32_t ptr_id ) const;
 
 	ContentStats importChunk( const Chunk& chunk, idhan::TagDomainID domain_id, const QString& progress_prefix );
 

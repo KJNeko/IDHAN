@@ -251,8 +251,10 @@ void PTRImportWorker::run()
 
 	try
 	{
+		QLockFile lock( QString::fromStdString( ( m_ptr_directory / COMPACT_LOCK_FILENAME ).string() ) );
+
 		emit progress( "Loading metadata..." );
-		loadMetadata();
+		loadMetadata( lock );
 
 		if ( m_compacted )
 		{
@@ -294,11 +296,16 @@ void PTRImportWorker::run()
 	}
 }
 
-void PTRImportWorker::loadMetadata()
+void PTRImportWorker::loadMetadata( QLockFile& lock )
 {
 	const auto path = m_ptr_directory / MANIFEST_FILENAME;
 	if ( std::filesystem::exists( path ) )
 	{
+		lock.setStaleLockTime( 0 );
+		if ( !lock.tryLock() )
+			throw std::runtime_error(
+				"Cannot lock the compact directory. Check permissions and active imports or flattens." );
+
 		std::ifstream file( path, std::ios::binary );
 		if ( !file ) throw std::runtime_error( "Cannot open PTR manifest" );
 		const std::string bytes { std::istreambuf_iterator< char >( file ), {} };
@@ -917,56 +924,45 @@ void PTRImportWorker::saveImportedChunks() const
 // because each set can contain many tags and requires separate server work.
 static constexpr std::size_t CREATE_BATCH_SIZE { 512 };
 
-std::vector< TagID > PTRImportWorker::resolveChunkTags(
-	const std::vector< ChunkStringEntry >& strings,
-	const QString& progress_prefix )
+void PTRImportWorker::resolveDictionary()
 {
 	auto& client = IDHANClient::instance();
-
-	std::vector< TagID > resolved( strings.size(), TagID( 0 ) );
-
-	std::vector< std::size_t > unseen;
-	unseen.reserve( strings.size() );
-
-	for ( std::size_t i = 0; i < strings.size(); ++i )
-	{
-		const auto ptr_tag_id = strings[ i ].ptr_tag_id;
-
-		if ( ptr_tag_id >= m_ptr_tag_to_idhan.size() )
-			m_ptr_tag_to_idhan.resize( static_cast< std::size_t >( ptr_tag_id ) + 1, TagID( 0 ) );
-
-		if ( const auto known = m_ptr_tag_to_idhan[ ptr_tag_id ]; known != TagID( 0 ) )
+	m_ptr_tag_to_idhan.clear();
+	const auto total = m_manifest.stats.used_tags;
+	std::size_t resolved {};
+	emit progress( "Resolving the shared tag dictionary" );
+	readTagDictionary(
+		m_ptr_directory / m_manifest.tags_file,
+		total,
+		[ & ]( const auto& entries )
 		{
-			resolved[ i ] = known;
-			continue;
-		}
-
-		unseen.push_back( i );
-	}
-
-	runBatches< CREATE_BATCH_SIZE >(
-		unseen.size(),
-		m_cancelled,
-		[ & ]( std::size_t start, std::size_t end )
-		{
-			std::vector< std::pair< std::string, std::string > > tags;
-			tags.reserve( end - start );
-			for ( auto i = start; i < end; ++i ) tags.push_back( splitTag( strings[ unseen[ i ] ].tag ) );
-			return resolveTags( client, tags );
-		},
-		[ & ]( const std::size_t done, const std::size_t total )
-		{
-			emit subProgress(
-				static_cast< int >( done ), static_cast< int >( total ), progress_prefix + " · Resolving tags" );
-		},
-		[ & ]( const std::size_t i, const TagID tag_id )
-		{
-			if ( i >= unseen.size() ) return;
-			const auto string_index = unseen[ i ];
-			resolved[ string_index ] = tag_id;
-			m_ptr_tag_to_idhan[ strings[ string_index ].ptr_tag_id ] = tag_id;
+			m_ptr_tag_to_idhan.resize( static_cast< std::size_t >( entries.back().ptr_tag_id ) + 1, TagID( 0 ) );
+			runBatches< CREATE_BATCH_SIZE >(
+				entries.size(),
+				m_cancelled,
+				[ & ]( std::size_t start, std::size_t end )
+				{
+					std::vector< std::pair< std::string, std::string > > tags;
+					tags.reserve( end - start );
+					for ( auto i = start; i < end; ++i ) tags.push_back( splitTag( entries[ i ].tag ) );
+					return resolveTags( client, tags );
+				},
+				[ & ]( std::size_t done, std::size_t )
+				{
+					const auto current = resolved + std::min( entries.size(), done * CREATE_BATCH_SIZE );
+					emit subProgress( static_cast< int >( current ), static_cast< int >( total ), "Resolving tags" );
+				},
+				[ & ]( std::size_t i, TagID id ) { m_ptr_tag_to_idhan[ entries[ i ].ptr_tag_id ] = id; } );
+			resolved += entries.size();
+			return !m_cancelled;
 		} );
-	return resolved;
+}
+
+TagID PTRImportWorker::resolvedTag( const std::uint32_t ptr_id ) const
+{
+	if ( ptr_id >= m_ptr_tag_to_idhan.size() || m_ptr_tag_to_idhan[ ptr_id ] == TagID( 0 ) )
+		throw std::runtime_error( "Unknown PTR tag ID in compact file" );
+	return m_ptr_tag_to_idhan[ ptr_id ];
 }
 
 ContentStats PTRImportWorker::importChunk(
@@ -976,12 +972,6 @@ ContentStats PTRImportWorker::importChunk(
 {
 	ContentStats stats;
 	auto& client = IDHANClient::instance();
-
-	const auto resolved = resolveChunkTags( chunk.strings, progress_prefix );
-	if ( m_cancelled ) return stats;
-
-	// The string table is already the chunk's distinct tag set.
-	stats.tags_created = static_cast< int >( chunk.strings.size() );
 
 	// Encode only the current request, avoiding a second copy of every hash.
 	std::vector< RecordID > record_ids( chunk.records.size(), RecordID( 0 ) );
@@ -1020,7 +1010,7 @@ ContentStats PTRImportWorker::importChunk(
 	{
 		if ( m_cancelled ) return;
 		rows.clear();
-		const auto indices = remove ? &ChunkRecord::del_indices : &ChunkRecord::add_indices;
+		const auto indices = remove ? &ChunkRecord::del_tag_ids : &ChunkRecord::add_tag_ids;
 		for ( std::size_t i = 0; i < chunk.records.size(); ++i )
 			if ( !( chunk.records[ i ].*indices ).empty() ) rows.push_back( i );
 
@@ -1042,7 +1032,7 @@ ContentStats PTRImportWorker::importChunk(
 					const auto& source = chunk.records[ row ].*indices;
 					auto& tags = sets.emplace_back();
 					tags.reserve( source.size() );
-					for ( const auto index : source ) tags.push_back( resolved.at( index ) );
+					for ( const auto index : source ) tags.push_back( resolvedTag( index ) );
 					count += static_cast< int >( tags.size() );
 				}
 				if ( remove ) return client.removeTags( std::move( records ), domain_id, std::move( sets ) );
@@ -1076,6 +1066,17 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 	int completed = static_cast< int >( resumed ) + relationships_done;
 	emit compactPlan( static_cast< int >( m_manifest.chunks.size() ), !file.empty(), completed, relationships_done );
 	emit fileProcessed( completed, total );
+	if ( completed < total )
+	{
+		resolveDictionary();
+		if ( m_cancelled ) return true;
+		PTRHistoryEntry history {};
+		history.step = ImportStep::Dictionary;
+		history.file_count = 1;
+		history.stats.tags_created = static_cast< int >( m_manifest.stats.used_tags );
+		emit updateCompleted( history );
+	}
+
 	int done = 0;
 
 	for ( const auto& entry : m_manifest.chunks )
@@ -1116,8 +1117,6 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 		history.step = ImportStep::Relationships;
 		history.file_count = 1;
 		const auto relations = readRelationsFile( m_ptr_directory / file );
-		history.stats.tags_created = static_cast< int >( relations.strings.size() );
-		const auto ids = resolveChunkTags( relations.strings, "Relationships" );
 		const auto apply = [ & ]( const auto& records, bool parents, EventOp op )
 		{
 			if ( m_cancelled ) return;
@@ -1127,7 +1126,7 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 			for ( const auto& record : records )
 			{
 				if ( record.op != op ) continue;
-				const auto a = ids[ record.a_index ], b = ids[ record.b_index ];
+				const auto a = resolvedTag( record.a ), b = resolvedTag( record.b );
 				// Hydrus stores child first. The client expects parent first.
 				pairs.push_back( parents ? std::pair { b, a } : std::pair { a, b } );
 			}

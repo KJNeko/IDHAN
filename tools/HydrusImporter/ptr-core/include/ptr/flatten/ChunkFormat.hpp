@@ -19,7 +19,7 @@ namespace idhan::hydrus::ptr
 inline constexpr std::array< char, 8 > CHUNK_MAGIC { { 'I', 'D', 'H', 'A', 'N', 'P', 'T', 'C' } };
 inline constexpr std::array< char, 8 > RELATIONS_MAGIC { { 'I', 'D', 'H', 'A', 'N', 'P', 'T', 'R' } };
 //! Readers reject any other version; re-flatten the corpus to migrate.
-inline constexpr std::uint32_t CHUNK_FORMAT_VERSION { 2 };
+inline constexpr std::uint32_t CHUNK_FORMAT_VERSION { 3 };
 
 #pragma pack( push, 1 )
 
@@ -30,7 +30,7 @@ struct ChunkHeader
 	std::uint32_t version;
 	std::uint64_t body_size;
 	std::uint32_t record_count;
-	std::uint32_t string_count;
+	std::uint32_t tag_capacity;
 };
 
 #pragma pack( pop )
@@ -62,7 +62,7 @@ struct RecordBatch
 	std::vector< std::uint32_t > ids;
 };
 
-//! Both version 2 payloads use zlib's highest compression setting.
+//! Compact payloads use zlib's highest compression setting.
 std::vector< std::byte > compressPayload( const std::vector< std::byte >& input );
 
 //! No file is created if none of the mappings has a usable definition.
@@ -72,25 +72,37 @@ ChunkStats writeChunk(
 	const TagLookup& lookup,
 	TagUsageSet& usage );
 
-//! One entry of a chunk's string table.
-struct ChunkStringEntry
+inline constexpr const char* TAGS_FILENAME { "tags.idhanptr" };
+
+struct TagDefinition
 {
 	std::uint32_t ptr_tag_id { 0 };
 	std::string tag {};
 };
 
-//! One record as read back, with tag indices into Chunk::strings.
+bool writeTagDictionary(
+	const std::filesystem::path& path,
+	const TagUsageSet& usage,
+	const TagLookup& lookup,
+	const std::function< bool() >& cancelled = {} );
+
+//! The callback receives sorted batches of used PTR tags. Return false to cancel.
+void readTagDictionary(
+	const std::filesystem::path& path,
+	std::uint64_t expected_count,
+	const std::function< bool( const std::vector< TagDefinition >& ) >& consume );
+
+//! Mapping and relationship records reference the same original PTR tag IDs.
 struct ChunkRecord
 {
 	std::array< std::byte, SHA256_BYTES > sha256 {};
-	std::vector< std::uint32_t > add_indices {};
-	std::vector< std::uint32_t > del_indices {};
+	std::vector< std::uint32_t > add_tag_ids {};
+	std::vector< std::uint32_t > del_tag_ids {};
 };
 
 //! A whole chunk, decompressed.
 struct Chunk
 {
-	std::vector< ChunkStringEntry > strings {};
 	std::vector< ChunkRecord > records {};
 };
 

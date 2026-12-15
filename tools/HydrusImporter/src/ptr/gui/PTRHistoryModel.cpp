@@ -40,6 +40,7 @@ QVariant PTRHistoryModel::data( const QModelIndex& index, int role ) const
 	switch ( index.column() )
 	{
 		case Step:
+			if ( entry.step == ImportStep::Dictionary ) return tr( "Tag dictionary" );
 			if ( entry.step == ImportStep::Relationships ) return tr( "Relationships" );
 			return ( entry.step == ImportStep::Chunk ? tr( "Chunk %1" ) : tr( "Update %1" ) )
 			    .arg( number( entry.update_index ) );

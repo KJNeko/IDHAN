@@ -6,6 +6,7 @@
 #include <format>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -28,8 +29,37 @@ void removeWorkDirectory( const std::filesystem::path& work_dir )
 	if ( ec ) spdlog::warn( "Failed to remove the flatten work directory {}: {}", work_dir.string(), ec.message() );
 }
 
-//! Publish a complete generation by switching only the manifest. Readers using
-//! an earlier manifest can continue to read their original files.
+//! Only remove files owned by the compact format. Never follow a generation symlink.
+static void retirePreviousRuns( const std::filesystem::path& output, const std::string& current )
+{
+	namespace fs = std::filesystem;
+	static const std::regex generation { "generation-[0-9a-f]{16}" };
+	static const std::regex checkpoint { R"(imported-[0-9a-f]{64}\.json)" };
+	static const std::regex chunk { R"(chunk-[0-9]{5,}\.idhanptr)" };
+
+	for ( const auto& entry : fs::directory_iterator( output ) )
+	{
+		const auto name = entry.path().filename().string();
+		if ( name == current || entry.is_symlink() ) continue;
+		if ( entry.is_regular_file() && std::regex_match( name, checkpoint ) )
+		{
+			fs::remove( entry.path() );
+			continue;
+		}
+		if ( !entry.is_directory() || !std::regex_match( name, generation ) ) continue;
+
+		for ( const auto& file : fs::directory_iterator( entry ) )
+		{
+			if ( file.is_symlink() || !file.is_regular_file() ) continue;
+			const auto filename = file.path().filename().string();
+			if ( filename == TAGS_FILENAME || filename == RELATIONS_FILENAME || std::regex_match( filename, chunk ) )
+				fs::remove( file.path() );
+		}
+		if ( fs::is_empty( entry ) ) fs::remove( entry );
+	}
+}
+
+//! Switch the manifest before retiring any files from the previous generation.
 static void publish(
 	const std::filesystem::path& work,
 	const std::filesystem::path& output,
@@ -37,6 +67,7 @@ static void publish(
 	CompactManifest& manifest )
 {
 	const auto prefix = generation + "/";
+	manifest.tags_file = prefix + manifest.tags_file;
 	for ( auto& chunk : manifest.chunks ) chunk.file = prefix + chunk.file;
 	if ( !manifest.relations_file.empty() ) manifest.relations_file = prefix + manifest.relations_file;
 	writeManifest( work, manifest );
@@ -232,12 +263,20 @@ FlattenOutcome runFlatten(
 			if ( !parents.empty() || !siblings.empty() )
 			{
 				relation_stats =
-					writeRelationsFile( staging_dir / RELATIONS_FILENAME, parents, siblings, lookup, &usage );
+					writeRelationsFile( staging_dir / RELATIONS_FILENAME, parents, siblings, lookup, usage );
 				outcome.manifest.relations_file = RELATIONS_FILENAME;
 			}
 
 			defined_tags = definitions.definedTagCount();
 			used_tags = usage.count();
+			outcome.manifest.tags_file = TAGS_FILENAME;
+			if ( !writeTagDictionary( staging_dir / TAGS_FILENAME, usage, lookup, callbacks.cancelled ) )
+			{
+				outcome.cancelled = true;
+				outcome.message = "Cancelled while writing tags";
+				removeWorkDirectory( work_dir );
+				return outcome;
+			}
 		}
 
 		outcome.manifest.format_version = CHUNK_FORMAT_VERSION;
@@ -271,6 +310,14 @@ FlattenOutcome runFlatten(
 			return outcome;
 		}
 		publish( work_dir, out_dir, generation, outcome.manifest );
+		try
+		{
+			retirePreviousRuns( out_dir, generation );
+		}
+		catch ( const std::exception& e )
+		{
+			spdlog::warn( "Published {} but could not finish cleaning previous PTR runs: {}", generation, e.what() );
+		}
 
 		removeWorkDirectory( work_dir );
 

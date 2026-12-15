@@ -133,7 +133,7 @@ static void writeUpdate( const std::filesystem::path& path, const std::string& j
 	REQUIRE( file.good() );
 }
 
-TEST_CASE( "PTR flatten publishes complete independent generations", "[ptr][flatten]" )
+TEST_CASE( "PTR flatten retires prior generations only after successful publication", "[ptr][flatten]" )
 {
 	StorageDirectory dir;
 	const auto out = dir.path / "compact";
@@ -176,14 +176,48 @@ TEST_CASE( "PTR flatten publishes complete independent generations", "[ptr][flat
 	REQUIRE( manifest.chunks.size() == 2 );
 	const auto chunk = readChunk( out / manifest.chunks.front().file );
 	REQUIRE( chunk.records.size() == 1 );
-	REQUIRE( chunk.records.front().add_indices == std::vector< std::uint32_t > { 1 } );
-	REQUIRE( chunk.records.front().del_indices == std::vector< std::uint32_t > { 0 } );
+	REQUIRE( chunk.records.front().add_tag_ids == std::vector< std::uint32_t > { 3 } );
+	REQUIRE( chunk.records.front().del_tag_ids == std::vector< std::uint32_t > { 2 } );
 	const auto relations = readRelationsFile( out / manifest.relations_file );
 	REQUIRE( relations.parents.size() == 1 );
 	REQUIRE( relations.siblings.size() == 1 );
 	REQUIRE( relations.parents.front().op == EventOp::Delete );
-	REQUIRE( relations.strings.at( relations.siblings.front().a_index ).tag == "c" );
-	REQUIRE( relations.strings.at( relations.siblings.front().b_index ).tag == "b" );
+	REQUIRE( relations.siblings.front().a == 6 );
+	REQUIRE( relations.siblings.front().b == 3 );
+	REQUIRE( manifest.stats.used_tags == 3 );
+	REQUIRE(
+		readChunk( out / manifest.chunks.back().file ).records.front().add_tag_ids
+	    == std::vector< std::uint32_t > { 2 } );
+	std::vector< TagDefinition > tags;
+	readTagDictionary(
+		out / manifest.tags_file,
+		manifest.stats.used_tags,
+		[ & ]( const auto& batch )
+		{
+			tags.append_range( batch );
+			return true;
+		} );
+	REQUIRE( tags.size() == 3 );
+	REQUIRE( tags[ 0 ].ptr_tag_id == 2 );
+	REQUIRE( tags[ 0 ].tag == "a" );
+	REQUIRE( tags[ 1 ].ptr_tag_id == 3 );
+	REQUIRE( tags[ 1 ].tag == "b" );
+	REQUIRE( tags[ 2 ].ptr_tag_id == 6 );
+	REQUIRE( tags[ 2 ].tag == "c" );
+
+	const auto previous = ( out / manifest.tags_file ).parent_path();
+	const auto older = out / "generation-0123456789abcdef";
+	std::filesystem::create_directory( older );
+	std::ofstream( older / "chunk-00000.idhanptr" ) << "old";
+	const auto checkpoint = out / ( "imported-" + std::string( 64, 'a' ) + ".json" );
+	std::ofstream( checkpoint ) << "[]";
+	const auto unrelated = out / "generation-backup";
+	std::filesystem::create_directory( unrelated );
+	std::ofstream( unrelated / "chunk-00000.idhanptr" ) << "keep";
+	std::ofstream( out / "imported-notes.json" ) << "keep";
+	const auto link = out / "generation-aaaaaaaaaaaaaaaa";
+	std::error_code ec;
+	std::filesystem::create_directory_symlink( unrelated, link, ec );
 
 	FlattenCallbacks cancel;
 	cancel.cancelled = [] { return true; };
@@ -196,14 +230,25 @@ TEST_CASE( "PTR flatten publishes complete independent generations", "[ptr][flat
 	REQUIRE( runFlatten( dir.path, out, cancel, options ).cancelled );
 	REQUIRE( readManifest( out ).relations_file == manifest.relations_file );
 
+	REQUIRE( std::filesystem::exists( checkpoint ) );
+	REQUIRE( std::filesystem::exists( older ) );
+	REQUIRE( readChunk( out / manifest.chunks.front().file ).records.front().del_tag_ids.size() == 1 );
 	options.discard_terminal_deletes = true;
 
 	const auto second = runFlatten( dir.path, out, {}, options );
 	REQUIRE( second.success );
 	REQUIRE( second.manifest.stats.mappings_after_collapse == 2 );
 	REQUIRE( second.manifest.relations_file != manifest.relations_file );
-	REQUIRE( readChunk( out / second.manifest.chunks.front().file ).records.front().del_indices.empty() );
-	REQUIRE( readChunk( out / manifest.chunks.front().file ).records.front().del_indices.size() == 1 );
+	REQUIRE( second.manifest.tags_file != manifest.tags_file );
+	REQUIRE_FALSE( std::filesystem::exists( previous ) );
+	REQUIRE_FALSE( std::filesystem::exists( older ) );
+	REQUIRE_FALSE( std::filesystem::exists( checkpoint ) );
+	REQUIRE( std::filesystem::exists( unrelated / "chunk-00000.idhanptr" ) );
+	REQUIRE( std::filesystem::exists( out / "imported-notes.json" ) );
+	if ( !ec ) REQUIRE( std::filesystem::is_symlink( link ) );
+	REQUIRE( std::filesystem::exists( out / second.manifest.tags_file ) );
+	REQUIRE( readManifest( out ).tags_file == second.manifest.tags_file );
+	REQUIRE( readChunk( out / second.manifest.chunks.front().file ).records.front().del_tag_ids.empty() );
 }
 
 TEST_CASE( "Final removals survive only when requested and never leave empty records", "[ptr][flatten]" )
@@ -226,6 +271,14 @@ TEST_CASE( "Final removals survive only when requested and never leave empty rec
 	REQUIRE( fresh.manifest.stats.terminal_deletes == 1 );
 	REQUIRE( fresh.manifest.stats.events_collapsed == 2 );
 	REQUIRE( fresh.manifest.stats.used_tags == 0 );
+	readTagDictionary(
+		out / fresh.manifest.tags_file,
+		0,
+		[]( const auto& )
+		{
+			FAIL( "Empty dictionary returned a tag batch" );
+			return false;
+		} );
 
 	options.discard_terminal_deletes = false;
 	const auto keep = runFlatten( dir.path, out, {}, options );
@@ -235,8 +288,8 @@ TEST_CASE( "Final removals survive only when requested and never leave empty rec
 	REQUIRE( keep.manifest.stats.mappings_after_collapse == 1 );
 	const auto chunk = readChunk( out / keep.manifest.chunks.front().file );
 	REQUIRE( chunk.records.size() == 1 );
-	REQUIRE( chunk.records.front().add_indices.empty() );
-	REQUIRE( chunk.records.front().del_indices == std::vector< std::uint32_t > { 0 } );
+	REQUIRE( chunk.records.front().add_tag_ids.empty() );
+	REQUIRE( chunk.records.front().del_tag_ids == std::vector< std::uint32_t > { 2 } );
 
 	std::ofstream( dir.path / "ptr_metadata.json" )
 	    << R"({"updates":[{"index":1,"hashes":["defs","add"]},{"index":2,"hashes":["del"]},{"index":3,"hashes":["add"]}]})";
@@ -245,8 +298,8 @@ TEST_CASE( "Final removals survive only when requested and never leave empty rec
 	REQUIRE( readded.success );
 	REQUIRE( readded.manifest.stats.events_collapsed == 2 );
 	const auto restored = readChunk( out / readded.manifest.chunks.at( 0 ).file );
-	REQUIRE( restored.records.at( 0 ).del_indices.empty() );
-	REQUIRE( restored.records.at( 0 ).add_indices == std::vector< std::uint32_t > { 0 } );
+	REQUIRE( restored.records.at( 0 ).del_tag_ids.empty() );
+	REQUIRE( restored.records.at( 0 ).add_tag_ids == std::vector< std::uint32_t > { 2 } );
 }
 
 TEST_CASE( "Missing tag definitions do not produce empty chunks", "[ptr][flatten]" )
@@ -293,15 +346,44 @@ TEST_CASE( "PTR parser handles sparse definitions, unknown actions and raw metad
 	REQUIRE_THROWS( parseUpdateFile( file ) );
 }
 
+TEST_CASE( "PTR dictionary streams sparse IDs across blocks and rejects truncation", "[ptr][storage]" )
+{
+	StorageDirectory dir;
+	const auto file = dir.path / TAGS_FILENAME;
+	TagUsageSet usage { 140000 };
+	for ( std::uint32_t id = 0; id < usage.capacity(); id += 2 ) usage.mark( id );
+	const TagLookup lookup = []( std::uint32_t ) { return std::optional< std::string_view > { "tag" }; };
+	REQUIRE_FALSE( writeTagDictionary( file, usage, lookup, [] { return true; } ) );
+	REQUIRE( writeTagDictionary( file, usage, lookup ) );
+	std::size_t count {};
+	const auto consume = [ & ]( const auto& tags )
+	{
+		for ( const auto& tag : tags )
+		{
+			if ( tag.ptr_tag_id != 2 * count || tag.tag != "tag" ) FAIL( "Incorrect dictionary entry" );
+			++count;
+		}
+		return true;
+	};
+	REQUIRE_THROWS( readTagDictionary( file, usage.count() + 1, consume ) );
+	readTagDictionary( file, usage.count(), consume );
+	REQUIRE( count == usage.count() );
+	count = 0;
+	std::filesystem::resize_file( file, std::filesystem::file_size( file ) - 1 );
+	REQUIRE_THROWS( readTagDictionary( file, usage.count(), consume ) );
+}
+
 TEST_CASE( "PTR rejects truncated relationships", "[ptr][storage]" )
 {
 	StorageDirectory dir;
+	TagUsageSet usage { 3 };
 	const auto file = dir.path / RELATIONS_FILENAME;
 	writeRelationsFile(
 		file,
 		{ { 1, 2, EventOp::Add } },
 		{},
-		[]( std::uint32_t id ) { return std::optional< std::string_view > { id == 1 ? "a" : "b" }; } );
+		[]( std::uint32_t id ) { return std::optional< std::string_view > { id == 1 ? "a" : "b" }; },
+		usage );
 	std::filesystem::resize_file( file, std::filesystem::file_size( file ) - 1 );
 	REQUIRE_THROWS( readRelationsFile( file ) );
 }
