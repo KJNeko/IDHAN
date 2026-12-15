@@ -1,6 +1,5 @@
 #include "downloadSessions.hpp"
 
-#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -351,9 +350,15 @@ static runtime::Task< std::vector< DownloadSessionWorkStatus > > readDownloadSes
 				std::move( record_bindings ) )
 			.rows< SessionUrlID, RecordID, std::optional< std::int64_t >, std::optional< bool > >()
 	};
+
+	// Both queries use the same snapshot and order by session_url_id.
+	auto entry { work.begin() };
 	for ( const auto& [ item, record, imported_time, existing ] : records )
 	{
-		const auto entry { std::ranges::lower_bound( work, item, {}, &DownloadSessionWorkStatus::id ) };
+		while ( entry != work.end() && entry->id < item ) ++entry;
+		if ( entry == work.end() || entry->id != item )
+			throw std::runtime_error { "Download record has no matching session work item" };
+
 		entry->record_ids.push_back( { record, imported_time, existing } );
 	}
 
