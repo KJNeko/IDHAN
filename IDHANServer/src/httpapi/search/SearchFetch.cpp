@@ -275,7 +275,7 @@ static std::string domainFilter( const FetchContext& ctx )
 
 std::string_view tagMappingTable( const HydrusDisplayType display )
 {
-	return display == HydrusDisplayType::STORED ? "tag_mappings" : "active_tag_mappings_final";
+	return display == HydrusDisplayType::STORED ? "present_tag_mappings" : "active_tag_mappings_final";
 }
 
 runtime::Task< Set > fetchTag( FetchContext ctx, const TagID tag, std::string label )

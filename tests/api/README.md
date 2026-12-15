@@ -1,17 +1,43 @@
 # How to use
 
-Start the testing framework using docker-compose-test.yml
+From the project root, start the disposable test stack and run the tag suite.
+The stack uses loopback ports 16609 and 55432. Install `tests/api/requirements.txt`
+in the project virtual environment first.
 
-Run the python. Needs httpx
+```sh
+docker compose -f docker-compose-test.yml up -d --build --wait
+.venv/bin/python -m pytest tests/api/test_tags.py tests/api/test_tags_relationships.py -v
+```
+
+In CLion, **Tests / Tag Tests** runs the same suite after **API Environment**
+starts the stack. When finished, `docker compose -f docker-compose-test.yml down`
+removes the disposable containers and their temporary data.
+
+## Tag correctness
+
+Run the functional tag suite against the disposable stack with
+`python -m pytest tests/api/test_tags.py tests/api/test_tags_relationships.py`.
+
+The relationship tests import real files and use fresh domains. A Python graph
+walk resolves aliases and evaluates parent support and sibling suppression
+in dependency order from the original record mappings. The tests compare this set with the
+first active-tag read after each edit. Selected cases also check stored and
+display searches, direct edges, counts and autocomplete. Generated histories
+use fixed seeds. Select one with `-k 'generated_edit_history and 429'`.
+
+The suite requires immediate visibility, one display count per distinct record,
+and independent retargeting of many-to-one aliases.
+Concurrency cases start HTTP requests together. Scheduling determines whether
+the database transactions overlap, so a passing run cannot rule out races.
 
 ## Tag benchmarks
 
 Install `tests/api/requirements.txt` into your configured Python interpreter.
 The `pytest-benchmark` plugin measures everyday tag workflows using existing
 functional assertions: reads, creation, duplicate creation, exact search,
-normalization, batches, concurrent creation, autocomplete, and parent/alias
+normalization, batches, concurrent creation, autocomplete, and parent/alias/sibling
 creation and removal. Invalid inputs, rollback, cycle rejection, domain isolation,
-and disabled endpoints are covered by functional tests instead of benchmarks. Normal API test runs skip benchmarks.
+and sibling suppression are covered by functional tests instead of benchmarks. Normal API test runs skip benchmarks.
 
 In CLion, run **Tests / Tag Benchmarks**. Its before-launch step starts Compose
 and waits for healthy services, just like **API Tests**.
@@ -75,8 +101,8 @@ benchmark every supported area. **Tag Benchmarks** selects the tag benchmark fil
 | Contract             | OpenAPI local references, operation IDs, response declarations, required path parameters, invalid IDs and malformed JSON                           |
 | Records              | Single/batch creation, duplicate hashes, hash lookup, invalid hashes, notes, URLs                                                                  |
 | Files                | Unique generated PNG import, duplicate import, exact download bytes/SHA256, metadata/info, WebP thumbnails, fixture file deletion                  |
-| Tags                 | Creation/normalization/batches, lookup, autocomplete, concurrency, parent/alias relationships and cycle rejection                                  |
-| Record tags          | Add/remove, stored versus resolved tags, inheritance/aliases, domain filtering, eventual usage counts                                              |
+| Tags                 | Creation/normalization/batches, lookup, autocomplete, concurrency, parent/alias/sibling relationships and cycle rejection                          |
+| Record tags          | Add/remove, stored versus resolved tags, inheritance/aliases, domain filtering, immediate usage counts                                             |
 | Search               | GET/POST tag/domain filters, IDs/hashes, offset, negative pagination validation                                                                    |
 | Record relationships | Duplicate, alternative and unrelated creation, reciprocal lookup and clearing                                                                      |
 | Clusters             | Writable disposable cluster creation, listing, info, name/ratio modification, fixture removal                                                      |
@@ -87,10 +113,6 @@ writable cluster beneath `/media`. Hash-only records/tags cannot be deleted via
 the API and remain until a full stack restart. Fixtures clean up imported files and temporary domains.
 File tests generate a tiny valid PNG with fresh pixels using Python's standard
 library; no external sample assets or network downloads are needed.
-Tag usage counts are accumulated by a background job every 60 seconds. The count
-test can take around two minutes, polling for each expected update with a
-75-second deadline. Benchmark timings exclude these background-maintenance waits.
-
 The additional benchmark groups measure read endpoints, record batch creation (1/10/100/1,000 records), reads of
 imported records, and GET/POST search. Request generation
 and validation are outside their timers. These are small-fixture HTTP benchmarks;
@@ -122,3 +144,13 @@ services
 on the isolated Compose network, rather than using real websites. These controls
 do not identify other applications listening on loopback: use the dedicated test
 stack, not a development or production server exposed locally.
+
+## Database-only tag checks
+
+After starting the disposable stack, run the following from the repository root
+to cover direct partition imports, shared subscriptions, record reassignment and
+file removal. The script rolls back its rows. PostgreSQL sequences still advance.
+
+```sh
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_projections.sql
+```

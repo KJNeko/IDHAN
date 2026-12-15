@@ -113,17 +113,7 @@ constexpr std::string_view num_tags_join {
 		        SELECT
 		            record_id,
 		            COUNT(DISTINCT tag_id) AS tag_count
-		        FROM (
-		            SELECT
-		                record_id,
-		                COALESCE(ideal_tag_id, tag_id) AS tag_id
-		            FROM active_tag_mappings
-		        UNION ALL
-		        SELECT
-		            record_id,
-		            tag_id
-		        FROM active_tag_mappings_parents
-		        ) atm
+		        FROM active_tag_mappings_final
 		    GROUP BY
 		        record_id
 		    ) ntc USING (record_id)

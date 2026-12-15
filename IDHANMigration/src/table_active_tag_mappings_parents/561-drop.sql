@@ -1,0 +1,1 @@
+DROP TABLE active_tag_mappings_parents;

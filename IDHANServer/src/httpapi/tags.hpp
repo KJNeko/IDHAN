@@ -95,6 +95,17 @@ struct[ [= http::SchemaName { "CreateTagAliasInput" }] ] CreateTagAliasesBodyEle
 	[[= http::Minimum { 1 }]] TagID aliased_id;
 };
 
+struct TagSiblingsQuery
+{
+	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
+};
+
+struct[ [= http::SchemaName { "TagSiblingInput" }] ] TagSiblingInput
+{
+	[[= http::Minimum { 1 }]] TagID older_id;
+	[[= http::Minimum { 1 }]] TagID younger_id;
+};
+
 struct RemoveTagParentsQuery
 {
 	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
@@ -215,7 +226,7 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagParents( db::DB
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< CreateTagAliasesBodyElement > > {}]]
 [[= http::Output< http::ErrorResponse >{409}]]
-[[= http::Description{"Add aliased/alias pairs in the required tag_domain_id. Existing aliases are ignored; cycles return 409."}]]
+[[= http::Description{"Add aliased/alias pairs in the required tag_domain_id. A new target replaces the local alias. Conflicts with shared sets and cycles return 409."}]]
 [[= http::Output< http::ErrorResponse >{404}]]
 http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagAliases( db::DBContext& db, http::RequestContext context, http::Query< CreateTagAliasesQuery > query );
 // clang-format on
@@ -223,15 +234,18 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagAliases( db::DB
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/siblings/create"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Output< http::ErrorResponse >{501}]]
-[[= http::Description{"Tag sibling resolution is disabled. This endpoint returns status 501."}]]
-http::HTTPTask< http::Response > createTagSiblings( [[maybe_unused]] db::DBContext& db, [[maybe_unused]] http::RequestContext context );
+[[= http::Input< std::vector< TagSiblingInput > > {}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Description{"Older tags suppress present younger tags transitively. Cycles return 409."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagSiblings( db::DBContext& db, http::RequestContext context, http::Query< TagSiblingsQuery > query );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/parents/remove"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< RemoveTagParentsBodyElement > > {}]]
+[[= http::Output< http::ErrorResponse >{409}]]
 [[= http::Description{"Remove parent/child pairs in the required tag_domain_id."}]]
 http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagParents( db::DBContext& db, http::RequestContext context, http::Query< RemoveTagParentsQuery > query );
 // clang-format on
@@ -239,15 +253,17 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagParents( db::DB
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/siblings/remove"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Output< http::ErrorResponse >{501}]]
-[[= http::Description{"Tag sibling resolution is disabled. This endpoint returns status 501."}]]
-http::HTTPTask< http::Response > removeTagSiblings( [[maybe_unused]] db::DBContext& db, [[maybe_unused]] http::RequestContext context );
+[[= http::Input< std::vector< TagSiblingInput > > {}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Remove direct older/younger pairs from this domain."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagSiblings( db::DBContext& db, http::RequestContext context, http::Query< TagSiblingsQuery > query );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/alias/remove"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< RemoveTagAliasesBodyElement > > {}]]
+[[= http::Output< http::ErrorResponse >{409}]]
 [[= http::Description{"Remove aliased/alias pairs in the required tag_domain_id."}]]
 http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagAliases( db::DBContext& db, http::RequestContext context, http::Query< RemoveTagAliasesQuery > query );
 // clang-format on

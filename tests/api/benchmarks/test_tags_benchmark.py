@@ -28,15 +28,10 @@ SCENARIOS += [
         ("unicode-case", "CAFÉ", "café"),
     )
 ]
-for kind, source, target, forward, reverse in (
-        ("parents", "child_id", "parent_id", "parents", "children"),
-        ("alias", "aliased_id", "alias_id", "aliases", "aliased"),
-):
-    parameters = {"kind": kind, "source_key": source, "target_key": target}
+for kind in relationships.FIELDS:
     SCENARIOS.append(pytest.param(
         relationships.test_relationship_create_duplicate_and_remove,
-        {**parameters, "forward": forward, "reverse": reverse},
-        id=f"{kind}-create-duplicate-remove",
+        {"kind": kind}, id=f"{kind}-create-duplicate-remove",
     ))
 
 
@@ -60,11 +55,11 @@ class TagBenchmarkScenario:
             self.arguments["relationship_tags"] = self.create_tags([
                 {"namespace": namespace, "subtag": name} for name in ("a", "b", "c")
             ])
-        if "tag_domain" in required:
+        if "isolated_tag_domain" in required:
             response = self.client.post("/tags/domain/create", json={"name": f"benchmark_{uuid4().hex}"})
             assert response.status_code == 200, response.text
             self.domain = response.json()["tag_domain_id"]
-            self.arguments["tag_domain"] = self.domain
+            self.arguments["isolated_tag_domain"] = self.domain
 
     def create_tags(self, pairs):
         response = self.client.post("/tags/create", json=pairs)

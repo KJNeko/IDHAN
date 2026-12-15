@@ -57,7 +57,16 @@ QFuture< void > IDHANClient::createAliasRelationship(
 		reply->deleteLater();
 	};
 
-	sendClientPost( std::move( doc ), url, handleResponse, defaultErrorHandler( promise ) );
+	// A cycle can be recovered by retrying the valid pairs. Keep the exception
+	// so the caller can decide how to handle the rejected transaction.
+	const auto logFailure = []( const std::string& message )
+	{
+		if ( message.contains( "Cycle detected" ) )
+			logging::warn( "{}", message );
+		else
+			logging::error( "{}", message );
+	};
+	sendClientPost( std::move( doc ), url, handleResponse, defaultErrorHandler( promise, logFailure ) );
 
 	return promise->future();
 }

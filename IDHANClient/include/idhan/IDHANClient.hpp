@@ -287,14 +287,17 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 };
 
 template < typename TPromise >
-auto defaultErrorHandler( TPromise&& promise )
+auto defaultErrorHandler(
+	TPromise&& promise,
+	void ( *logFailure )( const std::string& ) = []( const std::string& message ) { logging::error( "{}", message ); } )
 {
 	auto handler =
-		[ promise ]( QNetworkReply* reply, [[maybe_unused]] QNetworkReply::NetworkError error, std::string server_msg )
+		[ promise, logFailure ](
+			QNetworkReply* reply, [[maybe_unused]] QNetworkReply::NetworkError error, std::string server_msg )
 	{
 		const std::runtime_error exception { format_ns::format( "Server Message: {}", server_msg ) };
 
-		logging::error( server_msg );
+		logFailure( server_msg );
 
 		promise->setException( std::make_exception_ptr( exception ) );
 
