@@ -120,11 +120,11 @@ T decode( element json )
 }
 
 template < typename T >
-T read( const element json, const std::string_view key )
+T decodeField( const element value, const std::string_view key )
 {
 	try
 	{
-		return decode< T >( required( json, key ) );
+		return decode< T >( value );
 	}
 	catch ( const std::runtime_error& error )
 	{
@@ -133,12 +133,18 @@ T read( const element json, const std::string_view key )
 }
 
 template < typename T >
+T read( const element json, const std::string_view key )
+{
+	return decodeField< T >( required( json, key ), key );
+}
+
+template < typename T >
 std::optional< T > optional( const element json, const std::string_view key )
 {
 	const auto value { field( json, key ) };
 	if ( !value ) return std::nullopt;
 
-	return read< T >( json, key );
+	return decodeField< T >( *value, key );
 }
 
 template < typename T >
