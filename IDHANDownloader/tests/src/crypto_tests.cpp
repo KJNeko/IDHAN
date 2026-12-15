@@ -76,6 +76,7 @@ TEST_F( DownloaderCrypto, DigestsMatchFipsVectors )
 
     await rejectsWith(subtle.digest("MD5", abc), "NotSupportedError", "Unknown digests");
     await rejectsWith(subtle.digest("AES-CBC", abc), "NotSupportedError", "Non-digest algorithms");
+    check((await rejection(subtle.digest("SHA-256"))) instanceof TypeError, "Missing data rejects");
     check((await rejection(subtle.digest("SHA-256", "abc"))) instanceof TypeError, "Strings are not BufferSources");
 )JS" );
 }

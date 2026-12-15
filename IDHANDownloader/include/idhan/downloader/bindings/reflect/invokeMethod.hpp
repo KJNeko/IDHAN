@@ -71,6 +71,9 @@ std::expected< JSValue, JSException > invokeMethodArguments(
 	JSValueConst* arguments,
 	const std::shared_ptr< T >& instance )
 {
+	auto count_e { checkArgumentCount< member, methodReceiverParameterCount( member ) >( ctx, argument_count ) };
+	if ( !count_e ) return std::unexpected { std::move( count_e.error() ) };
+
 	using Result = std::expected< JSValue, JSException >;
 
 	const auto call {
@@ -99,9 +102,6 @@ JSValue invokeMethodWithInstance(
 	JSValueConst* arguments,
 	const std::shared_ptr< T >& instance )
 {
-	auto count_e { checkArgumentCount< member, methodReceiverParameterCount( member ) >( ctx, argument_count ) };
-	if ( !count_e ) return std::move( count_e.error() ).raise( ctx );
-
 	auto result_e { invokeMethodArguments< T, member >( ctx, this_value, argument_count, arguments, instance ) };
 	const JSValue result { result_e ? *result_e : std::move( result_e.error() ).raise( ctx ) };
 

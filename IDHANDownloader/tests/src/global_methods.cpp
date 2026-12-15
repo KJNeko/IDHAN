@@ -138,6 +138,9 @@ TEST( DownloaderGlobalMethods, PromiseBindingResolvesValuesAndRejectsConversionE
 	ASSERT_EQ( JS_PromiseState( runtime->context(), fulfilled.get() ), JS_PROMISE_FULFILLED );
 	EXPECT_EQ( runtime->wrap( JS_PromiseResult( runtime->context(), fulfilled.get() ) ).toString(), "value" );
 
+	const auto missing { evaluateGlobalScript( *runtime, "echoPromise()" ) };
+	EXPECT_EQ( JS_PromiseState( runtime->context(), missing.get() ), JS_PROMISE_REJECTED );
+
 	const auto rejected { evaluateGlobalScript( *runtime, "echoPromise({toString() { throw 'conversion error'; }})" ) };
 	ASSERT_EQ( JS_PromiseState( runtime->context(), rejected.get() ), JS_PROMISE_REJECTED );
 	EXPECT_EQ( runtime->wrap( JS_PromiseResult( runtime->context(), rejected.get() ) ).toString(), "conversion error" );
