@@ -41,7 +41,6 @@ void DBTask::Awaiter::await_suspend( const std::coroutine_handle<> continuation 
 
 DBResult DBTask::Awaiter::await_resume()
 {
-	m_operation->rethrowIfFailed();
 	return m_operation->takeResult();
 }
 
@@ -57,7 +56,12 @@ DBTask::Awaiter DBTask::operator co_await() &&
 
 runtime::Task< DBResult > DBTask::result()
 {
-	co_return co_await *this;
+	return awaitResult( DBTask { m_operation } );
+}
+
+runtime::Task< DBResult > DBTask::awaitResult( DBTask task )
+{
+	co_return co_await task;
 }
 
 std::string DBTask::querySql() const

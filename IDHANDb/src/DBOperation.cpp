@@ -58,7 +58,7 @@ void DBOperation::start()
 		if ( m_phase != OperationPhase::cold ) return;
 		if ( !m_starter ) throw std::logic_error( "Cold database operation has no pool starter" );
 		m_phase = OperationPhase::queued;
-		starter = m_starter;
+		starter = std::move( m_starter );
 	}
 	starter( shared_from_this() );
 }
@@ -69,6 +69,17 @@ void DBOperation::markQueued()
 	if ( m_phase == OperationPhase::queued ) return;
 	if ( m_phase != OperationPhase::cold ) throw std::logic_error( "Database operation was queued more than once" );
 	m_phase = OperationPhase::queued;
+}
+
+bool DBOperation::beginSend()
+{
+	std::lock_guard lock( m_mutex );
+	if ( m_phase == OperationPhase::completed ) return false;
+	if ( m_phase != OperationPhase::queued ) throw std::logic_error( "Sent database operation was not queued" );
+
+	// Once dispatch starts, cancellation must leave the wire result for the connection to consume.
+	m_phase = OperationPhase::sent;
+	return true;
 }
 
 bool DBOperation::send( PGconn* connection, const bool pipeline )
@@ -91,8 +102,6 @@ bool DBOperation::send( PGconn* connection, const bool pipeline )
 	if ( pipeline && PQsendPipelineSync( connection ) != 1 ) return false;
 
 	std::lock_guard lock( m_mutex );
-	if ( m_phase != OperationPhase::queued ) throw std::logic_error( "Sent database operation was not queued" );
-	m_phase = OperationPhase::sent;
 	m_sent_at = std::chrono::steady_clock::now();
 	return true;
 }
@@ -139,8 +148,7 @@ void DBOperation::fail( std::exception_ptr error )
 	std::coroutine_handle<> continuation;
 	{
 		std::lock_guard lock( m_mutex );
-		if ( m_phase == OperationPhase::completed || m_phase == OperationPhase::abandoned )
-			throw std::logic_error( "Cannot fail a completed database operation" );
+		if ( m_phase == OperationPhase::completed || m_phase == OperationPhase::abandoned ) return;
 		m_error = std::move( error );
 		m_phase = OperationPhase::completed;
 		continuation = std::exchange( m_continuation, {} );
@@ -156,14 +164,6 @@ DBResult DBOperation::takeResult()
 	if ( m_error ) std::rethrow_exception( m_error );
 	if ( !m_result ) throw std::logic_error( "Database operation completed without a result" );
 	return std::move( m_result );
-}
-
-void DBOperation::rethrowIfFailed() const
-{
-	std::lock_guard lock( m_mutex );
-	if ( m_consumer_cancelled ) throw DBOperationCancelled {};
-	if ( m_phase != OperationPhase::completed ) throw std::logic_error( "Database operation is not complete" );
-	if ( m_error ) std::rethrow_exception( m_error );
 }
 
 bool DBOperation::completed() const noexcept

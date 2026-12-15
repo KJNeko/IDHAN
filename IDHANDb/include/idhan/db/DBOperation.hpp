@@ -1,8 +1,8 @@
 #pragma once
 #include <folly/Executor.h>
 
-#include <coroutine>
 #include <chrono>
+#include <coroutine>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -50,13 +50,13 @@ class DBOperation : public std::enable_shared_from_this< DBOperation >
 
 	void start();
 	void markQueued();
+	[[nodiscard]] bool beginSend();
 	[[nodiscard]] bool send( PGconn*, bool pipeline );
 	void acceptResult( DBResult );
 	void acceptFailure( std::exception_ptr );
 	void complete();
 	void fail( std::exception_ptr );
 	[[nodiscard]] DBResult takeResult();
-	void rethrowIfFailed() const;
 	[[nodiscard]] bool completed() const noexcept;
 	[[nodiscard]] bool needsSynchronization() const noexcept;
 	[[nodiscard]] const DBBindings& bindings() const noexcept;

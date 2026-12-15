@@ -16,6 +16,10 @@ class DBTask
 {
 	std::shared_ptr< DBOperation > m_operation {};
 
+	static runtime::Task< DBResult > awaitResult( DBTask );
+	template < typename... Ts >
+	static runtime::Task< DBRows< Ts... > > awaitRows( DBTask );
+
 	friend class DBContext;
 	friend class DBTransaction;
 
@@ -59,8 +63,14 @@ class DBTask
 template < typename... Ts >
 runtime::Task< DBRows< Ts... > > DBTask::rows()
 {
-	const auto sql { querySql() };
-	auto raw { co_await *this };
-	co_return DBRows< Ts... >( std::move( raw ), sql );
+	return awaitRows< Ts... >( DBTask { m_operation } );
+}
+
+template < typename... Ts >
+runtime::Task< DBRows< Ts... > > DBTask::awaitRows( DBTask task )
+{
+	auto sql { task.querySql() };
+	auto raw { co_await task };
+	co_return DBRows< Ts... >( std::move( raw ), std::move( sql ) );
 }
 } // namespace idhan::db

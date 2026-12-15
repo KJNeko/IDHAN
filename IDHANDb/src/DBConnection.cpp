@@ -67,22 +67,29 @@ std::shared_ptr< DBOperation > DBConnection::getHead() const
 	return nullptr;
 }
 
-void DBConnection::pushInflight( std::shared_ptr< DBOperation > operation )
+void DBConnection::failPending( std::exception_ptr error )
 {
-	std::lock_guard lock { queue_mutex };
-	inflight.push_back( std::move( operation ) );
-	++sent;
+	decltype( queued ) pending;
+	decltype( inflight ) sent;
+	{
+		std::lock_guard lock( queue_mutex );
+		state.store( ConnectionState::failed, std::memory_order_release );
+		pending.swap( queued );
+		sent.swap( inflight );
+	}
+
+	// Closing the socket also releases any open transaction on the broken session.
+	closeSession();
+	for ( const auto& operation : sent ) operation->fail( error );
+	for ( const auto& operation : pending ) operation->fail( error );
+	drained.post();
 }
 
 void DBConnection::retireHead()
 {
 	{
 		std::lock_guard lock { queue_mutex };
-		if ( !inflight.empty() )
-		{
-			inflight.pop_front();
-			--sent;
-		}
+		inflight.pop_front();
 	}
 	postDrainedIfIdle();
 }
@@ -150,7 +157,12 @@ DBConnection::DBConnection(
 
 DBConnection::~DBConnection()
 {
-	if ( connection ) PQfinish( connection );
+	closeSession();
+}
+
+void DBConnection::closeSession() noexcept
+{
+	if ( connection ) PQfinish( std::exchange( connection, nullptr ) );
 }
 
 runtime::Task<> DBConnection::connectImpl( std::shared_ptr< DBConnection > self )
@@ -175,8 +187,10 @@ void DBConnection::enqueue( std::shared_ptr< DBOperation > operation )
 
 	{
 		std::lock_guard lock( queue_mutex );
-		drained.reset();
+		if ( failed() ) throw std::runtime_error( "PostgreSQL connection has failed" );
+		if ( draining ) throw std::logic_error( "PostgreSQL connection is draining" );
 		queued.push_back( std::move( operation ) );
+		drained.reset();
 	}
 	wake();
 }
@@ -198,7 +212,14 @@ void DBConnection::processWork()
 			processHandshake( current_state );
 			return;
 		case ConnectionState::connected:
-			processConnectedWork();
+			try
+			{
+				processConnectedWork();
+			}
+			catch ( ... )
+			{
+				failPending( std::current_exception() );
+			}
 			return;
 		case ConnectionState::cold:
 		case ConnectionState::failed:
@@ -212,20 +233,18 @@ void DBConnection::processConnectedWork()
 	const bool use_pipeline { role != ConnectionRole::management };
 	for ( std::size_t dispatched = 0; dispatched < dispatch_budget; ++dispatched )
 	{
-		std::shared_ptr< DBOperation > operation { popDispatchable( use_pipeline ) };
+		auto operation { beginDispatch( use_pipeline ) };
 		if ( !operation ) break;
-
-		if ( operation->phase() == OperationPhase::completed || operation->phase() == OperationPhase::abandoned )
+		if ( !operation->beginSend() )
 		{
-			postDrainedIfIdle();
+			std::lock_guard lock( queue_mutex );
+			inflight.pop_back();
 			continue;
 		}
-
 		if ( !operation->send( connection, use_pipeline ) )
 			throw connectionError( connection, "Could not send PostgreSQL operation" );
-
-		pushInflight( std::move( operation ) );
 	}
+	postDrainedIfIdle();
 
 	const int flush { PQflush( connection ) };
 	if ( flush < 0 ) throw connectionError( connection, "Could not flush PostgreSQL operations" );
@@ -321,12 +340,12 @@ void DBConnection::processHandshake( const ConnectionState current_state )
 			};
 			const std::array< const char*, 7 > values {
 				{ config.host.c_str(),
-				port.c_str(),
-				config.database.c_str(),
-				config.user.c_str(),
-				config.password.c_str(),
-				"UTF8",
-				nullptr }
+				  port.c_str(),
+				  config.database.c_str(),
+				  config.user.c_str(),
+				  config.password.c_str(),
+				  "UTF8",
+				  nullptr }
 			};
 			connection = PQconnectStartParams( keywords.data(), values.data(), 0 );
 			if ( connection == nullptr ) throw connectionError( nullptr, "Could not start PostgreSQL connection" );
@@ -366,8 +385,8 @@ void DBConnection::processHandshake( const ConnectionState current_state )
 			constexpr std::array< int, 2 > lengths { { 0, 0 } };
 			constexpr std::array< int, 2 > formats { { 0, 0 } };
 			constexpr char startup_sql[] =
-			//language=postgresql
-			R"SQL(
+				//language=postgresql
+				R"SQL(
 					SELECT
 					    set_config('statement_timeout', $1, false),
 					    set_config('search_path', $2, false)
@@ -442,17 +461,15 @@ void DBConnection::processHandshake( const ConnectionState current_state )
 	}
 }
 
-std::shared_ptr< DBOperation > DBConnection::popDispatchable( bool use_pipeline )
+std::shared_ptr< DBOperation > DBConnection::beginDispatch( bool use_pipeline )
 {
 	std::lock_guard lock { queue_mutex };
-	std::shared_ptr< DBOperation > operation {};
-	if ( queued.empty() ) return operation;
+	if ( queued.empty() || ( !use_pipeline && !inflight.empty() ) ) return {};
 
-	if ( !use_pipeline && !inflight.empty() ) return operation;
-
-	operation = std::move( queued.front() );
+	// Keep the operation visible to drain and failure handling throughout the send.
+	inflight.push_back( std::move( queued.front() ) );
 	queued.pop_front();
-	return operation;
+	return inflight.back();
 }
 
 ConnectionStats DBConnection::stats() const
@@ -461,23 +478,26 @@ ConnectionStats DBConnection::stats() const
 	return {
 		.id = id,
 		.queued = queued.size(),
-		.sent = sent,
-		.unfinished = queued.size() + sent,
+		.sent = inflight.size(),
+		.unfinished = queued.size() + inflight.size(),
 		.input_paused = input_paused,
 	};
 }
 
+void DBConnection::stopAccepting()
+{
+	std::lock_guard lock( queue_mutex );
+	draining = true;
+}
+
 runtime::Task<> DBConnection::drainImpl( std::shared_ptr< DBConnection > self )
 {
-	bool fully_drained { false };
-	while ( !fully_drained )
+	// Failure handling takes ownership of the queues before notifying consumers.
+	do
 	{
-		{
-			std::lock_guard lock( self->queue_mutex );
-			fully_drained = self->queued.empty() && self->inflight.empty();
-		}
-		if ( !fully_drained ) co_await self->drained;
+		co_await self->drained;
 	}
+	while ( self->hasWork() );
 }
 
 runtime::Task<> DBConnection::drain()
