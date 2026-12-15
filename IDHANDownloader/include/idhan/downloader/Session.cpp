@@ -16,7 +16,7 @@ struct ParserQueue
 {
 	std::deque< SessionEntry > entries;
 	bool running {};
-	std::optional< SessionUrlID > active_item {};
+	const SessionEntry* active_item {};
 };
 
 struct Session::Queues
@@ -52,9 +52,10 @@ void Session::reportStats() const noexcept
 		const auto describeQueue = [ & ]( const ParserQueue& queue )
 		{
 			queued += queue.entries.size();
-			active += queue.active_item.has_value();
+			active += queue.active_item != nullptr;
 			auto data { describeEntries( queue.entries ) };
-			if ( queue.active_item ) data[ "active_item_id" ] = *queue.active_item;
+			if ( queue.active_item && queue.active_item->item_id )
+				data[ "active_item_id" ] = *queue.active_item->item_id;
 			return data;
 		};
 
@@ -144,7 +145,7 @@ void Session::pushOnExecutor( SessionEntry entry )
 	m_ready.post();
 }
 
-folly::coro::Task<> Session::runEntry( SessionEntry entry, const bool has_parser )
+folly::coro::Task<> Session::runEntry( SessionEntry& entry, const bool has_parser )
 {
 	if ( !canStart( entry ) ) co_return;
 
@@ -190,15 +191,15 @@ folly::coro::Task<> Session::runQueue( const bool has_parser, ParserQueue& queue
 	{
 		auto entry { std::move( queue.entries.front() ) };
 		queue.entries.pop_front();
-		queue.active_item = entry.item_id;
+		queue.active_item = &entry;
 		reportStats();
 		const auto clear_active { folly::makeGuard(
 			[ & ]
 			{
-				queue.active_item.reset();
+				queue.active_item = nullptr;
 				reportStats();
 			} ) };
-		co_await runEntry( std::move( entry ), has_parser );
+		co_await runEntry( entry, has_parser );
 	}
 }
 
@@ -214,7 +215,7 @@ folly::coro::Task<> Session::runImport( SessionEntry entry, Queues& queues )
 			reportStats();
 			m_ready.post();
 		} ) };
-	co_await runEntry( std::move( entry ), false );
+	co_await runEntry( entry, false );
 }
 
 folly::coro::Task<> Session::drain()
@@ -224,16 +225,14 @@ folly::coro::Task<> Session::drain()
 
 folly::coro::Task<> Session::drainOnExecutor()
 {
-	if ( m_draining ) throw std::logic_error { "The session is already draining its queue" };
+	if ( m_queues ) throw std::logic_error { "The session is already draining its queue" };
 
 	Queues queues;
-	m_draining = true;
 	m_queues = &queues;
 	const auto reset { folly::makeGuard(
 		[ this ]
 		{
 			m_queues = nullptr;
-			m_draining = false;
 			reportStats();
 		} ) };
 	folly::coro::AsyncScope workers { true };

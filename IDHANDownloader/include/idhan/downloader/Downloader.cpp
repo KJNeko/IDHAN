@@ -64,6 +64,14 @@ struct DownloaderState
 			executors.work, importDirectUrl( executors.network, std::move( host ), std::move( url ) ) );
 	}
 
+	folly::coro::Task< bool > handleWithoutGenerator( const std::shared_ptr< ParserHost >& host, const URLMatch& match )
+	{
+		if ( match.identity.type == URLType::file )
+			co_await importDirect( host, parseHttpUrl( match.identity.normalized ) );
+
+		co_return true;
+	}
+
 	folly::coro::Task< bool > attempt(
 		const RegisteredParser& registered,
 		const std::shared_ptr< ParserHost >& host,
@@ -127,6 +135,7 @@ folly::coro::Task< bool > DownloaderState::dispatch(
 		domain = parseHttpUrl( discovered->origin );
 		match = registry->matchClass( url, discovered->url_class );
 		if ( !match ) co_return false;
+		if ( !match->generator ) co_return co_await handleWithoutGenerator( host, *match );
 	}
 
 	co_return co_await dispatcher.run( *match, domain, std::move( options ) );
@@ -187,14 +196,9 @@ folly::coro::Task< bool > DownloaderState::runNext(
 	auto& match { routed.parser };
 	if ( match )
 	{
+		if ( !match->match.generator ) co_return co_await handleWithoutGenerator( host, match->match );
+
 		const auto normalized { parseHttpUrl( match->match.identity.normalized ) };
-		if ( !match->match.generator )
-		{
-			if ( match->match.identity.type == URLType::file ) co_await importDirect( host, normalized );
-
-			co_return true;
-		}
-
 		if ( !match->registered )
 		{
 			if ( !match->match.pattern.empty() )

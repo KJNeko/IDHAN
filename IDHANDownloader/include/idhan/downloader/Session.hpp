@@ -64,7 +64,6 @@ class Session
 	Queues* m_queues {};
 	ProgressObserver m_stats {};
 	folly::coro::Baton m_ready;
-	bool m_draining {};
 	std::atomic_bool m_start_roots { true };
 	folly::CancellationSource m_import_cancellation {};
 
@@ -72,7 +71,7 @@ class Session
 	[[nodiscard]] bool canStart( const SessionEntry& entry ) const noexcept;
 	folly::coro::Task<> enqueueOnExecutor( SessionEntry entry );
 	folly::coro::Task<> drainOnExecutor();
-	folly::coro::Task<> runEntry( SessionEntry entry, bool has_parser );
+	folly::coro::Task<> runEntry( SessionEntry& entry, bool has_parser );
 	folly::coro::Task<> runQueue( bool has_parser, ParserQueue& queue, std::size_t& running );
 	folly::coro::Task<> runImport( SessionEntry entry, Queues& queues );
 

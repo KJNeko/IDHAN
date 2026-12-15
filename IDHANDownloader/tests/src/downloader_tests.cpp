@@ -353,6 +353,20 @@ export default class Fixture {
 			{ return snapshot[ "import_queue" ][ "active_item_ids" ][ 0 ].asInt() == 42; } ) );
 	EXPECT_EQ( stats.back()[ "queued_items" ].asInt(), 0 );
 	EXPECT_EQ( stats.back()[ "active_items" ].asInt(), 0 );
+
+	stats.clear();
+	folly::coro::blockingWait( session.enqueue(
+		downloader.resolveGenerator( "fixture:search", {} ),
+		host,
+		[]( folly::Try< bool > result ) -> folly::coro::Task<>
+		{
+			EXPECT_TRUE( result.value() );
+			co_return;
+		} ) );
+	folly::coro::blockingWait( session.drain() );
+	EXPECT_TRUE(
+		std::ranges::any_of( stats, []( const auto& snapshot ) { return snapshot[ "active_items" ].asInt() == 1; } ) );
+	EXPECT_EQ( stats.back()[ "active_items" ].asInt(), 0 );
 }
 
 TEST( Downloader, DiscardsUndeclaredGeneratorParametersButRequiresDeclaredOnes )
@@ -747,6 +761,7 @@ export const urlClasses = [
 			{name: "Post", generator: "post", patterns: [{pathname: "/post"}]},
 			{name: "Error", generator: "post", patterns: [{pathname: "/error"}]},
 			{name: "Missing generator", generator: "missing", patterns: [{pathname: "/missing"}]},
+			{name: "File", type: "file", patterns: [{pathname: "/file.png"}]},
 			{name: "No generator", patterns: [{pathname: "/no-generator"}]}
 		]
 	},
@@ -832,7 +847,12 @@ export default class Fixture {
 	EXPECT_EQ( host->follow_tags[ "fixture" ][ 0u ].asString(), "queued" );
 	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://orphan.test/post", host ) ) );
 	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://fixture.test/missing", host ) ) );
-	EXPECT_FALSE( folly::coro::blockingWait( downloader.run( "https://fixture.test/no-generator", host ) ) );
+	EXPECT_TRUE( folly::coro::blockingWait( downloader.run( "https://fixture.test/no-generator", host ) ) );
+
+	host->reuse_import = true;
+	EXPECT_TRUE( folly::coro::blockingWait( downloader.run( "https://learned.test/file.png", host ) ) );
+	EXPECT_EQ( host->reused_url, "https://learned.test/file.png" );
+	host->reuse_import = false;
 
 	EXPECT_TRUE( folly::coro::blockingWait( downloader.run( "https://learned.test/post", host ) ) );
 	EXPECT_EQ( downloader.identify( "https://learned.test/post" ).url_class, "fixture" );
