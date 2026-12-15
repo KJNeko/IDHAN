@@ -159,10 +159,10 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	QFuture< void > setDuplicates( const std::vector< std::pair< RecordID, RecordID > >& pairs );
 
-	QFuture< void > createParentRelationship( TagDomainID tag_domian_id, TagID parent_id, TagID child_id );
+	QFuture< void > createParentRelationship( TagDomainID tag_domain_id, TagID parent_id, TagID child_id );
 
 	QFuture< void > createParentRelationship(
-		TagDomainID tag_domian_id,
+		TagDomainID tag_domain_id,
 		const std::vector< std::pair< TagID, TagID > >& pairs );
 
 	QFuture< void > createAliasRelationship( TagDomainID tag_domain_id, TagID aliased_id, TagID alias_id );
@@ -269,6 +269,16 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	QFuture< void > setDownloaderSecrets( const QJsonObject& updates );
 
   private:
+
+	QFuture< std::vector< TagID > > fetchRecordTagIds( const std::string& path, TagDomainID tag_domain_id );
+
+	QFuture< void > postRelationshipPairs(
+		TagDomainID tag_domain_id,
+		const std::vector< std::pair< TagID, TagID > >& pairs,
+		const QString& path,
+		const QString& first_key,
+		const QString& second_key,
+		void ( *logFailure )( const std::string& ) = nullptr );
 
 	void sendClientGet( UrlVariant url, IDHANResponseHandler&& responseHandler, IDHANErrorHandler&& errorHandler );
 

@@ -27,8 +27,8 @@ TagDomainRelationshipWidget::~TagDomainRelationshipWidget() {
 
 void TagDomainRelationshipWidget::setTag(idhan::TagID tagID) {
     m_tagID = tagID;
-    if (m_aliasSearchMode) exitAliasSearchMode();
-    updateRelationships();
+	if ( m_aliasSearchMode ) exitAliasSearchMode( false );
+	updateRelationships();
 }
 
 void TagDomainRelationshipWidget::clearLists() {
@@ -114,14 +114,15 @@ void TagDomainRelationshipWidget::enterAliasSearchMode() {
     ui->aliasTargetResults->show();
 }
 
-void TagDomainRelationshipWidget::exitAliasSearchMode() {
-    m_aliasSearchMode = false;
+void TagDomainRelationshipWidget::exitAliasSearchMode( bool restoreTarget )
+{
+	m_aliasSearchMode = false;
     ui->aliasTargetEdit->setReadOnly(true);
     ui->aliasTargetEdit->setPlaceholderText("NOT SET");
     ui->setAliasTargetButton->setText("Set Alias Target");
     ui->aliasTargetResults->clear();
     ui->aliasTargetResults->hide();
-    updateAliasTargetDisplay();
+	if ( restoreTarget ) updateAliasTargetDisplay();
 }
 
 void TagDomainRelationshipWidget::updateAliasTargetDisplay() {
@@ -168,187 +169,135 @@ void TagDomainRelationshipWidget::on_aliasTargetEdit_textChanged(const QString &
     m_aliasTargetWatcher->setFuture(future);
 }
 
-void TagDomainRelationshipWidget::on_aliasTargetResults_itemClicked(QListWidgetItem *item) {
-    if (!m_aliasSearchMode) return;
+void TagDomainRelationshipWidget::on_aliasTargetResults_itemClicked( QListWidgetItem* item )
+{
+	if ( !m_aliasSearchMode ) return;
 
-    auto idVariant = item->data(Qt::UserRole);
-    if (!idVariant.isValid()) return;
+	auto idVariant = item->data( Qt::UserRole );
+	if ( !idVariant.isValid() ) return;
 
-    auto chosenTagID = idVariant.value<idhan::TagID>();
-
-    auto& client = idhan::IDHANClient::instance();
-    auto future = client.createAliasRelationship(m_domainID, m_tagID, chosenTagID);
-    auto watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher]() {
-        updateRelationships();
-        watcher->deleteLater();
-    });
-    watcher->setFuture(future);
-
-    exitAliasSearchMode();
+	const auto chosenTagID = idVariant.value< idhan::TagID >();
+	exitAliasSearchMode( false );
+	writeRelationship( m_tagID, chosenTagID, &idhan::IDHANClient::createAliasRelationship, CurrentTag::First );
 }
 
-void TagDomainRelationshipWidget::on_addParentButton_clicked() {
-    if (m_tagID == 0 || m_domainID == 0) return;
-    bool ok;
-    QString text = QInputDialog::getText(this, "Add Parent", "Parent Tag:", QLineEdit::Normal, "", &ok);
-    if (ok && !text.isEmpty()) {
-        auto& client = idhan::IDHANClient::instance();
-        auto future = client.createTag(text.toStdString());
-        auto watcher = new QFutureWatcher<idhan::TagID>(this);
-        connect(watcher, &QFutureWatcher<idhan::TagID>::finished, this, [this, watcher, &client]() {
-            idhan::TagID newID = watcher->result();
-            client.createParentRelationship(m_domainID, newID, m_tagID);
-            updateRelationships();
-            watcher->deleteLater();
-        });
-        watcher->setFuture(future);
-    }
+void TagDomainRelationshipWidget::writeRelationship(
+	const idhan::TagID current,
+	const idhan::TagID other,
+	const RelationshipWrite write,
+	const CurrentTag position )
+{
+	auto& client = idhan::IDHANClient::instance();
+	auto future = position == CurrentTag::First ?
+	                  ( client.*write )( m_domainID, current, other ) :
+	                  ( client.*write )( m_domainID, other, current );
+
+	future
+		.then(
+			this,
+			[ this, current ]
+			{
+				if ( m_tagID == current ) updateRelationships();
+			} )
+		.onFailed(
+			this,
+			[ this, current ]( const std::exception& error )
+			{
+				if ( m_tagID == current ) updateRelationships();
+				QMessageBox::warning( this, "Could not update relationship", QString::fromUtf8( error.what() ) );
+			} );
 }
 
-void TagDomainRelationshipWidget::on_removeParentButton_clicked() {
-    auto items = ui->parentsList->selectedItems();
-    if (items.isEmpty()) return;
-    auto idVariant = items[0]->data(Qt::UserRole);
-    if (!idVariant.isValid()) return;
-    auto& client = idhan::IDHANClient::instance();
-    auto future = client.removeParentRelationship(m_domainID, idVariant.value<idhan::TagID>(), m_tagID);
-    auto watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher]() {
-        updateRelationships();
-        watcher->deleteLater();
-    });
-    watcher->setFuture(future);
+void TagDomainRelationshipWidget::promptAndAdd(
+	const QString& title,
+	const QString& label,
+	const RelationshipWrite write,
+	const CurrentTag position )
+{
+	if ( !m_tagID || !m_domainID ) return;
+
+	const auto current = m_tagID;
+	const auto text = QInputDialog::getText( this, title, label );
+	if ( text.isEmpty() ) return;
+
+	auto& client = idhan::IDHANClient::instance();
+	client.createTag( text.toStdString() )
+		.then(
+			this,
+			[ this, current, write, position ]( idhan::TagID other )
+			{ writeRelationship( current, other, write, position ); } )
+		.onFailed(
+			this,
+			[ this ]( const std::exception& error )
+			{ QMessageBox::warning( this, "Could not create tag", QString::fromUtf8( error.what() ) ); } );
 }
 
-void TagDomainRelationshipWidget::on_addChildButton_clicked() {
-    if (m_tagID == 0 || m_domainID == 0) return;
-    bool ok;
-    QString text = QInputDialog::getText(this, "Add Child", "Child Tag:", QLineEdit::Normal, "", &ok);
-    if (ok && !text.isEmpty()) {
-        auto& client = idhan::IDHANClient::instance();
-        auto future = client.createTag(text.toStdString());
-        auto watcher = new QFutureWatcher<idhan::TagID>(this);
-        connect(watcher, &QFutureWatcher<idhan::TagID>::finished, this, [this, watcher, &client]() {
-            idhan::TagID newID = watcher->result();
-            client.createParentRelationship(m_domainID, m_tagID, newID);
-            updateRelationships();
-            watcher->deleteLater();
-        });
-        watcher->setFuture(future);
-    }
+void TagDomainRelationshipWidget::removeSelected(
+	QListWidget* list,
+	const RelationshipWrite write,
+	const CurrentTag position )
+{
+	const auto items = list->selectedItems();
+	if ( items.isEmpty() ) return;
+
+	const auto other = items.front()->data( Qt::UserRole );
+	if ( !other.isValid() ) return;
+
+	writeRelationship( m_tagID, other.value< idhan::TagID >(), write, position );
 }
 
-void TagDomainRelationshipWidget::on_removeChildButton_clicked() {
-    auto items = ui->childrenList->selectedItems();
-    if (items.isEmpty()) return;
-    auto idVariant = items[0]->data(Qt::UserRole);
-    if (!idVariant.isValid()) return;
-    auto& client = idhan::IDHANClient::instance();
-    auto future = client.removeParentRelationship(m_domainID, m_tagID, idVariant.value<idhan::TagID>());
-    auto watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher]() {
-        updateRelationships();
-        watcher->deleteLater();
-    });
-    watcher->setFuture(future);
+void TagDomainRelationshipWidget::on_addParentButton_clicked()
+{
+	promptAndAdd( "Add Parent", "Parent Tag:", &idhan::IDHANClient::createParentRelationship, CurrentTag::Second );
 }
 
-void TagDomainRelationshipWidget::on_addOlderSiblingButton_clicked() {
-    if (m_tagID == 0 || m_domainID == 0) return;
-    bool ok;
-    QString text = QInputDialog::getText(this, "Add Older Sibling", "Older Sibling Tag:", QLineEdit::Normal, "", &ok);
-    if (ok && !text.isEmpty()) {
-        auto& client = idhan::IDHANClient::instance();
-        auto future = client.createTag(text.toStdString());
-        auto watcher = new QFutureWatcher<idhan::TagID>(this);
-        connect(watcher, &QFutureWatcher<idhan::TagID>::finished, this, [this, watcher, &client]() {
-            idhan::TagID newID = watcher->result();
-            client.createSiblingRelationship(m_domainID, newID, m_tagID);
-            updateRelationships();
-            watcher->deleteLater();
-        });
-        watcher->setFuture(future);
-    }
+void TagDomainRelationshipWidget::on_removeParentButton_clicked()
+{
+	removeSelected( ui->parentsList, &idhan::IDHANClient::removeParentRelationship, CurrentTag::Second );
 }
 
-void TagDomainRelationshipWidget::on_removeOlderSiblingButton_clicked() {
-    auto items = ui->olderSiblingsList->selectedItems();
-    if (items.isEmpty()) return;
-    auto idVariant = items[0]->data(Qt::UserRole);
-    if (!idVariant.isValid()) return;
-    auto& client = idhan::IDHANClient::instance();
-    auto future = client.removeSiblingRelationship(m_domainID, idVariant.value<idhan::TagID>(), m_tagID);
-    auto watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher]() {
-        updateRelationships();
-        watcher->deleteLater();
-    });
-    watcher->setFuture(future);
+void TagDomainRelationshipWidget::on_addChildButton_clicked()
+{
+	promptAndAdd( "Add Child", "Child Tag:", &idhan::IDHANClient::createParentRelationship, CurrentTag::First );
 }
 
-void TagDomainRelationshipWidget::on_addYoungerSiblingButton_clicked() {
-    if (m_tagID == 0 || m_domainID == 0) return;
-    bool ok;
-    QString text = QInputDialog::getText(this, "Add Younger Sibling", "Younger Sibling Tag:", QLineEdit::Normal, "", &ok);
-    if (ok && !text.isEmpty()) {
-        auto& client = idhan::IDHANClient::instance();
-        auto future = client.createTag(text.toStdString());
-        auto watcher = new QFutureWatcher<idhan::TagID>(this);
-        connect(watcher, &QFutureWatcher<idhan::TagID>::finished, this, [this, watcher, &client]() {
-            idhan::TagID newID = watcher->result();
-            client.createSiblingRelationship(m_domainID, m_tagID, newID);
-            updateRelationships();
-            watcher->deleteLater();
-        });
-        watcher->setFuture(future);
-    }
+void TagDomainRelationshipWidget::on_removeChildButton_clicked()
+{
+	removeSelected( ui->childrenList, &idhan::IDHANClient::removeParentRelationship, CurrentTag::First );
 }
 
-void TagDomainRelationshipWidget::on_removeYoungerSiblingButton_clicked() {
-    auto items = ui->youngerSiblingsList->selectedItems();
-    if (items.isEmpty()) return;
-    auto idVariant = items[0]->data(Qt::UserRole);
-    if (!idVariant.isValid()) return;
-    auto& client = idhan::IDHANClient::instance();
-    auto future = client.removeSiblingRelationship(m_domainID, m_tagID, idVariant.value<idhan::TagID>());
-    auto watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher]() {
-        updateRelationships();
-        watcher->deleteLater();
-    });
-    watcher->setFuture(future);
+void TagDomainRelationshipWidget::on_addOlderSiblingButton_clicked()
+{
+	promptAndAdd(
+		"Add Older Sibling", "Older Sibling Tag:", &idhan::IDHANClient::createSiblingRelationship, CurrentTag::Second );
 }
 
-void TagDomainRelationshipWidget::on_addAliasedByButton_clicked() {
-    if (m_tagID == 0 || m_domainID == 0) return;
-    bool ok;
-    QString text = QInputDialog::getText(this, "Add Alias Source", "Tag to alias to this:", QLineEdit::Normal, "", &ok);
-    if (ok && !text.isEmpty()) {
-        auto& client = idhan::IDHANClient::instance();
-        auto future = client.createTag(text.toStdString());
-        auto watcher = new QFutureWatcher<idhan::TagID>(this);
-        connect(watcher, &QFutureWatcher<idhan::TagID>::finished, this, [this, watcher, &client]() {
-            idhan::TagID newID = watcher->result();
-            client.createAliasRelationship(m_domainID, newID, m_tagID);
-            updateRelationships();
-            watcher->deleteLater();
-        });
-        watcher->setFuture(future);
-    }
+void TagDomainRelationshipWidget::on_removeOlderSiblingButton_clicked()
+{
+	removeSelected( ui->olderSiblingsList, &idhan::IDHANClient::removeSiblingRelationship, CurrentTag::Second );
 }
 
-void TagDomainRelationshipWidget::on_removeAliasedByButton_clicked() {
-    auto items = ui->aliasedByList->selectedItems();
-    if (items.isEmpty()) return;
-    auto idVariant = items[0]->data(Qt::UserRole);
-    if (!idVariant.isValid()) return;
-    auto& client = idhan::IDHANClient::instance();
-    auto future = client.removeAliasRelationship(m_domainID, idVariant.value<idhan::TagID>(), m_tagID);
-    auto watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher]() {
-        updateRelationships();
-        watcher->deleteLater();
-    });
-    watcher->setFuture(future);
+void TagDomainRelationshipWidget::on_addYoungerSiblingButton_clicked()
+{
+	promptAndAdd(
+		"Add Younger Sibling",
+		"Younger Sibling Tag:",
+		&idhan::IDHANClient::createSiblingRelationship,
+		CurrentTag::First );
+}
+
+void TagDomainRelationshipWidget::on_removeYoungerSiblingButton_clicked()
+{
+	removeSelected( ui->youngerSiblingsList, &idhan::IDHANClient::removeSiblingRelationship, CurrentTag::First );
+}
+
+void TagDomainRelationshipWidget::on_addAliasedByButton_clicked()
+{
+	promptAndAdd(
+		"Add Alias Source", "Tag to alias to this:", &idhan::IDHANClient::createAliasRelationship, CurrentTag::Second );
+}
+
+void TagDomainRelationshipWidget::on_removeAliasedByButton_clicked()
+{
+	removeSelected( ui->aliasedByList, &idhan::IDHANClient::removeAliasRelationship, CurrentTag::Second );
 }

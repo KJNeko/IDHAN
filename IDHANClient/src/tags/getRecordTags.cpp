@@ -9,8 +9,11 @@ namespace idhan
 
 QFuture< std::vector< TagID > > IDHANClient::getRecordTags( RecordID record_id, TagDomainID tag_domain_id )
 {
-	const auto path { format_ns::format( "/records/{}/tags", record_id ) };
+	return fetchRecordTagIds( format_ns::format( "/records/{}/tags", record_id ), tag_domain_id );
+}
 
+QFuture< std::vector< TagID > > IDHANClient::fetchRecordTagIds( const std::string& path, TagDomainID tag_domain_id )
+{
 	auto promise { std::make_shared< QPromise< std::vector< TagID > > >() };
 
 	promise->start();

@@ -75,4 +75,48 @@ QFuture< IDHANClient::TagRelationshipInfo > IDHANClient::getTagRelationships(
 	return promise->future();
 }
 
+QFuture< void > IDHANClient::postRelationshipPairs(
+	const TagDomainID tag_domain_id,
+	const std::vector< std::pair< TagID, TagID > >& pairs,
+	const QString& path,
+	const QString& first_key,
+	const QString& second_key,
+	void ( *logFailure )( const std::string& ) )
+{
+	if ( pairs.empty() )
+	{
+#if QT_VERSION >= QT_VERSION_CHECK( 6, 6, 0 )
+		return QtFuture::makeReadyVoidFuture();
+#else
+		return QFuture< void > {};
+#endif
+	}
+
+	QJsonArray array;
+	for ( const auto& [ first, second ] : pairs )
+	{
+		array.append(
+			QJsonObject {
+				{ first_key, static_cast< qint64 >( first ) }, { second_key, static_cast< qint64 >( second ) } } );
+	}
+
+	QUrl url;
+	url.setPath( path );
+	QUrlQuery query;
+	query.addQueryItem( "tag_domain_id", QString::number( tag_domain_id ) );
+	url.setQuery( query );
+
+	auto promise { std::make_shared< QPromise< void > >() };
+	promise->start();
+	auto handleResponse = [ promise ]( QNetworkReply* reply )
+	{
+		promise->finish();
+		reply->deleteLater();
+	};
+
+	auto handleError { logFailure ? defaultErrorHandler( promise, logFailure ) : defaultErrorHandler( promise ) };
+	sendClientPost( QJsonDocument { array }, url, handleResponse, handleError );
+	return promise->future();
+}
+
 } // namespace idhan
