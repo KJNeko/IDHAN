@@ -238,10 +238,11 @@ http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags(
 				 .query(
 					 //language=postgresql
 					 R"SQL(
-					SELECT
-					    tag_id
+					SELECT tag_id
 					FROM tags
-					WHERE tag_text = fold_tag_text ($1)
+					WHERE tag_text = fold_tag_text($1)
+					ORDER BY tag_id
+					LIMIT 1
 				)SQL",
 					 std::move( bindings ) )
 				 .rows< TagID >()

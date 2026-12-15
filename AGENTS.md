@@ -38,6 +38,8 @@ Update the source or generator for build outputs such as Hydrus headers and gene
 
 ## Implementation
 
+- **Keep it simple (KISS).** Choose the simplest solution that meets the requirements. Prefer straightforward code
+  and SQL. Add complexity for performance only when measurements show a benefit worth the maintenance cost.
 - Use shared domain types and existing helpers. Keep ownership explicit.
 - Declare native HTTP endpoints in `IDHANServer/src/httpapi/`. Use the reflected route and request types, document
   additional response statuses there, and check the server's authentication policy when adding a route.

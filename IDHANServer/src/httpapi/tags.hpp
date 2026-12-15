@@ -157,7 +157,7 @@ http::HTTPTask< http::JsonResult< TagRelationshipsResponse > > getTagRelationshi
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/search"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Description{"Look up the exact normalized tag text supplied by the required tag parameter. Missing tags return found=false without tag_id."}]]
+[[= http::Description{"Look up the exact normalized tag text supplied by the required tag parameter. If multiple tags share that text, return the lowest tag ID. Missing tags return found=false without tag_id."}]]
 http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags( db::DBContext& db, http::Query< TagSearchParameters > query );
 // clang-format on
 

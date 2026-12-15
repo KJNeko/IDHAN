@@ -56,6 +56,28 @@ def test_search_missing_tag(api_client, tag_pair):
     assert lookup(api_client, text(tag_pair)) == {"found": False}
 
 
+@pytest.mark.parametrize("namespace,subtag", [
+    ("", ":bare:tag"), ("", "bare:tag"), ("straße:art", "light:blue"), ("artist", ":blue:"),
+])
+def test_exact_lookup_with_colons(api_client, namespace, subtag):
+    pair = {"namespace": namespace, "subtag": f"{subtag}_{uuid4().hex}"}
+    tag_id, = create_ids(api_client, [pair])
+    query = text(pair) if namespace else pair["subtag"]
+    assert lookup(api_client, query.upper()) == {"found": True, "tag_id": tag_id}
+
+
+def test_exact_lookup_prefers_lowest_id_for_ambiguous_text(api_client):
+    prefix = uuid4().hex
+    query = f"{prefix}:art:blue"
+    ids = create_ids(api_client, [
+        {"namespace": prefix, "subtag": "art:blue"},
+        {"namespace": f"{prefix}:art", "subtag": "blue"},
+        {"namespace": "", "subtag": query},
+    ])
+    assert len(set(ids)) == 3
+    assert lookup(api_client, query) == {"found": True, "tag_id": min(ids)}
+
+
 @pytest.mark.parametrize("first,second", [
     ("Example", "example"), ("café", "cafe\u0301"), ("CAFÉ", "café"),
     ("straße", "STRASSE"), ("σοφος", "ΣΟΦΟΣ"), ("ǰ", "J\u030c"),
