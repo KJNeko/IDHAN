@@ -195,53 +195,33 @@ http::HTTPTask< http::JsonResult< std::vector< EmbeddingModelResponse > > > list
 {
 	const auto rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					SELECT
 					    model_id,
 					    model_name,
-					    model_dimensions
+					    model_dimensions,
+					    c.reltuples
 					FROM embedding_models
+					    LEFT JOIN pg_class c ON c.oid = to_regclass('embeddings_' || model_id)
 					ORDER BY
 					    model_id
 				)SQL" )
-				 .rows< std::int32_t, std::string, std::int32_t >()
+			.rows< std::int32_t, std::string, std::int32_t, std::optional< float > >()
 	};
 
 	std::vector< EmbeddingModelResponse > response;
 	response.reserve( rows.size() );
-	for ( const auto& [ model_id, model_name, dimensions ] : rows )
+	for ( const auto& [ model_id, model_name, dimensions, estimate ] : rows )
 	{
 		const auto module { modules::ModuleLoader::instance().getEmbedderFor( model_name ) };
 		EmbeddingModelResponse model {
 			model_id, model_name, dimensions, module != nullptr, module != nullptr && module->supportsText()
 		};
 
-		db::DBBindings bindings {};
-		bindings.bind( std::format( "embeddings_{}", model_id ) );
-		const auto stats {
-			co_await db
-					 .query(
-						 //language=postgresql
-						 R"SQL(
-						SELECT
-						    reltuples
-						FROM pg_class
-						WHERE oid = to_regclass($1)
-					)SQL",
-						 std::move( bindings ) )
-					 .rows< std::optional< float > >()
-		};
-
-		if ( !stats.empty() )
-		{
-			const auto estimate { std::get< 0 >( stats.row( 0 ) ) };
-			if ( estimate && *estimate >= 0.0f )
-			{
-				model.embedding_estimate.emplace( static_cast< std::int64_t >( *estimate ) );
-			}
-		}
+		if ( estimate && *estimate >= 0.0f )
+			model.embedding_estimate.emplace( static_cast< std::int64_t >( *estimate ) );
 
 		response.push_back( std::move( model ) );
 	}

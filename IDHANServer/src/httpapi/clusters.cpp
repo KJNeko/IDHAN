@@ -9,9 +9,11 @@
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "Config.hpp"
 #include "IDHANTypes.hpp"
@@ -156,68 +158,77 @@ template < typename ClusterBody >
 	co_return std::nullopt;
 }
 
-static http::HTTPTask< std::optional< ClusterInfoResponse > > readClusterInfo(
-	const ClusterID cluster_id,
+static http::HTTPTask< std::vector< ClusterInfoResponse > > readClusterStats(
+	std::span< const filesystem::ClusterInfo > clusters,
 	db::DBContext& db )
 {
-	const auto configuration { filesystem::ClusterManager::getInstance().find( cluster_id ) };
-	if ( !configuration ) co_return std::nullopt;
+	std::vector< ClusterInfoResponse > response;
+	if ( clusters.empty() ) co_return response;
+
+	std::vector< ClusterID > ids;
+	ids.reserve( clusters.size() );
+	for ( const auto& cluster : clusters ) ids.push_back( cluster.id );
+
 	db::DBBindings bindings {};
-	bindings.bind( cluster_id );
+	bindings.bind( std::move( ids ) );
 	const auto rows {
 		co_await db
 			.query(
 				//language=postgresql
 				R"SQL(
-					SELECT
-					    size_used,
-					    file_count::bigint
-					FROM file_clusters
-					WHERE cluster_id = $1
+					SELECT c.cluster_id, c.size_used, c.file_count::bigint,
+					       m.name, COUNT(fi.record_id), COALESCE(SUM(fi.size), 0)::bigint AS bytes
+					FROM file_clusters c
+					    LEFT JOIN file_info fi USING (cluster_id)
+					    LEFT JOIN mime m ON fi.mime_id = m.mime_id
+					WHERE c.cluster_id = ANY ($1)
+					GROUP BY c.cluster_id, m.name
+					ORDER BY c.cluster_id, bytes DESC
 				)SQL",
 				std::move( bindings ) )
-			.rows< std::int64_t, std::int64_t >()
-	};
-	if ( rows.empty() ) co_return std::nullopt;
-	const auto& [ size_used, file_count ] { rows.row( 0 ) };
-	const auto ratio_number { configuration->ratio };
-	const auto size_limit { configuration->size_limit };
-	const auto read_only { configuration->read_only };
-	const auto folder_path { configuration->path.string() };
-	const auto cluster_name { configuration->name.value_or( folder_path ) };
-
-	db::DBBindings mime_bindings {};
-	mime_bindings.bind( cluster_id );
-	const auto mime_rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT
-					    m.name AS mime,
-					    COUNT(fi.record_id) AS cnt,
-					    COALESCE(SUM(fi.size), 0)::BIGINT AS bytes
-					FROM file_info fi
-					    LEFT JOIN mime m ON fi.mime_id = m.mime_id
-					WHERE fi.cluster_id = $1
-					GROUP BY
-					    m.name
-					ORDER BY
-					    bytes DESC
-				)SQL",
-				std::move( mime_bindings ) )
-			.rows< std::optional< std::string >, std::int64_t, std::int64_t >()
+			.rows< ClusterID, std::int64_t, std::int64_t, std::optional< std::string >, std::int64_t, std::int64_t >()
 	};
 
-	auto available { std::numeric_limits< std::int64_t >::max() };
-	if ( size_limit != 0 ) available = size_used >= size_limit ? 0 : size_limit - size_used;
+	response.reserve( clusters.size() );
+	for ( const auto& [ id, size_used, file_count, mime, count, bytes ] : rows )
+	{
+		if ( response.empty() || response.back().cluster_id != id )
+		{
+			// ClusterManager lists configurations in ID order, and the query only returns requested IDs.
+			const auto cluster { std::ranges::lower_bound( clusters, id, {}, &filesystem::ClusterInfo::id ) };
+			const auto size_limit { cluster->size_limit };
+			auto available { std::numeric_limits< std::int64_t >::max() };
+			if ( size_limit != 0 ) available = size_used >= size_limit ? 0 : size_limit - size_used;
 
-	ClusterInfoResponse result { cluster_id, read_only,    cluster_name, { size_used, size_limit, available },
-	                             file_count, ratio_number, folder_path,  {} };
-	result.by_mime.reserve( mime_rows.size() );
-	for ( const auto& [ mime, count, bytes ] : mime_rows ) result.by_mime.push_back( { mime, count, bytes } );
+			const auto path { cluster->path.string() };
+			response.push_back(
+				{ id,
+				  cluster->read_only,
+				  cluster->name.value_or( path ),
+				  { size_used, size_limit, available },
+				  file_count,
+				  cluster->ratio,
+				  path,
+				  {} } );
+		}
 
-	co_return result;
+		// An empty cluster has a single outer-join row. Files without a MIME still count.
+		if ( count > 0 ) response.back().by_mime.push_back( { mime, count, bytes } );
+	}
+
+	co_return response;
+}
+
+static http::HTTPTask< std::optional< ClusterInfoResponse > > readClusterInfo(
+	const ClusterID cluster_id,
+	db::DBContext& db )
+{
+	const auto cluster { filesystem::ClusterManager::getInstance().find( cluster_id ) };
+	if ( !cluster ) co_return std::nullopt;
+
+	auto response { co_await readClusterStats( std::span { &*cluster, 1 }, db ) };
+	if ( response.empty() ) co_return std::nullopt;
+	co_return std::move( response.front() );
 }
 
 http::HTTPTask< http::JsonResult< ClusterInfoResponse > > clusterInfo( db::DBContext& db, http::RequestContext context )
@@ -236,17 +247,7 @@ http::HTTPTask< http::JsonResult< std::vector< ClusterInfoResponse > > > listClu
 	[[maybe_unused]] http::RequestContext context )
 {
 	const auto clusters { filesystem::ClusterManager::getInstance().list() };
-
-	std::vector< ClusterInfoResponse > response;
-	response.reserve( clusters.size() );
-	for ( const auto& cluster : clusters )
-	{
-		auto info { co_await readClusterInfo( cluster.id, db ) };
-		if ( !info ) continue;
-
-		response.push_back( std::move( *info ) );
-	}
-
+	auto response { co_await readClusterStats( clusters, db ) };
 	co_return http::JsonResponse< std::vector< ClusterInfoResponse > > { std::move( response ) };
 }
 
