@@ -116,22 +116,21 @@ async function locateDownload(file: File): Promise<DownloadLocation> {
 		throw new Error('MEGA servers returned an invalid download location, maybe caused by rate limit');
 
 	if (typeof response.s !== 'number') throw new Error('MEGA servers returned no file size');
+	if (!Number.isSafeInteger(response.s) || response.s < 0) throw new Error('MEGA servers returned an invalid file size');
 
 	return {url: response.g, size: response.s};
 }
 
 // Chunks grow by 128 KiB from 128 KiB up to maxChunkSize, as MEGAJS sizes them, so the first bytes arrive quickly.
-function chunkRanges(size: number, maxChunkSize: number): ChunkRange[] {
-	const ranges: ChunkRange[] = [];
+function* chunkRanges(size: number, maxChunkSize: number): Generator<ChunkRange> {
 	let chunkSize = Math.min(FIRST_CHUNK_SIZE, maxChunkSize);
 	let offset = 0;
 	while (offset < size) {
 		const last = Math.min(size, offset + chunkSize) - 1;
-		ranges.push([offset, last]);
+		yield [offset, last];
 		offset = last + 1;
 		chunkSize = Math.min(chunkSize + CHUNK_SIZE_STEP, maxChunkSize);
 	}
-	return ranges;
 }
 
 async function fetchChunkOnce(file: File, location: DownloadLocation, [first, last]: ChunkRange): Promise<Uint8Array> {
@@ -179,13 +178,16 @@ async function downloadChunks(
 ): Promise<void> {
 	const ranges = chunkRanges(location.size, context.maxChunkSize);
 	const window: Promise<Uint8Array>[] = [];
-	let started = 0;
-	while (started < ranges.length && window.length < context.connections)
-		window.push(startChunk(file, location, ranges[started++]!, context.session));
+	while (window.length < context.connections) {
+		const next = ranges.next();
+		if (next.done) break;
+		window.push(startChunk(file, location, next.value, context.session));
+	}
 
 	while (window.length > 0) {
 		const ciphertext = await window.shift()!;
-		if (started < ranges.length) window.push(startChunk(file, location, ranges[started++]!, context.session));
+		const next = ranges.next();
+		if (!next.done) window.push(startChunk(file, location, next.value, context.session));
 
 		const plaintext = await decryption.decrypt(ciphertext);
 		const writeSize = 1024 * 1024;

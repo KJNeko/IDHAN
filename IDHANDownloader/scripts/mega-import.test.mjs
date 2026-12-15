@@ -16,6 +16,73 @@ const fixture = JSON.parse(fs.readFileSync(new URL('../tests/fixtures/mega-downl
 
 const {default: Mega} = await import(moduleUrl);
 
+function download(size, fetchRange, onImport) {
+    const host = {
+        options: {maxConnections: 2, maxChunkSize: 8},
+        async fetch(url) {
+            if (url.startsWith('https://g.api.mega.co.nz/')) {
+                return Response.json([{at: fixture.at, s: size, g: 'https://download.test/file'}]);
+            }
+            return fetchRange(new URL(url).pathname.split('/').at(-1));
+        },
+        import: onImport,
+    };
+    const url = `https://mega.nz/file/example#${fixture.key}`;
+    return new Mega(host).shared({url, domain: 'https://mega.nz', params: {}}, host);
+}
+
+test('MEGA rejects invalid sizes before staging a download', async t => {
+    const before = globalThis.idhan;
+    t.after(() => {
+        globalThis.idhan = before;
+    });
+    const createFile = t.mock.fn();
+    globalThis.idhan = {createFile};
+    for (const size of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+        await assert.rejects(download(size), /invalid file size/);
+    }
+    assert.equal(createFile.mock.callCount(), 0);
+});
+
+test('MEGA refills a two-chunk window and writes out-of-order responses in byte order', async t => {
+    const before = globalThis.idhan;
+    t.after(() => {
+        globalThis.idhan = before;
+    });
+    const chunks = [];
+    globalThis.idhan = {
+        async createFile() {
+            return {
+                writable: {
+                    async write(chunk) {
+                        chunks.push(Buffer.from(chunk));
+                    },
+                    async abort() {
+                    },
+                }
+            };
+        },
+    };
+    const requests = [];
+    let requestsBeforeFirstResponse;
+    const imported = t.mock.fn();
+    const run = download(fixture.bytes.length, range => {
+        requests.push(range);
+        const [start, end] = range.split('-').map(Number);
+        const response = new Response(Uint8Array.from(fixture.bytes.slice(start, end + 1)));
+        if (start === 0) return new Promise(resolve => setImmediate(() => {
+            requestsBeforeFirstResponse = requests.slice();
+            resolve(response);
+        }));
+        return response;
+    }, imported);
+    await run;
+    assert.deepEqual(requestsBeforeFirstResponse, ['0-7', '8-15']);
+    assert.deepEqual(requests, ['0-7', '8-15', '16-23', '24-26']);
+    assert.equal(Buffer.concat(chunks).toString(), fixture.text);
+    assert.equal(imported.mock.callCount(), 1);
+});
+
 for (const scenario of ['folder', 'multiple failures', 'single file', 'corrupt file', 'storage failure']) {
     test(`MEGA import rejection: ${scenario}`, async t => {
         const folder = structuredClone(fixture.folderResponse);
