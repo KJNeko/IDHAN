@@ -27,7 +27,7 @@
 #include "db/downloaderCookies.hpp"
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
-#include "db/urlTypes.hpp"
+#include "helpers.hpp"
 #include "hyapi/constants/header-names.hpp"
 #include "hyapi/constants/hydrus_version.hpp"
 #include "hyapi/services/Services.hpp"
@@ -44,7 +44,6 @@
 #include "search/SearchQuery.hpp"
 #include "tags.hpp"
 #include "thumbnail.hpp"
-#include "urls/UrlDomain.hpp"
 #include "urls/UrlNormalization.hpp"
 
 namespace idhan::httpapi
@@ -592,57 +591,6 @@ static http::HTTPTask< http::Response > searchFiles(
 			400, "Unable to extract record ids: None of the expected hydrus `files` json members were identified" ) );
 }
 
-[[nodiscard]] static http::HTTPTask< std::expected< UrlID, http::Response > > findOrCreateHydrusUrl(
-	db::DBContext& db,
-	const std::string& url )
-{
-	db::DBBindings find_bindings {};
-	find_bindings.bind( url );
-	const auto existing {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    url_id
-					FROM urls
-					WHERE url = $1
-				)SQL",
-					 std::move( find_bindings ) )
-				 .rows< UrlID >()
-	};
-	if ( !existing.empty() ) co_return std::get< 0 >( existing.row( 0 ) );
-
-	db::DBBindings insert_bindings {};
-	insert_bindings.bind( url );
-	insert_bindings.bind( helpers::extractDomain( url ) );
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					WITH domain AS (
-					    INSERT INTO url_domains (url_domain)
-					    VALUES ($2)
-					    ON CONFLICT (url_domain) DO SELECT
-					    RETURNING url_domain_id
-					)
-					INSERT INTO urls (url, url_domain_id)
-					SELECT $1, url_domain_id FROM domain
-					ON CONFLICT (url) DO SELECT
-					RETURNING url_id
-				)SQL",
-				std::move( insert_bindings ) )
-			.rows< UrlID >()
-	};
-
-	if ( rows.empty() )
-		co_return std::unexpected(
-			http::Response::error( 500, std::format( "Was unable to create or find url {}", url ) ) );
-
-	co_return std::get< 0 >( rows.row( 0 ) );
-}
-
 static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::RequestContext context )
 {
 	auto body_e { readValidatedJsonBody( context ) };
@@ -661,7 +609,8 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 
 	auto records_e { co_await extractRecordIDsFromFilesJson( db, root ) };
 	if ( !records_e ) co_return std::move( records_e.error() );
-	const auto& records { *records_e };
+	auto& records { *records_e };
+	deduplicateIds( records );
 
 	std::vector< std::string > urls_to_add {};
 	std::vector< std::string > urls_to_delete {};
@@ -714,32 +663,7 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 		co_return http::Response::error( helpers::httpStatus( error ), error.message );
 	}
 
-	const auto& normalized_add { normalized_add_e.value() };
-	for ( const auto& [ url, type ] : normalized_add )
-	{
-		auto url_id_e { co_await findOrCreateHydrusUrl( db, url ) };
-		if ( !url_id_e ) co_return std::move( url_id_e.error() );
-
-		for ( const auto record_id : records )
-		{
-			db::DBBindings bindings {};
-			bindings.bind( record_id );
-			bindings.bind( *url_id_e );
-			co_await db
-				.query(
-					//language=postgresql
-					R"SQL(
-						INSERT INTO url_mappings (record_id, url_id)
-						    VALUES ($1, $2)
-						ON CONFLICT
-						    DO NOTHING
-					)SQL",
-					std::move( bindings ) )
-				.result();
-		}
-	}
-
-	co_await db::applyUrlTypes( db, normalized_add );
+	co_await mapRecordUrls( db, records, *normalized_add_e );
 
 	auto& delete_spellings { delete_spellings_e.value() };
 	if ( !delete_spellings.empty() )
