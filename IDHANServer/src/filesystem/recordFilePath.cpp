@@ -9,9 +9,9 @@
 #include "PathHelpers.hpp"
 #include "clusters/clusterIdentity.hpp"
 #include "db/fileInfo.hpp"
-#include "idhan/io/IOUring.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/io/IOUring.hpp"
 
 namespace idhan::filesystem
 {
@@ -34,7 +34,7 @@ runtime::Task< std::expected< std::optional< VerifiedRecordPath >, std::string >
 
 	const auto& [ cluster_id, hash_bytes, extension ] { rows.row( 0 ) };
 	auto cluster { co_await openCluster( db, cluster_id ) };
-	if ( !cluster ) co_return std::unexpected( cluster.error() );
+	if ( !cluster ) co_return std::unexpected( std::move( cluster.error() ) );
 
 	co_return std::optional< VerifiedRecordPath > {
 		std::in_place,
@@ -50,9 +50,7 @@ runtime::Task< std::expected< std::optional< VerifiedRecordPath >, std::string >
 	const MissingRecordPolicy missing )
 {
 	auto resolved { co_await findRecordFilePath( db, record_id ) };
-	if ( !resolved ) co_return std::unexpected( resolved.error() );
-
-	if ( !*resolved ) co_return std::optional< VerifiedRecordPath > {};
+	if ( !resolved || !*resolved ) co_return resolved;
 
 	auto& location { **resolved };
 	const auto status_e { co_await IOUring::getInstance().fileStatus( location.path() ) };
@@ -83,7 +81,7 @@ runtime::Task< std::expected< std::optional< VerifiedRecordPath >, std::string >
 		co_return std::optional< VerifiedRecordPath > {};
 	}
 
-	co_return std::move( *resolved );
+	co_return resolved;
 }
 
 } // namespace idhan::filesystem
