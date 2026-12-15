@@ -3,7 +3,7 @@ ALTER TABLE session_urls_status
 
 -- The followed URL index excludes work without URLs. Traverse all children, including those
 -- created by retries after a newer root was submitted to the same session.
-CREATE INDEX session_urls_status_parent_idx ON session_urls_status (parent_id) WHERE parent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS session_urls_status_parent_idx ON session_urls_status (parent_id) WHERE parent_id IS NOT NULL;
 
 WITH RECURSIVE ancestry (session_id, session_url_id, root_id) AS (SELECT session_id, session_url_id, session_url_id
                                                                   FROM session_urls_status
