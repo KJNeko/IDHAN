@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "db/LookupCaches.hpp"
+#include "helpers.hpp"
 
 namespace idhan::httpapi
 {
@@ -168,9 +169,7 @@ runtime::Task< std::expected< void, http::Response > > validateRelationshipIds(
 		co_return std::unexpected(
 			http::Response::error( 404, std::format( "Tag domain {} does not exist", tag_domain_id ) ) );
 
-	std::ranges::sort( tag_ids );
-	const auto duplicates { std::ranges::unique( tag_ids ) };
-	tag_ids.erase( duplicates.begin(), duplicates.end() );
+	deduplicateIds( tag_ids );
 
 	db::DBBindings bindings {};
 	bindings.bind( tag_ids );

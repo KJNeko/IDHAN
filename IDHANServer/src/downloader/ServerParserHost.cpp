@@ -19,6 +19,7 @@
 #include "filesystem/recordFilePath.hpp"
 #include "httpapi/DownloaderStateFeed.hpp"
 #include "httpapi/ImportBody.hpp"
+#include "httpapi/helpers.hpp"
 #include "httpapi/records.hpp"
 #include "httpapi/tagHelpers.hpp"
 #include "idhan/db/DBContext.hpp"
@@ -147,7 +148,9 @@ static runtime::Task<> associateTags(
 	auto ids_e { co_await httpapi::createTagsFromPairs( std::move( pairs ), db ) };
 	if ( !ids_e.has_value() ) throw std::runtime_error { "Could not create downloaded file tags" };
 
-	const auto& ids { *ids_e };
+	auto& ids { *ids_e };
+	httpapi::deduplicateIds( ids );
+
 	const auto tag_domain { co_await httpapi::ensureTagDomain( domain, db ) };
 	if ( !tag_domain ) throw std::runtime_error { "Could not create downloaded file tag domain: " + domain };
 

@@ -246,6 +246,7 @@ static runtime::Task< std::expected< std::vector< TagID >, http::Response > > re
 			co_return std::unexpected(
 				http::Response::error( 400, std::format( "Tag ID was not valid. Must be tag_id > 0; Was {}", id ) ) );
 
+	deduplicateIds( ids );
 	co_return ids;
 }
 
@@ -307,6 +308,8 @@ static runtime::Task< std::expected< void, http::Response > > addTagsToRecords(
 	db::DBContext& db )
 {
 	if ( record_ids.empty() || tag_ids.empty() ) co_return {};
+
+	deduplicateIds( record_ids );
 
 	try
 	{
