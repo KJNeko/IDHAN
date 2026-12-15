@@ -29,19 +29,21 @@ share a transaction connection; explicitly await `commit()` or `rollback()`.
 Callers control transaction policy. Await `DBContext::drain()` during shutdown.
 
 `DBConfig` controls normal and transaction connection counts, reactor threads,
-statement timeout, and query diagnostics. `DBBindings.hpp`, `DBResult.hpp`, and
+statement timeout, and slow-query logging. Queries use `PQsendQueryParams`.
+The public fields `prepare`, `request_id`, and `log_secrets` are currently unused. `DBBindings.hpp`, `DBResult.hpp`, and
 their `detail/` headers define codecs and typed row access.
 
-## Tests
+## Shutdown and failures
 
-```sh
-cmake --build build/debug --target IDHANDbTests
-./build/debug/bin/IDHANDbTests '[db][decode]'
-./build/debug/bin/IDHANDbTests '[postgres]'
-```
+Finish transactions before awaiting `DBContext::drain()`. Shutdown stops accepting
+new work, waits for queued operations, and closes PostgreSQL sessions. A query
+created on a transaction must start before commit or rollback begins.
 
-PostgreSQL integration tests require a running database. The connection tests in
-`test/ManagementConnection.cpp` accept `IDHAN_PQ_TEST_CONNINFO`; transaction and
-codec tests use `DBConfig` defaults. These tests exercise database connections,
-transactions, diagnostics, and typed codecs. The connection tests also exercise
-management-role connections directly through `DBConnection`.
+A transport failure fails pending operations on that connection. The pool skips
+failed connections and does not reconnect or retry statements automatically.
+
+## Build
+
+With `BUILD_IDHAN_SERVER` enabled, build the library using
+`cmake --build build/debug --target IDHANDb`. For server integration tests,
+see [the API test guide](../tests/api/README.md).
