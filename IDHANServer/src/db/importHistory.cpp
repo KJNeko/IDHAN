@@ -42,7 +42,8 @@ runtime::Task< std::vector< ImportHistoryDay > > importHistory(
 					deleted AS (
 					    SELECT
 					        deleted_day AS day,
-					        COUNT(*) AS deleted
+					        COUNT(*) AS deleted,
+					        SUM(size) AS deleted_size
 					    FROM shifted
 					    WHERE deleted_day IS NOT NULL
 					    GROUP BY deleted_day
@@ -52,7 +53,8 @@ runtime::Task< std::vector< ImportHistoryDay > > importHistory(
 					        day,
 					        COALESCE(imported.imported, 0) AS imported,
 					        COALESCE(imported.imported_size, 0) AS imported_size,
-					        COALESCE(deleted.deleted, 0) AS deleted
+					        COALESCE(deleted.deleted, 0) AS deleted,
+					        COALESCE(deleted.deleted_size, 0) AS deleted_size
 					    FROM imported
 					        FULL JOIN deleted USING (day)
 					),
@@ -62,7 +64,8 @@ runtime::Task< std::vector< ImportHistoryDay > > importHistory(
 					        imported,
 					        imported_size,
 					        deleted,
-					        SUM(imported - deleted) OVER (ORDER BY day) AS total
+					        SUM(imported - deleted) OVER (ORDER BY day) AS total,
+					        SUM(imported_size - deleted_size) OVER (ORDER BY day) AS total_size
 					    FROM days
 					)
 					SELECT
@@ -70,21 +73,22 @@ runtime::Task< std::vector< ImportHistoryDay > > importHistory(
 					    imported::bigint,
 					    imported_size::bigint,
 					    deleted::bigint,
-					    total::bigint
+					    total::bigint,
+					    total_size::bigint
 					FROM totals
 					WHERE ($2::date IS NULL OR day >= $2::date)
 					    AND ($3::date IS NULL OR day <= $3::date)
 					ORDER BY day
 				)SQL",
 				std::move( bindings ) )
-			.rows< std::string, std::int64_t, std::int64_t, std::int64_t, std::int64_t >()
+			.rows< std::string, std::int64_t, std::int64_t, std::int64_t, std::int64_t, std::int64_t >()
 	};
 
 	std::vector< ImportHistoryDay > days {};
 	days.reserve( rows.size() );
 
-	for ( const auto& [ day, imported, imported_size, deleted, total ] : rows )
-		days.emplace_back( day, imported, imported_size, deleted, total );
+	for ( const auto& [ day, imported, imported_size, deleted, total, total_size ] : rows )
+		days.emplace_back( day, imported, imported_size, deleted, total, total_size );
 
 	co_return days;
 }

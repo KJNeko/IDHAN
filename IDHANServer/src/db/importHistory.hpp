@@ -19,6 +19,7 @@ struct ImportHistoryDay
 	std::int64_t imported_size;
 	std::int64_t deleted;
 	std::int64_t total;
+	std::int64_t total_size;
 };
 
 [[nodiscard]] runtime::Task< std::vector< ImportHistoryDay > > importHistory(

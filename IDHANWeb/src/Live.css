@@ -1,0 +1,90 @@
+.worker-stats {
+    border-bottom: 1px solid var(--line);
+    padding: 4px 0 6px;
+}
+
+.worker-stats span {
+    border-left: 1px solid var(--line);
+    padding: 0 5px;
+    color: var(--muted);
+}
+
+.worker-stats span b,
+.session-table .running,
+.log-table .info {
+    color: var(--accent);
+}
+
+.session-table,
+.log-table {
+    overflow: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.session-table table,
+.log-table table {
+    width: 100%;
+}
+
+.session-table th,
+.session-table td:not(.session-text, [colspan]) {
+    white-space: nowrap;
+}
+
+.session-table .session-number {
+    text-align: right;
+}
+
+.session-table .session-text {
+    min-width: 26ch;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+.session-table button {
+    min-height: 20px;
+    height: 20px;
+    white-space: nowrap;
+}
+
+.session-items {
+    padding: 2px 4px 2px 16px;
+    border-left: 2px solid var(--accent);
+}
+
+.session-items .row:first-child,
+.log-table {
+    margin-bottom: 4px;
+}
+
+.session-table .failed,
+.log-table :is(.error, .critical) {
+    color: #ff928a;
+}
+
+.log-table {
+    margin-top: 5px;
+}
+
+.log-table td {
+    font: 12px/16px ui-monospace,
+    monospace;
+    vertical-align: top;
+    padding: 2px 5px;
+    white-space: nowrap;
+}
+
+.log-table td:last-child {
+    width: 100%;
+    min-width: 175px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.log-table td:is(:first-child, :nth-child(3)) {
+    color: var(--muted);
+}
+
+.log-table .warning {
+    color: #ffcd85;
+}

@@ -171,6 +171,8 @@ Pass a browser File, Blob or ArrayBuffer. Use `force_import: true` only for an i
   timestamp per hash, splits requests at 10,000 entries and totals the updated count. If a later request
   fails or is cancelled, earlier updates remain committed. Retrying the same timestamps is safe.
 - `importHistory({from, to})` lists daily statistics using the local UTC offset by default.
+  `total_size` is the end-of-day stored byte count after deletions, including activity before `from`. Older servers omit
+  it.
 
 ## Subscriptions and native media
 

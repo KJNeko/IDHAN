@@ -1,0 +1,64 @@
+.subscriptions .subscription-group {
+    background: var(--panel);
+    border-block: 1px solid var(--line);
+    padding: 3px;
+}
+
+.subscriptions .subscription-group small {
+    margin-right: auto;
+}
+
+.subscriptions .subscription-entry,
+.subscriptions .row + .row {
+    margin: 4px 0;
+}
+
+.subscriptions .subscription-fields {
+    display: grid;
+    gap: 4px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+    margin-bottom: 4px;
+}
+
+.subscriptions .subscription-fields label {
+    display: block;
+}
+
+.subscriptions .subscription-fields input {
+    display: block;
+    width: 100%;
+}
+
+.subscriptions .subscription-scroll {
+    overflow-x: auto;
+}
+
+.subscriptions table {
+    min-width: 700px;
+    font-variant-numeric: tabular-nums;
+}
+
+.subscriptions td {
+    white-space: nowrap;
+}
+
+.subscriptions td:nth-child(2),
+.subscriptions td:first-child,
+.subscriptions td[colspan] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.subscriptions td:nth-child(2) {
+    width: 30%;
+}
+
+.subscriptions td button {
+    min-height: 21px;
+    padding: 1px 6px;
+}
+
+.subscriptions button[aria-pressed='true'] {
+    border-color: var(--accent);
+    color: var(--accent);
+}

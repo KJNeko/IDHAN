@@ -147,7 +147,7 @@ export class IDHANLibrary {
 	public importHistory(options: ImportHistoryOptions = {}): Promise<ImportHistoryResponse> {
 		const utc_offset_minutes = options.utc_offset_minutes ?? -new Date().getTimezoneOffset();
 		return this.#http.json('/records/stats/imports' + query({...options, utc_offset_minutes}), {}, {
-			keys: ['imported', 'imported_size', 'deleted', 'total']
+			keys: ['imported', 'imported_size', 'deleted', 'total', 'total_size']
 		});
 	}
 }

@@ -1,192 +1,136 @@
-import {StrictMode, useCallback, useSyncExternalStore} from 'react';
+import {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {
-	IDHANClient,
-	type DownloadSessionState,
-	type EventStore,
-	type SessionItem,
-	type SubscriptionGroupState
-} from "@idhan/client";
+import {IDHANClient, IDHANLibrary} from '@idhan/client';
+import {Archive, message, pages, useLoad, type Page} from './ui';
+import {Gallery, Tags} from './Gallery';
+import {Viewer} from './Viewer';
+import {Tools} from './Tools';
+import './style.css';
 
-const root = document.getElementById('root');
-if (!root) throw new Error('#root missing from index.html');
-
-
-let testing_key = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
-const host = import.meta.env.IDHAN_DEV_TARGET ?? 'http://127.0.0.1:16609';
-
-let client = new IDHANClient({host, api_key: testing_key});
-
-const version = await client.version();
-const auth = await client.event_stream.ready;
-
-client.log.subscribe("info");
-
-const {subscriptions, sessions, workers} = client;
-
-function useStore(store: EventStore<any>) {
-	const subscribe = useCallback((listener: () => void) => store.onChange(listener), [store]);
-	useSyncExternalStore(subscribe, () => store.version);
-}
-
-function sorted<T extends { id: number }>(entries: Record<string, T>): T[] {
-	return Object.values(entries).sort((a, b) => a.id - b.id);
-}
-
-function Raw({value}: { value: unknown }) {
-	return <code>{JSON.stringify(value)}</code>;
-}
-
-function report(promise: Promise<void>) {
-	promise.catch(error => console.error(error));
-}
-
-function GroupNode({group}: { group: SubscriptionGroupState }) {
-	const id = group.id;
-	const watched = subscriptions.isWatchingGroup(id);
-
+function App() {
+	const [client, connect] = useState<IDHANClient>();
+	const [error, setError] = useState('');
+	const [busy, setBusy] = useState(false);
+	const [show, toggle] = useState(false);
+	useEffect(() => () => client?.close(), [client]);
+	if (client) return <Workspace client={client} exit={() => connect(undefined)}/>;
 	return (
-		<li>
-			<label>
-				<input type="checkbox" checked={watched}
-					   onChange={event => report(subscriptions.watchGroup(id, event.target.checked))}/>
-				<Raw value={{...group, subscriptions: undefined}}/>
-			</label>
-			{watched && (
-				<ul>
-					{sorted(group.subscriptions).map(subscription => <li key={subscription.id}><Raw
-						value={subscription}/></li>)}
-				</ul>
-			)}
-		</li>
+		<div className="login">
+			<form
+				onSubmit={async (e) => {
+					e.preventDefault();
+					const options = {
+						host: location.origin,
+						api_key: String(new FormData(e.currentTarget).get('key')).trim(),
+					};
+					setBusy(true);
+					setError('');
+					try {
+						if (!(await new IDHANLibrary(options).verifyAuthentication()).authenticated)
+							throw Error('Check your API key and try again.');
+						connect(new IDHANClient(options));
+					} catch (e) {
+						setError(message(e));
+					} finally {
+						setBusy(false);
+					}
+				}}
+			>
+				<h1>IDHAN</h1>
+				<div className="credentials">
+					<label>Server</label>
+					<code>{location.host}</code>
+					<label htmlFor="key">API key</label>
+					<div className="row">
+						<input
+							id="key"
+							name="key"
+							type={show ? 'text' : 'password'}
+							placeholder="Optional"
+							autoComplete="off"
+						/>
+						<button type="button" onClick={() => toggle(!show)}>
+							{show ? 'Hide' : 'Show'}
+						</button>
+					</div>
+				</div>
+				{error && <p role="alert">{error}</p>}
+				<footer>
+					<button className="primary" disabled={busy}>
+						{busy ? 'Connecting…' : 'Connect'}
+					</button>
+				</footer>
+			</form>
+		</div>
 	);
 }
 
-function SubscriptionTree() {
-	useStore(subscriptions);
+function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
+	const [page, setPage] = useState<Page>('Library');
 
-	return (
-		<ul>
-			<li>
-				<label>
-					<input type="checkbox" checked={subscriptions.isWatchingGroupList()}
-						   onChange={event => report(subscriptions.watchGroupList(event.target.checked))}/>
-					Subscription groups
-				</label>
-				<label>
-					<input type="checkbox" checked={subscriptions.isWatchingCounts()}
-						   onChange={event => report(subscriptions.watchCounts(event.target.checked))}/>
-					Counts only
-				</label>
-				<ul>
-					{sorted(subscriptions.groups).map(group => <GroupNode key={group.id} group={group}/>)}
-				</ul>
-			</li>
-		</ul>
-	);
-}
+	const [query, setQuery] = useState('');
+	const [rev, reload] = useState(0);
+	const [id, view] = useState<number>();
+	const [ids, sequence] = useState<number[]>([]);
+	const domains = useLoad(String(rev), (s) => client.tagDomains(s));
+	const version = useLoad('', () => client.version());
 
-function ItemNode({item, children}: { item: SessionItem, children: Map<number | null, SessionItem[]> }) {
-	return (
-		<li>
-			<Raw value={item}/>
-			{children.has(item.id) && (
-				<ul>
-					{children.get(item.id)!.map(child => <ItemNode key={child.id} item={child} children={children}/>)}
-				</ul>
-			)}
-		</li>
-	);
-}
-
-function ItemTree({items}: { items: Record<string, SessionItem> }) {
-	const children = new Map<number | null, SessionItem[]>();
-	for (const item of sorted(items)) {
-		const has_parent = item.parent_id !== undefined && item.parent_id !== null && items[item.parent_id] !== undefined;
-		const parent = has_parent ? item.parent_id! : null;
-		const siblings = children.get(parent) ?? [];
-		siblings.push(item);
-		children.set(parent, siblings);
+	function go(p: Page) {
+		view(undefined);
+		setPage(p);
+		window.scrollTo(0, 0);
 	}
 
+	function search(text: string) {
+		setQuery(text);
+		go('Library');
+		reload((r) => r + 1);
+	}
 	return (
-		<ul>
-			{(children.get(null) ?? []).map(root => <ItemNode key={root.id} item={root} children={children}/>)}
-		</ul>
+		<Archive.Provider
+			value={{
+				client,
+				domains: domains.data ?? [],
+				open: view,
+				search,
+				refresh: () => reload((r) => r + 1),
+			}}
+		>
+			<header className="menubar">
+				<strong>IDHAN</strong>
+				<nav aria-label="Workspace">
+					{pages.map((p) => (
+						<button key={p} aria-current={page === p ? 'page' : undefined} onClick={() => go(p)}>
+							{p}
+						</button>
+					))}
+				</nav>
+				<button onClick={() => reload((r) => r + 1)}>Refresh</button>
+				<button onClick={exit}>Sign out</button>
+			</header>
+			<main aria-label={page}>
+				{domains.error && <p role="alert">Tag domains unavailable · {domains.error}</p>}
+				{page === 'Library' ? (
+					<Gallery query={query} rev={rev} sequence={sequence}/>
+				) : page === 'Tags' ? (
+					<Tags/>
+				) : (
+					<Tools page={page} rev={rev}/>
+				)}
+			</main>
+			<footer className="statusbar">
+				<span>{location.host}</span>
+				<span>{version.data?.idhan_server_version.string}</span>
+				{import.meta.env.VITE_TEST_MEDIA === 'true' && (
+					<span className="test">Test images · Changes affect the server</span>
+				)}
+				<span>{page}</span>
+			</footer>
+			{id !== undefined && (
+				<Viewer key={id} id={id} ids={page === 'Library' ? ids : []} close={() => view(undefined)}/>
+			)}
+		</Archive.Provider>
 	);
 }
 
-function SessionNode({session}: { session: DownloadSessionState }) {
-	const id = session.id;
-
-	return (
-		<li>
-			<label>
-				<input type="checkbox" checked={sessions.isWatchingItems(id)}
-					   onChange={event => report(sessions.watchItems(id, event.target.checked))}/>
-				<Raw value={{...session, items: undefined}}/>
-			</label>
-			{Object.keys(session.items).length > 0 && <ItemTree items={session.items}/>}
-		</li>
-	);
-}
-
-function SessionTree() {
-	useStore(sessions);
-
-	return (
-		<ul>
-			<li>
-				<label>
-					<input type="checkbox" checked={sessions.isWatchingList()}
-						   onChange={event => report(sessions.watchList(event.target.checked))}/>
-					Download sessions
-				</label>
-				<label>
-					<input type="checkbox" checked={sessions.isWatchingCounts()}
-						   onChange={event => report(sessions.watchCounts(event.target.checked))}/>
-					Counts only
-				</label>
-				<label>
-					<input type="checkbox" checked={sessions.isWatchingItems()}
-						   onChange={event => report(sessions.watchItems(undefined, event.target.checked))}/>
-					Items of all sessions
-				</label>
-				<ul>
-					{sorted(sessions.sessions).map(session => <SessionNode key={session.id} session={session}/>)}
-				</ul>
-			</li>
-		</ul>
-	);
-}
-
-function WorkerPanel() {
-	useStore(workers);
-
-	return (
-		<ul>
-			<li>
-				<label>
-					<input type="checkbox" checked={workers.isWatching()}
-						   onChange={event => report(workers.watch(event.target.checked))}/>
-					Worker stats
-				</label>
-				{workers.stats && <pre>{JSON.stringify(workers.stats, null, 2)}</pre>}
-			</li>
-		</ul>
-	);
-}
-
-createRoot(root).render(
-	<StrictMode>
-		Host: {host}
-		<br/>
-		Version: {JSON.stringify(version)}
-		<br/>
-		Session: {auth.authed ? auth.session_id : 'invalid auth'}
-		<br/>
-		<SubscriptionTree/>
-		<SessionTree/>
-		<WorkerPanel/>
-	</StrictMode>,
-);
+createRoot(document.getElementById('root')!).render(<App/>);

@@ -28,6 +28,8 @@ export interface ImportHistoryDay {
 	imported_size: bigint;
 	deleted: bigint;
 	total: bigint;
+	/** Net stored bytes at day end. Absent on older servers. */
+	total_size?: bigint;
 }
 
 export interface ImportHistoryResponse {

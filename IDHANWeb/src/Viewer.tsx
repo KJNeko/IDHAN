@@ -1,0 +1,501 @@
+import {useEffect, useRef, useState} from 'react';
+import type {IDHANRecord, RecordInfo} from '@idhan/client';
+import {Action, bytes, message, Status, TagEditor, useArchive, useLoad} from './ui';
+import './Viewer.css';
+import landscape from './landscape.svg';
+
+const testMedia = import.meta.env.VITE_TEST_MEDIA === 'true';
+
+export function Media({
+						  id,
+						  preview = false,
+						  original = false,
+						  type,
+					  }: {
+	id: number;
+	preview?: boolean;
+	original?: boolean;
+	type?: string;
+}) {
+	const {client} = useArchive();
+	const container = useRef<HTMLSpanElement>(null);
+	const [visible, show] = useState(preview);
+	const [url, setURL] = useState('');
+	const [error, fail] = useState('');
+	useEffect(() => {
+		if (visible || !container.current) return;
+		const observer = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((item) => item.isIntersecting)) show(true);
+			},
+			{rootMargin: '200px'},
+		);
+		observer.observe(container.current);
+		return () => observer.disconnect();
+	}, [visible]);
+	useEffect(() => {
+		if (testMedia || !visible) return;
+		const record = client.record(id);
+		const controller = new AbortController();
+		const {signal} = controller;
+		let src = '';
+		setURL('');
+		fail('');
+		const request = original
+			? record.file({}, signal).then((res) => res.blob())
+			: record.thumbnail({size: preview ? 1280 : 320}, signal);
+		request.then(
+			(blob) => {
+				if (signal.aborted) return;
+				src = URL.createObjectURL(blob);
+				setURL(src);
+			},
+			(e) => {
+				if (!signal.aborted) fail(message(e));
+			},
+		);
+		return () => {
+			controller.abort();
+			if (src) URL.revokeObjectURL(src);
+		};
+	}, [client, id, original, preview, visible]);
+	const unsupported = () => fail('This browser cannot display the file.');
+	return (
+		<span ref={container} className="media">
+			{testMedia ? (
+				<img src={landscape} alt="Test landscape"/>
+			) : error ? (
+				<small title={error}>{preview ? error : 'No preview'}</small>
+			) : !url ? (
+				<small>…</small>
+			) : original && type === 'video' ? (
+				<video src={url} controls onError={unsupported}/>
+			) : original && type === 'audio' ? (
+				<audio src={url} controls onError={unsupported}/>
+			) : (
+				<img src={url} alt={'Record #' + id} onError={unsupported}/>
+			)}
+		</span>
+	);
+}
+
+function Sources({record, done}: { record: IDHANRecord; done: () => void }) {
+	const [note, write] = useState('');
+	const [url, edit] = useState('');
+	const [rev, refresh] = useState(0);
+	const notes = useLoad(String(rev), (s) => record.notes(s));
+	const urls = useLoad(String(rev), (s) => record.urls(s));
+	const reload = () => {
+		refresh((n) => n + 1);
+		done();
+	};
+	return (
+		<>
+			<h3>Notes</h3>
+			<Status error={notes.error} loading={!notes.data}/>
+			{notes.data?.map((n) => (
+				<div key={n.note_id} className="viewer-entry">
+					<p>{n.text}</p>
+					<Action
+						run={async () => {
+							if (confirm('Remove this note?')) {
+								await record.removeNote(n.note_id);
+								reload();
+							}
+						}}
+					>
+						Remove
+					</Action>
+				</div>
+			))}
+			<textarea value={note} placeholder="Write a note" rows={3} onChange={(e) => write(e.target.value)}/>
+			{note.trim() && (
+				<Action
+					run={async () => {
+						await record.addNote(note.trim());
+						write('');
+						reload();
+					}}
+				>
+					Add note
+				</Action>
+			)}
+			<h3>Source URLs</h3>
+			<Status error={urls.error} loading={!urls.data}/>
+			{urls.data?.map((link) => (
+				<div className="viewer-entry" key={link}>
+					{/^https?:\/\//i.test(link) ? (
+						<a href={link} rel="noreferrer" target="_blank">
+							{link}
+						</a>
+					) : (
+						<span>{link}</span>
+					)}
+					<Action
+						run={async () => {
+							if (confirm('Remove this source URL?')) {
+								await record.removeUrls([link]);
+								reload();
+							}
+						}}
+					>
+						Remove
+					</Action>
+				</div>
+			))}
+			<div className="row">
+				<input type="url" placeholder="https://…" value={url} onChange={(e) => edit(e.target.value)}/>
+				{url.trim() && (
+					<Action
+						run={async () => {
+							if (!URL.canParse(url) || !['http:', 'https:'].includes(new URL(url).protocol))
+								throw Error('Enter an HTTP or HTTPS link.');
+							await record.addUrls([url.trim()]);
+							edit('');
+							reload();
+						}}
+					>
+						Add URL
+					</Action>
+				)}
+			</div>
+		</>
+	);
+}
+
+function StoredTag({
+					   record,
+					   domain,
+					   id,
+					   done,
+				   }: {
+	record: IDHANRecord;
+	domain: number;
+	id: number;
+	done: () => void;
+}) {
+	const {client, domains, search} = useArchive();
+	const {data, error} = useLoad(String(id), (s) => client.tagInfo(id, s));
+	const name = data ? [data.namespace.text, data.subtag.text].filter(Boolean).join(':') : '#' + id;
+	const label = domains.find((d) => d.tag_domain_id === domain)?.domain_name ?? '#' + domain;
+	return (
+		<div className="viewer-entry">
+			<div>
+				<small>{label}</small>
+				<button disabled={!data} title={error ?? 'Search this tag'} onClick={() => search(name)}>
+					{name}
+				</button>
+			</div>
+			<Action
+				run={async () => {
+					if (confirm('Remove ' + name + ' from ' + label + ' on this record?')) {
+						await record.removeTags(domain, [id]);
+						done();
+					}
+				}}
+			>
+				Remove
+			</Action>
+		</div>
+	);
+}
+
+function StoredTags({record, done}: { record: IDHANRecord; done: () => void }) {
+	const [count, more] = useState(12);
+	const [rev, refresh] = useState(0);
+	const {data, error} = useLoad(String(rev), (s) => record.tags(s));
+	const tags = data?.flatMap((group) => group.tag_ids.map((id) => ({domain: group.tag_domain_id, id}))) ?? [];
+
+	function reload() {
+		refresh((n) => n + 1);
+		done();
+	}
+
+	return (
+		<>
+			<h3>Edit stored tags</h3>
+			<TagEditor ids={[record.id]} done={reload}/>
+			<Status error={error} loading={!data} empty={!tags.length && 'No stored tags'}/>
+			{tags.slice(0, count).map((tag) => (
+				<StoredTag key={tag.domain + '-' + tag.id} {...tag} record={record} done={reload}/>
+			))}
+			{count < tags.length && <button onClick={() => more(count + 12)}>Show more ({tags.length - count})</button>}
+		</>
+	);
+}
+
+function Related({record}: { record: IDHANRecord }) {
+	const {open} = useArchive();
+	const related = useLoad('', (s) => record.relationships(s));
+	const [distance, set] = useState(8);
+	const matches = useLoad(String(distance), (s) => record.similar({distance, limit: 24}, s));
+	return (
+		<>
+			<h3>Relationships</h3>
+			<Status
+				error={related.error}
+				loading={!related.data}
+				empty={!Object.values(related.data ?? {}).some((ids) => ids.length) && 'No relationships'}
+			/>
+			{related.data &&
+				Object.entries(related.data).map(
+					([name, ids]: [string, number[]]) =>
+						ids.length > 0 && (
+							<div key={name} className="row">
+								{name}
+								{ids.map((id) => (
+									<button key={id} onClick={() => open(id)}>
+										#{id}
+									</button>
+								))}
+							</div>
+						),
+				)}
+			<h3>Similar records</h3>
+			<label>
+				Maximum distance{' '}
+				<select value={distance} onChange={(e) => set(+e.target.value)}>
+					{[0, 2, 4, 8, 12, 16].map((n) => (
+						<option key={n}>{n}</option>
+					))}
+				</select>
+			</label>
+			<Status
+				error={matches.error}
+				loading={!matches.data}
+				empty={!matches.data?.results.length && 'No similar records'}
+			/>
+			<div className="viewer-matches">
+				{matches.data?.results.map(({record_id: id, distance}) => (
+					<button key={id} onClick={() => open(id)}>
+						<Media id={id}/>
+						<small>
+							#{id} · Δ {distance}
+						</small>
+					</button>
+				))}
+			</div>
+			{matches.data?.truncated && <small>Showing the first 24 matches</small>}
+		</>
+	);
+}
+
+function Info({
+				  data,
+				  record,
+				  done,
+				  close,
+			  }: {
+	data: RecordInfo;
+	record: IDHANRecord;
+	done: () => void;
+	close: () => void;
+}) {
+	const {search, refresh} = useArchive();
+	const [copied, set] = useState(false);
+	const {file, media, sha256, tags} = data;
+	const fields = [
+		['Format', file?.mimeType ?? file?.extension],
+		['Size', bytes(file?.sizeBytes)],
+		['Created', file?.createdAt?.toLocaleString()],
+		['Modified', file?.modifiedAt?.toLocaleString()],
+		['Archive IDs', data.archiveIds.join(', ')],
+		...Object.entries({...media, ...data.archive}),
+		...(data.parserFields ?? []),
+		...(data.otherFields ?? []),
+	];
+	return (
+		<>
+			<table aria-label="Record metadata">
+				<tbody>
+				{fields.map(
+					([key, value], i) =>
+						value !== undefined &&
+						value !== '' && (
+							<tr key={i}>
+								<th scope="row">{String(key).replace(/([a-z])([A-Z])/g, '$1 $2')}</th>
+								<td>{String(value)}</td>
+							</tr>
+						),
+				)}
+				<tr>
+					<th scope="row">SHA-256</th>
+					<td>
+						<code>{sha256}</code>
+					</td>
+				</tr>
+				</tbody>
+			</table>
+			<div className="row">
+				<Action
+					run={async () => {
+						await navigator.clipboard.writeText(sha256);
+						set(true);
+					}}
+				>
+					{copied ? 'Copied' : 'Copy hash'}
+				</Action>
+			</div>
+			<h3>Tags ({tags.length})</h3>
+			<div className="row viewer-tags">
+				{tags.map(({text, domain}, i) => (
+					<button title={domain} key={i} onClick={() => search(text)}>
+						{text}
+					</button>
+				))}
+			</div>
+			<h3>File actions</h3>
+			<div className="row">
+				<Action
+					run={async () => {
+						await record.scanMetadata();
+						done();
+					}}
+				>
+					Rescan metadata
+				</Action>
+				<Action
+					className="viewer-delete"
+					run={async () => {
+						if (
+							!confirm(
+								'Delete the stored file for record #' + record.id + '? This affects everyone using the archive.',
+							)
+						)
+							return;
+						if (!(await record.deleteFile()).deleted) throw Error('File was not deleted.');
+						refresh();
+						close();
+					}}
+				>
+					Delete file
+				</Action>
+			</div>
+		</>
+	);
+}
+
+export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () => void }) {
+	const {client, open, refresh} = useArchive();
+	const ref = useRef<HTMLDialogElement>(null);
+	const [original, set] = useState(false);
+	const [rev, reload] = useState(0);
+	const [tab, select] = useState('Details');
+	const record = client.record(id);
+	const {data, error} = useLoad(id + '-' + rev, (s) => record.info(s));
+	const type = data?.media?.type ?? data?.file?.mimeType?.split('/')[0];
+	const index = ids.indexOf(id);
+	const before = ids[index - 1];
+	const after = index >= 0 ? ids[index + 1] : undefined;
+
+	function done() {
+		reload((n) => n + 1);
+		refresh();
+	}
+
+	useEffect(() => {
+		const dialog = ref.current!;
+		dialog.showModal();
+		return () => dialog.close();
+	}, []);
+	return (
+		<dialog
+			className="viewer"
+			ref={ref}
+			aria-label={'Record #' + id}
+			onCancel={close}
+			onKeyDown={(e) => {
+				if ((e.target as HTMLElement).closest('input,textarea,select,video,audio')) return;
+				if (before && e.key === 'ArrowLeft') open(before);
+				if (after && e.key === 'ArrowRight') open(after);
+			}}
+		>
+			<div className="viewer-head row">
+				<b>Record #{id}</b>
+				{data?.file && (
+					<small className="viewer-summary">
+						{data.file.mimeType}
+						{data.media && 'width' in data.media && data.media.width + ' × ' + data.media.height}
+						{bytes(data.file.sizeBytes)}
+					</small>
+				)}
+				{index >= 0 && (
+					<>
+						<button
+							aria-label="Previous record"
+							title="Previous (←)"
+							disabled={!before}
+							onClick={() => before && open(before)}
+						>
+							←
+						</button>
+						<small>
+							{index + 1} / {ids.length}
+						</small>
+						<button
+							aria-label="Next record"
+							title="Next (→)"
+							disabled={!after}
+							onClick={() => after && open(after)}
+						>
+							→
+						</button>
+					</>
+				)}
+				<button aria-label="Close record" title="Close (Esc)" onClick={close}>
+					×
+				</button>
+			</div>
+			<div className="viewer-main">
+				<div className="viewer-stage">
+					<Media key={String(original)} id={id} preview original={original} type={type}/>
+					<div className="row">
+						{!testMedia && type && ['image', 'animation', 'video', 'audio'].includes(type) && (
+							<button onClick={() => set(!original)}>
+								{original ? 'Preview' : 'Load original · ' + bytes(data?.file?.sizeBytes)}
+							</button>
+						)}
+						{testMedia ? (
+							<small>Test image · Downloads disabled</small>
+						) : (
+							<Action
+								run={async () => {
+									const blob = await (await record.file({download: true})).blob();
+									const a = document.createElement('a');
+									a.href = URL.createObjectURL(blob);
+									a.download =
+										(data?.sha256 ?? String(id)) +
+										(data?.file?.extension ? '.' + data.file.extension.replace(/^\./, '') : '');
+									a.click();
+									setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+								}}
+							>
+								Download
+							</Action>
+						)}
+					</div>
+				</div>
+				<div className="viewer-panel">
+					<div className="row">
+						{['Details', 'Tags', 'Notes & links', 'Related'].map((name) => (
+							<button key={name} aria-pressed={name === tab} onClick={() => select(name)}>
+								{name}
+							</button>
+						))}
+					</div>
+					<div key={tab} className="viewer-scroll">
+						{tab === 'Details' && (
+							<>
+								<Status error={error} loading={!data}/>
+								{data && <Info data={data} record={record} done={done} close={close}/>}
+							</>
+						)}
+						{tab === 'Tags' && <StoredTags record={record} done={done}/>}
+						{tab === 'Notes & links' && <Sources record={record} done={done}/>}
+						{tab === 'Related' && <Related record={record}/>}
+					</div>
+				</div>
+			</div>
+		</dialog>
+	);
+}
