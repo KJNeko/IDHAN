@@ -155,6 +155,29 @@ def test_autocomplete_limit(api_client):
     assert response.status_code == 400, response.text
 
 
+def test_numeric_batch_preserves_record_tag_pairs(api_client, record, imported_record, isolated_tag_domain):
+    namespace = uuid4().hex
+    a, b, c, shared = create_ids(api_client, [{"namespace": namespace, "subtag": tag} for tag in "abcd"])
+    first, second = record["id"], imported_record["id"]
+    params = {"tag_domain_id": isolated_tag_domain}
+
+    def tags(record_id):
+        groups = json_response(api_client.get(f"/records/{record_id}/tags"))
+        return {tag for group in groups if group["tag_domain_id"] == isolated_tag_domain
+                for tag in group["tag_ids"]}
+
+    invalid = {"records": [first, second], "sets": [[a], [b, 0]]}
+    response = api_client.post("/records/tags/add", params=params, json=invalid)
+    assert response.status_code == 400, response.text
+    assert tags(first) == tags(second) == set()
+
+    batch = {"records": [first, first, second, first], "tags": [shared, shared],
+             "sets": [[b, a, b], [], [c, c], [b]]}
+    json_response(api_client.post("/records/tags/add", params=params, json=batch))
+    assert tags(first) == {a, b, shared}
+    assert tags(second) == {c, shared}
+
+
 def test_batch_removal_preserves_record_tag_pairs(api_client, record, imported_record, isolated_tag_domain):
     namespace = uuid4().hex
     a, b, c = create_ids(api_client, [{"namespace": namespace, "subtag": tag} for tag in "abc"])

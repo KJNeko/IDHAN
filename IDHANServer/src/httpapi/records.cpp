@@ -3,17 +3,19 @@
 #include <folly/coro/Collect.h>
 #include <folly/io/IOBuf.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <format>
 #include <limits>
+#include <ranges>
 #include <simdjson.h>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "apiAuth.hpp"
 #include "db/records.hpp"
 #include "db/urlTypes.hpp"
-#include "idhan/io/IOUring.hpp"
 #include "filesystem/recordFilePath.hpp"
 #include "helpers.hpp"
 #include "idValidation.hpp"
@@ -21,6 +23,7 @@
 #include "idhan/db/DBContext.hpp"
 #include "idhan/db/DBTransaction.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "jsonBody.hpp"
 #include "logging/log.hpp"
 #include "recordValidator.hpp"
@@ -343,21 +346,30 @@ static runtime::Task< std::expected< void, http::Response > > addTagsToRecords(
 
 static runtime::Task< std::expected< void, http::Response > > addTagSetsToRecords(
 	const std::vector< RecordID >& record_ids,
-	const std::vector< std::vector< TagID > >& tag_sets,
+	const std::vector< std::vector< RecordTagInput > >& tag_sets,
+	std::vector< TagID > flat_tag_ids,
 	const TagDomainID tag_domain_id,
 	db::DBContext& db )
 {
-	std::vector< RecordID > flat_record_ids {};
-	std::vector< TagID > flat_tag_ids {};
+	if ( flat_tag_ids.empty() ) co_return {};
 
+	// Compact each record's IDs in place. The write position never passes the unread input.
+	std::vector< RecordID > flat_record_ids;
+	flat_record_ids.reserve( flat_tag_ids.size() );
+	auto first { flat_tag_ids.begin() };
 	for ( std::size_t i = 0; i < record_ids.size(); ++i )
-		for ( const auto tag_id : tag_sets[ i ] )
+	{
+		const auto last { first + tag_sets[ i ].size() };
+		std::ranges::sort( first, last );
+		const auto unique_end { std::ranges::unique( first, last ).begin() };
+		for ( auto it = first; it != unique_end; ++it )
 		{
+			flat_tag_ids[ flat_record_ids.size() ] = *it;
 			flat_record_ids.push_back( record_ids[ i ] );
-			flat_tag_ids.push_back( tag_id );
 		}
-
-	if ( flat_record_ids.empty() ) co_return {};
+		first = last;
+	}
+	flat_tag_ids.resize( flat_record_ids.size() );
 
 	try
 	{
@@ -890,17 +902,37 @@ http::HTTPTask< http::JsonResult< std::variant< TagUpdateResponse, TagUpdateStat
 	};
 }
 
-static std::expected< std::vector< TagPair >, http::Response > ownedTagPairs(
-	const std::vector< RecordTagInput >& tags )
+static runtime::Task< std::expected< std::vector< TagID >, http::Response > > resolveRecordTags(
+	std::span< const std::vector< RecordTagInput > > sets,
+	db::DBContext& db )
 {
+	std::size_t count {};
+	for ( const auto& set : sets ) count += set.size();
+
+	auto tags { sets | std::views::join };
+	if ( std::ranges::all_of( tags, []( const auto& tag ) { return std::holds_alternative< TagID >( tag ); } ) )
+	{
+		std::vector< TagID > ids;
+		ids.reserve( count );
+		for ( const auto& tag : tags )
+		{
+			const auto id { std::get< TagID >( tag ) };
+			if ( id <= 0 ) co_return std::unexpected( http::Response::error( 400, "Tag IDs must be positive" ) );
+
+			ids.push_back( id );
+		}
+		co_return ids;
+	}
+
 	std::vector< TagPair > pairs;
+	pairs.reserve( count );
 	for ( const auto& tag : tags )
 	{
 		TagPair pair;
 		if ( std::holds_alternative< TagID >( tag ) )
 		{
 			const auto tag_id { std::get< TagID >( tag ) };
-			if ( tag_id <= 0 ) return std::unexpected( http::Response::error( 400, "Tag IDs must be positive" ) );
+			if ( tag_id <= 0 ) co_return std::unexpected( http::Response::error( 400, "Tag IDs must be positive" ) );
 
 			pair.tag_id = tag_id;
 		}
@@ -916,14 +948,14 @@ static std::expected< std::vector< TagPair >, http::Response > ownedTagPairs(
 			if ( std::holds_alternative< NamespaceID >( object.tag_namespace ) )
 			{
 				if ( std::get< NamespaceID >( object.tag_namespace ) <= 0 )
-					return std::unexpected( http::Response::error( 400, "Namespace IDs must be positive" ) );
+					co_return std::unexpected( http::Response::error( 400, "Namespace IDs must be positive" ) );
 			}
 			pair.tag_namespace = object.tag_namespace;
 			pair.tag_subtag = object.subtag;
 		}
 		pairs.push_back( std::move( pair ) );
 	}
-	return pairs;
+	co_return co_await resolveTagPairIds( std::move( pairs ), db );
 }
 
 http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
@@ -954,10 +986,7 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 
 	if ( request.tags.has_value() )
 	{
-		auto pairs_e { ownedTagPairs( request.tags.value() ) };
-		if ( !pairs_e.has_value() ) co_return std::move( pairs_e.error() );
-
-		auto tags_e { co_await resolveTagPairIds( std::move( *pairs_e ), db ) };
+		auto tags_e { co_await resolveRecordTags( std::span { &*request.tags, 1 }, db ) };
 		if ( !tags_e.has_value() ) co_return std::move( tags_e.error() );
 
 		deduplicateIds( *tags_e );
@@ -967,28 +996,12 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 
 	if ( request.sets.has_value() )
 	{
-		std::vector< TagPair > pairs;
-		for ( const auto& set : request.sets.value() )
-		{
-			auto pairs_e { ownedTagPairs( set ) };
-			if ( !pairs_e.has_value() ) co_return std::move( pairs_e.error() );
-
-			for ( auto& pair : *pairs_e ) pairs.push_back( std::move( pair ) );
-		}
-
-		auto ids { co_await resolveTagPairIds( std::move( pairs ), db ) };
+		auto ids { co_await resolveRecordTags( *request.sets, db ) };
 		if ( !ids ) co_return std::move( ids.error() );
 
-		std::vector< std::vector< TagID > > sets;
-		auto first { ids->begin() };
-		for ( const auto& set : request.sets.value() )
-		{
-			const auto last { first + set.size() };
-			auto& record_tags { sets.emplace_back( first, last ) };
-			deduplicateIds( record_tags );
-			first = last;
-		}
-		auto result_e { co_await addTagSetsToRecords( request.records, sets, tag_domain_id, db ) };
+		auto result_e {
+			co_await addTagSetsToRecords( request.records, *request.sets, std::move( *ids ), tag_domain_id, db )
+		};
 		if ( !result_e.has_value() ) co_return std::move( result_e.error() );
 	}
 	co_return http::JsonResponse< TagUpdateResponse > {};
