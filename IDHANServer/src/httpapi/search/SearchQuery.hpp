@@ -82,8 +82,7 @@ class SearchQuery
 	{
 		DontCare = 0,
 		HasTags,
-		NoTags,
-		HasCount
+		NoTags
 	} m_has_tags_search { TagCountSearchType::DontCare };
 
 	enum class ArchiveSearchType
@@ -210,7 +209,7 @@ class SearchQuery
 	std::vector< WildcardGroup > m_positive_wildcards {};
 	std::vector< WildcardGroup > m_negative_wildcards {};
 
-	[[nodiscard]] static std::string wildcardLabel( char sign, const WildcardGroup& group, std::size_t index );
+	[[nodiscard]] static std::string wildcardLabel( char sign, const WildcardGroup& group );
 
 	HydrusDisplayType m_display_mode { HydrusDisplayType::DEFAULT };
 	bool m_include_deleted { false };
@@ -270,8 +269,8 @@ class SearchQuery
 		)SQL"
 	};
 
-	void addPositiveWildcard( std::vector< TagID > tag_ids, std::string pattern = {} );
-	void addNegativeWildcard( std::vector< TagID > tag_ids, std::string pattern = {} );
+	void addPositiveWildcard( std::vector< TagID > tag_ids, std::string pattern );
+	void addNegativeWildcard( std::vector< TagID > tag_ids, std::string pattern );
 
 	void addPositiveTags( std::vector< TagID > tag_ids );
 	void addNegativeTags( std::vector< TagID > tag_ids );

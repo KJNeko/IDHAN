@@ -27,7 +27,6 @@ TagServiceWorker::TagServiceWorker( QObject* parent, idhan::hydrus::HydrusImport
 void TagServiceWorker::setService( const idhan::hydrus::ServiceInfo& info )
 {
 	m_service = info;
-	if ( m_service.name == "public tag repository" ) m_ptr = true;
 }
 
 void TagServiceWorker::reportProgress( const std::size_t count )
@@ -93,6 +92,43 @@ void TagServiceWorker::preprocess()
 	emit processedMaxAliases( sibling_counter );
 }
 
+void TagServiceWorker::readHydrusTagNames(
+	const std::vector< int >& ids,
+	std::unordered_map< int, std::pair< std::string, std::string > >& names )
+{
+	constexpr std::size_t CHUNK_SIZE = 500;
+	for ( std::size_t offset = 0; offset < ids.size(); offset += CHUNK_SIZE )
+	{
+		const auto chunk_end = std::min( offset + CHUNK_SIZE, ids.size() );
+		const auto chunk_size = chunk_end - offset;
+
+		std::string sql =
+			"SELECT tag_id,\n"
+			"       namespace,\n"
+			"       subtag\n"
+			"FROM tags\n"
+			"NATURAL JOIN namespaces\n"
+			"NATURAL JOIN subtags\n"
+			"WHERE tag_id IN (";
+		for ( std::size_t i = 0; i < chunk_size; ++i )
+		{
+			if ( i > 0 ) sql += ", ";
+			sql += "?";
+		}
+		sql += ")";
+
+		idhan::hydrus::TransactionBase master_tr { m_importer->master_db };
+		auto binder = master_tr << sql;
+		for ( std::size_t i = 0; i < chunk_size; ++i )
+		{
+			binder << ids[ offset + i ];
+		}
+
+		binder >> [ & ]( int tag_id, std::string_view ns, std::string_view sub )
+		{ names[ tag_id ] = std::make_pair( std::string( ns ), std::string( sub ) ); };
+	}
+}
+
 void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 {
 	if ( pairs.empty() ) return;
@@ -106,13 +142,13 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 
 	std::unordered_map< HyHashID, std::vector< HyTagID > > hy_hash_tag_map {};
 	hy_hash_tag_map.reserve( pairs.size() );
-	std::unordered_set< HyHashID > hy_hash_id_set {};
-	hy_hash_id_set.reserve( pairs.size() );
+	std::vector< HyHashID > hash_ids;
 
 	for ( const auto& [ hash_id, tag_id ] : pairs )
 	{
-		hy_hash_id_set.emplace( hash_id );
-		hy_hash_tag_map[ hash_id ].emplace_back( tag_id );
+		const auto [ entry, inserted ] = hy_hash_tag_map.try_emplace( hash_id );
+		if ( inserted ) hash_ids.push_back( hash_id );
+		entry->second.push_back( tag_id );
 	}
 
 	std::unordered_map< HyTagID, TagPair > hy_tag_map {};
@@ -128,48 +164,16 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 			}
 		}
 
-		constexpr std::size_t CHUNK_SIZE = 500;
-		for ( std::size_t offset = 0; offset < all_tag_ids.size(); offset += CHUNK_SIZE )
-		{
-			const auto chunk_end = std::min( offset + CHUNK_SIZE, all_tag_ids.size() );
-			const auto chunk_size = chunk_end - offset;
-
-			std::string sql =
-			"SELECT tag_id,\n"
-			"       namespace,\n"
-			"       subtag\n"
-			"FROM tags\n"
-			"NATURAL JOIN namespaces\n"
-			"NATURAL JOIN subtags\n"
-			"WHERE tag_id IN (";
-			for ( std::size_t i = 0; i < chunk_size; ++i )
-			{
-				if ( i > 0 ) sql += ", ";
-				sql += "?";
-			}
-			sql += ")";
-
-			idhan::hydrus::TransactionBase master_tr { m_importer->master_db };
-			auto binder = master_tr << sql;
-			for ( std::size_t i = 0; i < chunk_size; ++i )
-			{
-				binder << all_tag_ids[ offset + i ];
-			}
-
-			binder >> [ & ]( HyTagID tag_id, std::string_view ns, std::string_view sub )
-			{ hy_tag_map[ tag_id ] = std::make_pair( std::string( ns ), std::string( sub ) ); };
-		}
+		readHydrusTagNames( all_tag_ids, hy_tag_map );
 	}
 
-	emit statusMessage( QString( "Reading %L1 file hashes from Hydrus" ).arg( hy_hash_id_set.size() ) );
+	emit statusMessage( QString( "Reading %L1 file hashes from Hydrus" ).arg( hash_ids.size() ) );
 	std::unordered_map< HyHashID, std::string > hash_map {};
 	{
-		std::vector< HyHashID > hash_ids_vec( hy_hash_id_set.begin(), hy_hash_id_set.end() );
-
 		constexpr std::size_t CHUNK_SIZE = 500;
-		for ( std::size_t offset = 0; offset < hash_ids_vec.size(); offset += CHUNK_SIZE )
+		for ( std::size_t offset = 0; offset < hash_ids.size(); offset += CHUNK_SIZE )
 		{
-			const auto chunk_end = std::min( offset + CHUNK_SIZE, hash_ids_vec.size() );
+			const auto chunk_end = std::min( offset + CHUNK_SIZE, hash_ids.size() );
 			const auto chunk_size = chunk_end - offset;
 
 			std::string sql = "SELECT hash_id,\n"
@@ -187,7 +191,7 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 			auto binder = master_tr << sql;
 			for ( std::size_t i = 0; i < chunk_size; ++i )
 			{
-				binder << hash_ids_vec[ offset + i ];
+				binder << hash_ids[ offset + i ];
 			}
 
 			binder >> [ & ]( HyHashID hash_id, std::string_view hash_str )
@@ -200,30 +204,29 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 		}
 	}
 
+	// Use the same record order for both the hashes and the resolved tag sets.
+	std::erase_if( hash_ids, [ & ]( const auto id ) { return !hash_map.contains( id ); } );
+	if ( hash_ids.empty() ) return;
+
 	emit statusMessage( "Preparing tag mapping batch" );
 	std::vector< TagPair > tags {};
 	std::unordered_map< HyTagID, std::size_t > tag_indices {};
 	tags.reserve( hy_tag_map.size() );
 
 	std::vector< std::string > hashes {};
-	hashes.reserve( hy_hash_id_set.size() );
+	hashes.reserve( hash_ids.size() );
 	std::vector< std::vector< idhan::TagID > > tag_sets {};
-	tag_sets.reserve( hy_hash_id_set.size() );
+	tag_sets.reserve( hash_ids.size() );
 
-	for ( const auto& hash_id : hy_hash_id_set )
+	for ( const auto hash_id : hash_ids )
 	{
-		const auto hash_it = hash_map.find( hash_id );
-		if ( hash_it == hash_map.end() ) continue;
-
-		hashes.emplace_back( hash_it->second );
+		hashes.push_back( std::move( hash_map.at( hash_id ) ) );
 		for ( const auto tag_id : hy_hash_tag_map.at( hash_id ) )
 		{
 			const auto [ tag_it, inserted ] = tag_indices.try_emplace( tag_id, tags.size() );
 			if ( inserted ) tags.emplace_back( hy_tag_map.at( tag_id ) );
 		}
 	}
-
-	if ( hashes.empty() ) return;
 
 	try
 	{
@@ -241,10 +244,8 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 		FGL_ASSERT( tag_ids.size() == tags.size(), "Tag IDs size was different from tag names size!" );
 
 		emit statusMessage( "Preparing resolved tag mappings" );
-		for ( const auto& hash_id : hy_hash_id_set )
+		for ( const auto hash_id : hash_ids )
 		{
-			if ( !hash_map.contains( hash_id ) ) continue;
-
 			std::vector< idhan::TagID > record_tags {};
 			record_tags.reserve( hy_hash_tag_map.at( hash_id ).size() );
 			for ( const auto tag_id : hy_hash_tag_map.at( hash_id ) )
@@ -267,28 +268,6 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 		idhan::logging::error( "Got exception: {} when trying to create mappings", e.what() );
 		throw;
 	}
-}
-
-void TagServiceWorker::processParents( const std::vector< std::pair< idhan::TagID, idhan::TagID > >& pairs )
-{
-	if ( pairs.empty() ) return;
-
-	emit statusMessage( QString( "Waiting for server to add %L1 parent relationships" ).arg( pairs.size() ) );
-	auto& client = idhan::IDHANClient::instance();
-
-	auto future = client.createParentRelationship( tag_domain_id, pairs );
-	future.waitForFinished();
-}
-
-void TagServiceWorker::processSiblings( const std::vector< std::pair< idhan::TagID, idhan::TagID > >& pairs )
-{
-	if ( pairs.empty() ) return;
-
-	emit statusMessage( QString( "Waiting for server to add %L1 aliases" ).arg( pairs.size() ) );
-	auto& client = idhan::IDHANClient::instance();
-
-	auto future = client.createAliasRelationship( tag_domain_id, pairs );
-	future.waitForFinished();
 }
 
 void TagServiceWorker::processMappingsBatch(
@@ -393,21 +372,27 @@ void TagServiceWorker::importMappings()
 void TagServiceWorker::processSiblings(
 	const std::vector< std::pair< int, int > >& hy_siblings,
 	const std::unordered_map< int, std::pair< std::string, std::string > >& tag_pairs,
-	const std::unordered_map< int, idhan::TagID >& tag_translation_map,
-	const std::size_t set_limit )
+	const std::unordered_map< int, idhan::TagID >& tag_translation_map )
 {
-	std::vector< std::pair< idhan::TagID, idhan::TagID > > siblings {};
+	auto& client { idhan::IDHANClient::instance() };
 
-	// These tags cause issues atm so we will just blacklist them.
 	// Opened lazily on the first failure so a clean import leaves no stray file.
 	std::ofstream bad_ids {};
+	const auto tagName = [ &tag_pairs ]( const int id )
+	{
+		const auto it = tag_pairs.find( id );
+		if ( it == tag_pairs.end() ) return std::format( "#{}", id );
+
+		const auto& [ ns, subtag ] = it->second;
+		return ns.empty() ? subtag : std::format( "{}:{}", ns, subtag );
+	};
 
 	for ( const auto& [ hy_bad_id, hy_good_id ] : hy_siblings )
 	{
 		if ( hy_bad_id == hy_good_id )
 		{
 			idhan::logging::warn(
-				"Found alias that references itself ({}, {}), {}", hy_bad_id, hy_good_id, tag_pairs.at( hy_bad_id ) );
+				"Found alias that references itself ({}, {}), {}", hy_bad_id, hy_good_id, tagName( hy_bad_id ) );
 			emit warningOccurred( QString( "Skipped self-referencing alias %1" ).arg( hy_bad_id ) );
 			reportProgress( 1 );
 			continue;
@@ -424,18 +409,12 @@ void TagServiceWorker::processSiblings(
 					std::format( "Found alias that references itself {} == {}", idhan_bad_id, idhan_good_id ) );
 			}
 
-			siblings.emplace_back( idhan_bad_id, idhan_good_id );
-			if ( siblings.size() >= set_limit )
-			{
-				processSiblings( siblings );
-				emit processedAliases( siblings.size() );
-				reportProgress( siblings.size() );
-				siblings.clear();
-			}
+			emit statusMessage( QString( "Waiting for server to add an alias" ) );
+			client.createAliasRelationship( tag_domain_id, idhan_bad_id, idhan_good_id ).waitForFinished();
+			emit processedAliases( 1 );
 		}
 		catch ( std::exception& e )
 		{
-			reportProgress( std::max( std::size_t( 1 ), siblings.size() ) );
 			emit warningOccurred(
 				QString( "Could not import alias %1 to %2: %3" ).arg( hy_bad_id ).arg( hy_good_id ).arg( e.what() ) );
 			idhan::logging::error(
@@ -445,41 +424,17 @@ void TagServiceWorker::processSiblings(
 				e.what() );
 
 			if ( !bad_ids.is_open() ) bad_ids.open( "bad_ids.txt", std::ios::app );
-			if ( bad_ids )
-			{
-				const auto [ namespace_text, subtag_text ] = tag_pairs.at( hy_bad_id );
-				const auto [ namespace_text_2, subtag_text_2 ] = tag_pairs.at( hy_good_id );
-				bad_ids << "'";
-				if ( namespace_text.empty() )
-					bad_ids << subtag_text;
-				else
-					bad_ids << namespace_text << ":" << subtag_text;
-
-				bad_ids << "','";
-
-				if ( namespace_text_2.empty() )
-					bad_ids << subtag_text_2;
-				else
-					bad_ids << namespace_text_2 << ":" << subtag_text_2;
-
-				bad_ids << "'";
-				bad_ids << '\n';
-			}
-
-			siblings.clear();
+			if ( bad_ids ) bad_ids << "'" << tagName( hy_bad_id ) << "','" << tagName( hy_good_id ) << "'\n";
 		}
+		reportProgress( 1 );
 	}
-	processSiblings( siblings );
-	emit processedAliases( siblings.size() );
-	reportProgress( siblings.size() );
 }
 
 void TagServiceWorker::processParents(
 	const std::vector< std::pair< int, int > >& hy_parents,
-	const std::unordered_map< int, idhan::TagID >& tag_translation_map,
-	const std::size_t set_limit )
+	const std::unordered_map< int, idhan::TagID >& tag_translation_map )
 {
-	std::vector< std::pair< idhan::TagID, idhan::TagID > > parents {};
+	auto& client { idhan::IDHANClient::instance() };
 
 	for ( const auto& [ hy_child_id, hy_parent_id ] : hy_parents )
 	{
@@ -489,19 +444,12 @@ void TagServiceWorker::processParents(
 			const auto idhan_parent_id = tag_translation_map.at( hy_parent_id );
 
 			// parents are expected to be in (parent, child) format
-			parents.emplace_back( idhan_parent_id, idhan_child_id );
-
-			if ( parents.size() >= set_limit )
-			{
-				processParents( parents );
-				emit processedParents( parents.size() );
-				reportProgress( parents.size() );
-				parents.clear();
-			}
+			emit statusMessage( QString( "Waiting for server to add a parent relationship" ) );
+			client.createParentRelationship( tag_domain_id, idhan_parent_id, idhan_child_id ).waitForFinished();
+			emit processedParents( 1 );
 		}
 		catch ( std::exception& e )
 		{
-			reportProgress( std::max( std::size_t( 1 ), parents.size() ) );
 			emit warningOccurred( QString( "Could not import parent %1 of %2: %3" )
 			                          .arg( hy_parent_id )
 			                          .arg( hy_child_id )
@@ -511,15 +459,9 @@ void TagServiceWorker::processParents(
 				hy_child_id,
 				hy_parent_id,
 				e.what() );
-
-			// Drop the partially-built batch so one bad relationship can't corrupt the set
-			parents.clear();
 		}
+		reportProgress( 1 );
 	}
-
-	processParents( parents );
-	emit processedParents( parents.size() );
-	reportProgress( parents.size() );
 }
 
 void TagServiceWorker::processRelationships()
@@ -587,37 +529,7 @@ void TagServiceWorker::processRelationships()
 	{
 		std::vector< HyTagID > tag_ids_vec( tag_set.begin(), tag_set.end() );
 
-		constexpr std::size_t CHUNK_SIZE = 500;
-		for ( std::size_t offset = 0; offset < tag_ids_vec.size(); offset += CHUNK_SIZE )
-		{
-			const auto chunk_end = std::min( offset + CHUNK_SIZE, tag_ids_vec.size() );
-			const auto chunk_size = chunk_end - offset;
-
-			std::string sql =
-			"SELECT tag_id,\n"
-			"       namespace,\n"
-			"       subtag\n"
-			"FROM tags\n"
-			"NATURAL JOIN namespaces\n"
-			"NATURAL JOIN subtags\n"
-			"WHERE tag_id IN (";
-			for ( std::size_t i = 0; i < chunk_size; ++i )
-			{
-				if ( i > 0 ) sql += ", ";
-				sql += "?";
-			}
-			sql += ")";
-
-			TransactionBase tag_tr { m_importer->master_db };
-			auto binder = tag_tr << sql;
-			for ( std::size_t i = 0; i < chunk_size; ++i )
-			{
-				binder << tag_ids_vec[ offset + i ];
-			}
-
-			binder >> [ & ]( HyTagID tag_id, std::string_view ns, std::string_view sub )
-			{ tag_pairs.emplace( tag_id, std::make_pair( std::string( ns ), std::string( sub ) ) ); };
-		}
+		readHydrusTagNames( tag_ids_vec, tag_pairs );
 	}
 
 	std::vector< std::pair< std::string, std::string > > tags {};
@@ -661,14 +573,12 @@ void TagServiceWorker::processRelationships()
 
 	idhan::logging::debug( "Created {} tags", tag_translation_map.size() );
 
-	// For now we are limiting to 1 set until we can make a better rollback system
-	constexpr std::size_t set_limit { 1 };
-
+	// Submit relationships individually so a rejected pair cannot roll back unrelated edits.
 	emit phaseStarted( Phase::Aliases, std::chrono::steady_clock::now() );
-	processSiblings( hy_siblings, tag_pairs, tag_translation_map, set_limit );
+	processSiblings( hy_siblings, tag_pairs, tag_translation_map );
 
 	emit phaseStarted( Phase::Parents, std::chrono::steady_clock::now() );
-	processParents( hy_parents, tag_translation_map, set_limit );
+	processParents( hy_parents, tag_translation_map );
 }
 
 void TagServiceWorker::run()

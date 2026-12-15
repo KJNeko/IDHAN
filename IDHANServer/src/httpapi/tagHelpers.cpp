@@ -1,8 +1,6 @@
 #include "tagHelpers.hpp"
 
-#include <algorithm>
 #include <format>
-#include <limits>
 #include <unordered_map>
 
 #include "db/LookupCaches.hpp"
@@ -180,25 +178,21 @@ runtime::Task< std::expected< void, http::Response > > validateRelationshipIds(
 				 .query(
 					 //language=postgresql
 					 R"SQL(
-					SELECT
-					    tag_id
-					FROM tags
-					WHERE tag_id = ANY ($1)
+					SELECT input.tag_id
+					FROM unnest($1::INTEGER[]) AS input(tag_id)
+					WHERE NOT EXISTS (SELECT 1 FROM tags WHERE tags.tag_id = input.tag_id)
+					ORDER BY input.tag_id
+					LIMIT 1
 				)SQL",
 					 std::move( bindings ) )
 				 .rows< TagID >()
 	};
 
-	if ( rows.size() == tag_ids.size() ) co_return {};
-
-	std::vector< TagID > found_ids {};
-	found_ids.reserve( rows.size() );
-	for ( const auto& [ tag_id ] : rows ) found_ids.push_back( tag_id );
-	std::ranges::sort( found_ids );
-
-	for ( const auto tag_id : tag_ids )
-		if ( !std::ranges::binary_search( found_ids, tag_id ) )
-			co_return std::unexpected( http::Response::error( 404, std::format( "Tag {} does not exist", tag_id ) ) );
+	if ( !rows.empty() )
+	{
+		const auto& [ missing_id ] { rows.row( 0 ) };
+		co_return std::unexpected( http::Response::error( 404, std::format( "Tag {} does not exist", missing_id ) ) );
+	}
 
 	co_return {};
 }
@@ -287,64 +281,6 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 	}
 }
 
-runtime::Task< std::optional< NamespaceID > > findNamespace( std::string name, db::DBContext& db )
-{
-	if ( const auto ns { db::cache::namespaces().lookup( name ) } ) co_return ns->id;
-
-	db::DBBindings bindings {};
-	bindings.bind( name );
-
-	const auto rows {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    namespace_id, namespace_text
-					FROM tag_namespaces
-					WHERE namespace_text = fold_tag_text ($1)
-				)SQL",
-					 std::move( bindings ) )
-			.rows< NamespaceID, std::string >()
-	};
-
-	if ( rows.empty() ) co_return std::nullopt;
-
-	const auto& [ id, canonical_name ] { rows.row( 0 ) };
-	db::cache::namespaces().insert( std::move( name ), { id, canonical_name } );
-	co_return id;
-}
-
-runtime::Task< std::expected< NamespaceID, http::Response > > createNamespace( std::string name, db::DBContext& db )
-{
-	if ( const auto existing { co_await findNamespace( name, db ) }; existing ) co_return *existing;
-
-	db::DBBindings bindings {};
-	bindings.bind( name );
-
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					INSERT INTO tag_namespaces (namespace_text)
-					    VALUES ($1)
-					ON CONFLICT (namespace_text)
-					    DO SELECT
-					RETURNING namespace_id, namespace_text
-				)SQL",
-				std::move( bindings ) )
-			.rows< NamespaceID, std::string >()
-	};
-
-	if ( rows.empty() )
-		co_return std::unexpected( http::Response::error( 500, std::format( "Failed to create namespace {}", name ) ) );
-
-	const auto& [ id, canonical_name ] { rows.row( 0 ) };
-	db::cache::namespaces().insert( std::move( name ), { id, canonical_name } );
-	co_return id;
-}
-
 runtime::Task< std::optional< TagID > > findTag(
 	const NamespaceID namespace_id,
 	std::string subtag_text,
@@ -412,22 +348,6 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 	const auto id { std::get< 0 >( rows.row( 0 ) ) };
 	tag_cache::insert( tag_cache::key( namespace_id, subtag_text ), id );
 	co_return id;
-}
-
-runtime::Task< std::expected< TagID, http::Response > > createTag(
-	std::string tag_namespace,
-	std::string subtag_text,
-	db::DBContext& db )
-{
-	auto key { tag_cache::key( tag_namespace, subtag_text ) };
-	if ( const auto id { tag_cache::lookup( key ) } ) co_return *id;
-
-	auto namespace_id { co_await createNamespace( std::move( tag_namespace ), db ) };
-	if ( !namespace_id ) co_return std::unexpected( std::move( namespace_id.error() ) );
-
-	auto result { co_await createTag( *namespace_id, std::move( subtag_text ), db ) };
-	if ( result ) tag_cache::insert( std::move( key ), *result );
-	co_return result;
 }
 
 } // namespace idhan::httpapi

@@ -31,8 +31,6 @@ class TagServiceWorker final : public QObject, public QRunnable
 	};
 	Q_ENUM( Phase )
 
-	bool m_ptr { false };
-
 	TagServiceWorker( QObject* parent, idhan::hydrus::HydrusImporter* importer );
 
 	Q_DISABLE_COPY_MOVE( TagServiceWorker )
@@ -44,12 +42,10 @@ class TagServiceWorker final : public QObject, public QRunnable
 	void processSiblings(
 		const std::vector< std::pair< int, int > >& hy_siblings,
 		const std::unordered_map< int, std::pair< std::string, std::string > >& tag_pairs,
-		const std::unordered_map< int, idhan::TagID >& tag_translation_map,
-		size_t set_limit );
+		const std::unordered_map< int, idhan::TagID >& tag_translation_map );
 	void processParents(
 		const std::vector< std::pair< int, int > >& hy_parents,
-		const std::unordered_map< int, idhan::TagID >& tag_translation_map,
-		size_t set_limit );
+		const std::unordered_map< int, idhan::TagID >& tag_translation_map );
 	void processRelationships();
 	void run() override;
 
@@ -63,8 +59,9 @@ class TagServiceWorker final : public QObject, public QRunnable
 	};
 
 	void processPairs( const std::vector< MappingPair >& pairs );
-	void processParents( const std::vector< std::pair< idhan::TagID, idhan::TagID > >& pairs );
-	void processSiblings( const std::vector< std::pair< idhan::TagID, idhan::TagID > >& pairs );
+	void readHydrusTagNames(
+		const std::vector< int >& ids,
+		std::unordered_map< int, std::pair< std::string, std::string > >& names );
 	void reportProgress( std::size_t count );
 
 	void processMappingsBatch(

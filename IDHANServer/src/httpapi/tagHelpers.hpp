@@ -58,12 +58,6 @@ struct TagDomainCreation
 	std::vector< std::pair< std::string, std::string > > tag_pairs,
 	db::DBContext& db );
 
-[[nodiscard]] runtime::Task< std::optional< NamespaceID > > findNamespace( std::string name, db::DBContext& db );
-
-[[nodiscard]] runtime::Task< std::expected< NamespaceID, http::Response > > createNamespace(
-	std::string name,
-	db::DBContext& db );
-
 [[nodiscard]] runtime::Task< std::optional< TagID > > findTag(
 	NamespaceID namespace_id,
 	std::string subtag_text,
@@ -71,11 +65,6 @@ struct TagDomainCreation
 
 [[nodiscard]] runtime::Task< std::expected< TagID, http::Response > > createTag(
 	NamespaceID namespace_id,
-	std::string subtag_text,
-	db::DBContext& db );
-
-[[nodiscard]] runtime::Task< std::expected< TagID, http::Response > > createTag(
-	std::string tag_namespace,
 	std::string subtag_text,
 	db::DBContext& db );
 

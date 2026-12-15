@@ -1163,11 +1163,8 @@ static void appendWildcardGroup( std::vector< Group >& groups, std::vector< TagI
 	groups.emplace_back( Group { std::move( tag_ids ), std::move( pattern ) } );
 }
 
-std::string SearchQuery::wildcardLabel( const char sign, const WildcardGroup& group, const std::size_t index )
+std::string SearchQuery::wildcardLabel( const char sign, const WildcardGroup& group )
 {
-	if ( group.pattern.empty() )
-		return format_ns::format( "{}wildcard[{}] ({} tags)", sign, index, group.tag_ids.size() );
-
 	return format_ns::format( "{}wildcard:\'{}\' ({} tags)", sign, group.pattern, group.tag_ids.size() );
 }
 
@@ -1446,10 +1443,10 @@ runtime::Task< idhan::search::Set > SearchQuery::evaluate(
 		queue( std::move( task ), std::move( label ) );
 	}
 
-	for ( std::size_t i = 0; i < m_positive_wildcards.size(); ++i )
+	for ( const auto& group : m_positive_wildcards )
 	{
-		auto label { wildcardLabel( '+', m_positive_wildcards[ i ], i ) };
-		auto task { searchfetch::fetchAnyTag( ctx, m_positive_wildcards[ i ].tag_ids, label ) };
+		auto label { wildcardLabel( '+', group ) };
+		auto task { searchfetch::fetchAnyTag( ctx, group.tag_ids, label ) };
 		queue( std::move( task ), std::move( label ) );
 	}
 
@@ -1476,10 +1473,10 @@ runtime::Task< idhan::search::Set > SearchQuery::evaluate(
 		queue( std::move( task ), std::move( label ) );
 	}
 
-	for ( std::size_t i = 0; i < m_negative_wildcards.size(); ++i )
+	for ( const auto& group : m_negative_wildcards )
 	{
-		auto label { wildcardLabel( '-', m_negative_wildcards[ i ], i ) };
-		auto task { searchfetch::fetchAnyTag( ctx, m_negative_wildcards[ i ].tag_ids, label ) };
+		auto label { wildcardLabel( '-', group ) };
+		auto task { searchfetch::fetchAnyTag( ctx, group.tag_ids, label ) };
 		queue( std::move( task ), std::move( label ) );
 	}
 
