@@ -262,10 +262,9 @@ class SearchQuery
 	static constexpr std::string_view wildcard_tag_query {
 		//language=postgresql
 		R"SQL(
-			SELECT
-			    tag_id
-			FROM tags
-			WHERE tag_text LIKE fold_tag_text ($1)
+			SELECT input.ord, tags.tag_id
+			FROM unnest($1::text[]) WITH ORDINALITY AS input(pattern, ord)
+			JOIN tags ON tags.tag_text LIKE fold_tag_text(input.pattern)
 		)SQL"
 	};
 

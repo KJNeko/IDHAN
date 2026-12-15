@@ -1077,33 +1077,42 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardTags(
 {
 	if ( vector.empty() ) co_return std::nullopt;
 
-	for ( const auto& tag : vector )
+	std::vector< std::string > patterns;
+	patterns.reserve( vector.size() );
+	for ( std::string_view wildcard : vector )
 	{
-		const bool negated { tag.starts_with( "-" ) };
-		const std::string_view wildcard { negated ? std::string_view { tag }.substr( 1 ) : std::string_view { tag } };
+		if ( wildcard.starts_with( '-' ) ) wildcard.remove_prefix( 1 );
+		if ( wildcard.empty() ) break;
+		patterns.push_back( wildcardToLikePattern( wildcard ) );
+	}
 
-		if ( wildcard.empty() ) co_return badRequest( "Empty tag wildcard: \'{}\'", tag );
-
-		const auto pattern { wildcardToLikePattern( wildcard ) };
-
+	// Resolve only the valid prefix so an earlier unmatched wildcard still wins.
+	std::vector< std::vector< TagID > > matches( patterns.size() );
+	if ( !patterns.empty() )
+	{
 		db::DBBindings bindings {};
-		bindings.bind( pattern );
-
-		const auto matched {
-			co_await db.query( std::string { wildcard_tag_query }, std::move( bindings ) ).rows< TagID >()
+		bindings.bind( patterns );
+		const auto rows {
+			co_await db.query( std::string { wildcard_tag_query }, std::move( bindings ) ).rows< std::int64_t, TagID >()
 		};
 
-		if ( matched.empty() ) co_return notFound( "No tags match wildcard \'{}\'", wildcard );
+		for ( const auto& [ ord, id ] : rows ) matches[ static_cast< std::size_t >( ord ) - 1 ].push_back( id );
+	}
 
-		std::vector< TagID > tag_ids {};
-		tag_ids.reserve( matched.size() );
-		for ( const auto& [ tag_id ] : matched ) tag_ids.emplace_back( tag_id );
+	for ( std::size_t i = 0; i < matches.size(); ++i )
+	{
+		const auto& tag { vector[ i ] };
+		const bool negated { tag.starts_with( '-' ) };
+		auto wildcard { tag.substr( negated ? 1 : 0 ) };
+		if ( matches[ i ].empty() ) co_return notFound( "No tags match wildcard '{}'", wildcard );
 
 		if ( negated )
-			addNegativeWildcard( std::move( tag_ids ), std::string { wildcard } );
+			addNegativeWildcard( std::move( matches[ i ] ), std::move( wildcard ) );
 		else
-			addPositiveWildcard( std::move( tag_ids ), std::string { wildcard } );
+			addPositiveWildcard( std::move( matches[ i ] ), std::move( wildcard ) );
 	}
+
+	if ( matches.size() < vector.size() ) co_return badRequest( "Empty tag wildcard: '{}'", vector[ matches.size() ] );
 
 	co_return std::nullopt;
 }
