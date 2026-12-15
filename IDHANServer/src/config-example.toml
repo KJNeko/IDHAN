@@ -28,6 +28,14 @@ path = "./log"
 #buffer_size = 1000000
 #enable_perf_warnings = false
 
+[cache]
+# Estimated memory limits in KB (1024 bytes). Set a limit to 0 to disable that cache.
+#tag_ids_kb = 262144
+#record_ids_kb = 131072
+#namespaces_kb = 4096
+#tag_names_kb = 65536
+#tag_domains_kb = 1024
+
 [thumbnails]
 #path = "./thumbnails"
 #cache = true

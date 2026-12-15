@@ -18,6 +18,15 @@
 namespace idhan::httpapi
 {
 
+namespace tag_cache
+{
+[[nodiscard]] std::string key( std::string_view tag_namespace, std::string_view subtag );
+[[nodiscard]] std::string key( NamespaceID namespace_id, std::string_view subtag );
+[[nodiscard]] std::string key( std::string_view text );
+[[nodiscard]] std::optional< TagID > lookup( const std::string& key );
+void insert( std::string key, TagID id );
+} // namespace tag_cache
+
 struct[ [= http::SchemaName { "TagDomain" }] ] TagDomainInfo
 {
 	[[= http::Name { "tag_domain_id" }]][ [= http::Minimum { 1 }] ] TagDomainID id;

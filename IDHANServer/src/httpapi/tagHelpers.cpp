@@ -4,11 +4,46 @@
 #include <format>
 #include <limits>
 
+#include "db/LookupCaches.hpp"
+
 namespace idhan::httpapi
 {
 
+namespace tag_cache
+{
+// Keep the three SQL lookup forms distinct. Either part of a pair can contain a colon.
+std::string key( const std::string_view tag_namespace, const std::string_view subtag )
+{
+	return std::format( "p{}:{}{}", tag_namespace.size(), tag_namespace, subtag );
+}
+
+std::string key( const NamespaceID namespace_id, const std::string_view subtag )
+{
+	return std::format( "i{}:{}", namespace_id, subtag );
+}
+
+std::string key( const std::string_view text )
+{
+	return std::format( "t{}", text );
+}
+
+std::optional< TagID > lookup( const std::string& key )
+{
+	return db::cache::tagIds().lookup( key );
+}
+
+void insert( std::string key, const TagID id )
+{
+	db::cache::tagIds().insert( std::move( key ), id );
+}
+} // namespace tag_cache
+
 runtime::Task< std::optional< TagDomainInfo > > findTagDomain( const TagDomainID id, db::DBContext& db )
 {
+	auto& domains { db::cache::tagDomains() };
+	if ( auto name { domains.lookup( id ) } ) co_return TagDomainInfo { id, std::move( *name ) };
+
+	const auto generation { domains.generation() };
 	db::DBBindings bindings {};
 	bindings.bind( id );
 
@@ -30,6 +65,7 @@ runtime::Task< std::optional< TagDomainInfo > > findTagDomain( const TagDomainID
 	if ( rows.empty() ) co_return std::nullopt;
 
 	const auto& [ domain_id, domain_name ] { rows.row( 0 ) };
+	domains.insert( domain_id, domain_name, generation );
 	co_return TagDomainInfo { .id = domain_id, .name = domain_name };
 }
 
@@ -173,15 +209,25 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 {
 	if ( tag_pairs.empty() ) co_return std::unexpected( http::Response::error( 400, "No tags to create" ) );
 
-	std::vector< std::string > namespaces {};
-	std::vector< std::string > subtags {};
-	namespaces.reserve( tag_pairs.size() );
-	subtags.reserve( tag_pairs.size() );
-	for ( const auto& [ tag_namespace, subtag ] : tag_pairs )
+	std::vector< TagID > tag_ids( tag_pairs.size() );
+	std::vector< std::size_t > missing;
+	std::vector< std::string > namespaces;
+	std::vector< std::string > subtags;
+	for ( std::size_t i = 0; i < tag_pairs.size(); ++i )
 	{
+		const auto& [ tag_namespace, subtag ] { tag_pairs[ i ] };
+		if ( const auto id { tag_cache::lookup( tag_cache::key( tag_namespace, subtag ) ) } )
+		{
+			tag_ids[ i ] = *id;
+			continue;
+		}
+
+		missing.push_back( i );
 		namespaces.push_back( tag_namespace );
 		subtags.push_back( subtag );
 	}
+
+	if ( missing.empty() ) co_return tag_ids;
 
 	db::DBBindings bindings {};
 	bindings.bind( namespaces );
@@ -202,25 +248,26 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 					 .rows< TagID >()
 		};
 
-		std::vector< TagID > tag_ids {};
-		tag_ids.reserve( rows.size() );
+		if ( rows.size() != missing.size() )
+			co_return std::unexpected(
+				http::Response::error(
+					500,
+					std::format(
+						"Failed to create tags. Count mismatch: expected {} got {}", missing.size(), rows.size() ) ) );
+
+		std::size_t row {};
 		for ( const auto& [ tag_id ] : rows )
 		{
 			if ( tag_id <= 0 )
 				co_return std::unexpected(
 					http::Response::error(
 						500, std::format( "Failed to create tag, got {}. Expected tag_id > 0", tag_id ) ) );
-			tag_ids.push_back( tag_id );
-		}
 
-		if ( tag_ids.size() != tag_pairs.size() )
-			co_return std::unexpected(
-				http::Response::error(
-					500,
-					std::format(
-						"Failed to create tags. Count mismatch: expected {} got {}",
-						tag_pairs.size(),
-						tag_ids.size() ) ) );
+			const auto index { missing[ row++ ] };
+			tag_ids[ index ] = tag_id;
+			const auto& [ tag_namespace, subtag ] { tag_pairs[ index ] };
+			tag_cache::insert( tag_cache::key( tag_namespace, subtag ), tag_id );
+		}
 
 		co_return tag_ids;
 	}
@@ -232,6 +279,8 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 
 runtime::Task< std::optional< NamespaceID > > findNamespace( std::string name, db::DBContext& db )
 {
+	if ( const auto ns { db::cache::namespaces().lookup( name ) } ) co_return ns->id;
+
 	db::DBBindings bindings {};
 	bindings.bind( name );
 
@@ -241,17 +290,19 @@ runtime::Task< std::optional< NamespaceID > > findNamespace( std::string name, d
 					 //language=postgresql
 					 R"SQL(
 					SELECT
-					    namespace_id
+					    namespace_id, namespace_text
 					FROM tag_namespaces
 					WHERE namespace_text = fold_tag_text ($1)
 				)SQL",
 					 std::move( bindings ) )
-				 .rows< NamespaceID >()
+			.rows< NamespaceID, std::string >()
 	};
 
 	if ( rows.empty() ) co_return std::nullopt;
 
-	co_return std::get< 0 >( rows.row( 0 ) );
+	const auto& [ id, canonical_name ] { rows.row( 0 ) };
+	db::cache::namespaces().insert( std::move( name ), { id, canonical_name } );
+	co_return id;
 }
 
 runtime::Task< std::expected< NamespaceID, http::Response > > createNamespace( std::string name, db::DBContext& db )
@@ -270,16 +321,18 @@ runtime::Task< std::expected< NamespaceID, http::Response > > createNamespace( s
 					    VALUES ($1)
 					ON CONFLICT (namespace_text)
 					    DO SELECT
-					RETURNING namespace_id
+					RETURNING namespace_id, namespace_text
 				)SQL",
 				std::move( bindings ) )
-			.rows< NamespaceID >()
+			.rows< NamespaceID, std::string >()
 	};
 
 	if ( rows.empty() )
 		co_return std::unexpected( http::Response::error( 500, std::format( "Failed to create namespace {}", name ) ) );
 
-	co_return std::get< 0 >( rows.row( 0 ) );
+	const auto& [ id, canonical_name ] { rows.row( 0 ) };
+	db::cache::namespaces().insert( std::move( name ), { id, canonical_name } );
+	co_return id;
 }
 
 runtime::Task< std::optional< TagID > > findTag(
@@ -287,6 +340,9 @@ runtime::Task< std::optional< TagID > > findTag(
 	std::string subtag_text,
 	db::DBContext& db )
 {
+	auto key { tag_cache::key( namespace_id, subtag_text ) };
+	if ( const auto id { tag_cache::lookup( key ) } ) co_return *id;
+
 	db::DBBindings bindings {};
 	bindings.bind( namespace_id );
 	bindings.bind( subtag_text );
@@ -308,7 +364,9 @@ runtime::Task< std::optional< TagID > > findTag(
 
 	if ( rows.empty() ) co_return std::nullopt;
 
-	co_return std::get< 0 >( rows.row( 0 ) );
+	const auto id { std::get< 0 >( rows.row( 0 ) ) };
+	tag_cache::insert( std::move( key ), id );
+	co_return id;
 }
 
 runtime::Task< std::expected< TagID, http::Response > > createTag(
@@ -341,7 +399,9 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 		co_return std::unexpected(
 			http::Response::error( 500, std::format( "Failed to create tag: {}:{}", namespace_id, subtag_text ) ) );
 
-	co_return std::get< 0 >( rows.row( 0 ) );
+	const auto id { std::get< 0 >( rows.row( 0 ) ) };
+	tag_cache::insert( tag_cache::key( namespace_id, subtag_text ), id );
+	co_return id;
 }
 
 runtime::Task< std::expected< TagID, http::Response > > createTag(
@@ -349,10 +409,15 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 	std::string subtag_text,
 	db::DBContext& db )
 {
+	auto key { tag_cache::key( tag_namespace, subtag_text ) };
+	if ( const auto id { tag_cache::lookup( key ) } ) co_return *id;
+
 	auto namespace_id { co_await createNamespace( std::move( tag_namespace ), db ) };
 	if ( !namespace_id ) co_return std::unexpected( std::move( namespace_id.error() ) );
 
-	co_return co_await createTag( *namespace_id, std::move( subtag_text ), db );
+	auto result { co_await createTag( *namespace_id, std::move( subtag_text ), db ) };
+	if ( result ) tag_cache::insert( std::move( key ), *result );
+	co_return result;
 }
 
 } // namespace idhan::httpapi

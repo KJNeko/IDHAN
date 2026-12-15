@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "LookupCaches.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/db/DBTransaction.hpp"
@@ -64,20 +65,82 @@ static runtime::Task< std::expected< RecordID, std::string > > createRecordWith(
 	co_return std::get< 0 >( rows.row( 0 ) );
 }
 
+static auto& recordIds()
+{
+	static cache::Cache< SHA256, RecordID > ids { cache::budget( "record_ids_kb", 131072 ) };
+	return ids;
+}
+
+runtime::Task< std::optional< std::vector< RecordID > > > recordsForHashes(
+	const std::vector< SHA256 >& hashes,
+	DBContext& db )
+{
+	std::vector< RecordID > ids( hashes.size() );
+	std::vector< std::size_t > missing;
+	std::vector< std::vector< std::byte > > raw;
+	for ( std::size_t i = 0; i < hashes.size(); ++i )
+	{
+		if ( const auto id { recordIds().lookup( hashes[ i ] ) } )
+		{
+			ids[ i ] = *id;
+			continue;
+		}
+
+		missing.push_back( i );
+		const auto& bytes { hashes[ i ].data() };
+		raw.emplace_back( bytes.begin(), bytes.end() );
+	}
+
+	if ( missing.empty() ) co_return ids;
+
+	DBBindings bindings;
+	bindings.bind( raw );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					SELECT records.record_id, input.ord
+					FROM unnest($1::bytea[]) WITH ORDINALITY AS input(sha256, ord)
+					JOIN records USING (sha256)
+				)SQL",
+				std::move( bindings ) )
+			.rows< RecordID, std::int64_t >()
+	};
+
+	if ( rows.size() != missing.size() ) co_return std::nullopt;
+	for ( const auto& [ id, ord ] : rows )
+	{
+		const auto index { missing[ static_cast< std::size_t >( ord ) - 1 ] };
+		ids[ index ] = id;
+		recordIds().insert( hashes[ index ], id );
+	}
+	co_return ids;
+}
+
 runtime::Task< std::optional< RecordID > > recordForHash( const SHA256& sha256, db::DBContext& db )
 {
-	co_return co_await findRecordWith( sha256, db );
+	if ( const auto id { recordIds().lookup( sha256 ) } ) co_return id;
+
+	auto id { co_await findRecordWith( sha256, db ) };
+	if ( id ) recordIds().insert( sha256, *id );
+	co_return id;
 }
 
 runtime::Task< std::expected< RecordID, std::string > > ensureRecord( const SHA256& sha256, db::DBContext& db )
 {
-	co_return co_await createRecordWith( sha256, db );
+	if ( const auto id { recordIds().lookup( sha256 ) } ) co_return *id;
+
+	auto result { co_await createRecordWith( sha256, db ) };
+	if ( result ) recordIds().insert( sha256, *result );
+	co_return result;
 }
 
 runtime::Task< std::expected< RecordID, std::string > > ensureRecord(
 	const SHA256& sha256,
 	db::DBTransaction& transaction )
 {
+	// Keep transaction-local results private until a committed lookup sees them.
 	co_return co_await createRecordWith( sha256, transaction );
 }
 

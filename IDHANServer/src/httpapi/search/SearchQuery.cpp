@@ -8,6 +8,8 @@
 #include <limits>
 #include <ranges>
 
+#include "db/LookupCaches.hpp"
+#include "httpapi/tagHelpers.hpp"
 #include "logging/format_ns.hpp"
 #include "logging/log.hpp"
 #include "splitTag.hpp"
@@ -66,11 +68,23 @@ static runtime::Task<> completeNames(
 	db::DBContext& db,
 	std::string query,
 	const std::vector< TagID >& ids,
-	NameMap& names )
+	NameMap& names,
+	db::cache::Cache< TagID, std::string >* cache = nullptr )
 {
 	std::vector< TagID > missing {};
 	for ( const auto id : ids )
-		if ( !names.contains( id ) ) missing.push_back( id );
+	{
+		if ( names.contains( id ) ) continue;
+		if ( cache )
+		{
+			if ( auto name { cache->lookup( id ) } )
+			{
+				names.emplace( id, std::move( *name ) );
+				continue;
+			}
+		}
+		missing.push_back( id );
+	}
 
 	if ( missing.empty() ) co_return;
 
@@ -79,7 +93,11 @@ static runtime::Task<> completeNames(
 
 	const auto rows { co_await db.query( std::move( query ), std::move( bindings ) ).rows< TagID, std::string >() };
 
-	for ( const auto& [ id, name ] : rows ) names.insert_or_assign( id, name );
+	for ( const auto& [ id, name ] : rows )
+	{
+		if ( cache ) cache->insert( id, name );
+		names.insert_or_assign( id, name );
+	}
 }
 
 static std::string nameOf( const NameMap& names, const TagID id )
@@ -869,16 +887,25 @@ runtime::Task< std::expected< std::unordered_map< std::string, TagID >, http::Re
 	db::DBContext& db,
 	std::vector< std::string > tags )
 {
-	std::vector< std::string > namespaces {};
-	std::vector< std::string > subtags {};
-	namespaces.reserve( tags.size() );
-	subtags.reserve( tags.size() );
-	for ( const auto& tag : tags )
+	std::unordered_map< std::string, TagID > result;
+	std::vector< std::size_t > missing;
+	std::vector< std::string > namespaces;
+	std::vector< std::string > subtags;
+	for ( std::size_t i = 0; i < tags.size(); ++i )
 	{
-		auto [ tag_namespace, tag_subtag ] = splitTag( tag );
+		auto [ tag_namespace, tag_subtag ] = splitTag( tags[ i ] );
+		if ( const auto id { tag_cache::lookup( tag_cache::key( tag_namespace, tag_subtag ) ) } )
+		{
+			result.emplace( tags[ i ], *id );
+			continue;
+		}
+
+		missing.push_back( i );
 		namespaces.emplace_back( std::move( tag_namespace ) );
 		subtags.emplace_back( std::move( tag_subtag ) );
 	}
+
+	if ( missing.empty() ) co_return result;
 
 	constexpr std::string_view query {
 		//language=postgresql
@@ -900,9 +927,12 @@ runtime::Task< std::expected< std::unordered_map< std::string, TagID >, http::Re
 
 	const auto rows { co_await db.query( std::string { query }, std::move( bindings ) ).rows< TagID, std::int64_t >() };
 
-	std::unordered_map< std::string, TagID > result {};
-
-	for ( const auto& [ tag_id, ord ] : rows ) result.emplace( tags[ static_cast< std::size_t >( ord ) - 1 ], tag_id );
+	for ( const auto& [ tag_id, ord ] : rows )
+	{
+		const auto index { static_cast< std::size_t >( ord ) - 1 };
+		result.emplace( tags[ missing[ index ] ], tag_id );
+		tag_cache::insert( tag_cache::key( namespaces[ index ], subtags[ index ] ), tag_id );
+	}
 
 	for ( const auto& tag : tags )
 		if ( !result.contains( tag ) ) [[unlikely]]
@@ -951,6 +981,8 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 {
 	if ( vector.empty() ) co_return std::nullopt;
 
+	auto& cache { db::cache::namespaces() };
+	std::vector< NamespaceID > resolved;
 	std::vector< std::string > namespaces {};
 	namespaces.reserve( vector.size() );
 	for ( const auto& tag : vector )
@@ -961,7 +993,21 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 		const auto namespace_end { tag.find_first_of( ":" ) };
 		if ( namespace_end == std::string::npos || namespace_end == 0 )
 			co_return badRequest( "Invalid namespace wildcard: \'{}\'", tag );
-		namespaces.emplace_back( tag.substr( 0, namespace_end ) );
+
+		auto name { tag.substr( 0, namespace_end ) };
+		if ( auto ns { cache.lookup( name ) } )
+		{
+			resolved.push_back( ns->id );
+			m_namespace_names.insert_or_assign( ns->id, std::move( ns->name ) );
+		}
+		else
+			namespaces.push_back( std::move( name ) );
+	}
+
+	if ( namespaces.empty() )
+	{
+		addNamespaces( std::move( resolved ) );
+		co_return std::nullopt;
 	}
 
 	db::DBBindings bindings {};
@@ -974,24 +1020,23 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 				R"SQL(
 					SELECT
 					    tag_namespaces.namespace_id,
-					    requested.namespace_text
+					    requested.input_text, requested.namespace_text
 					FROM (
-					    SELECT DISTINCT
+					    SELECT DISTINCT input_text,
 					        fold_tag_text (input_text) AS namespace_text
 					    FROM UNNEST($1::TEXT[]) AS input_text
 					) AS requested
 					    LEFT JOIN tag_namespaces ON tag_namespaces.namespace_text = requested.namespace_text
 				)SQL",
 				std::move( bindings ) )
-			.rows< std::optional< NamespaceID >, std::string >()
+			.rows< std::optional< NamespaceID >, std::string, std::string >()
 	};
 
-	std::vector< NamespaceID > resolved {};
-	resolved.reserve( namespace_search.size() );
-	for ( const auto& [ namespace_id, namespace_text ] : namespace_search )
+	for ( const auto& [ namespace_id, input_text, namespace_text ] : namespace_search )
 	{
 		if ( !namespace_id ) co_return notFound( "Namespace \'{}\' in the search does not exist", namespace_text );
 
+		cache.insert( input_text, { *namespace_id, namespace_text } );
 		resolved.emplace_back( *namespace_id );
 		m_namespace_names.insert_or_assign( *namespace_id, namespace_text );
 	}
@@ -1378,7 +1423,7 @@ runtime::Task< idhan::search::Set > SearchQuery::evaluate(
 	std::vector< TagID > tag_ids { m_positive_tags };
 	tag_ids.insert( tag_ids.end(), m_negative_tags.begin(), m_negative_tags.end() );
 
-	co_await completeNames( db, std::string { tag_name_query }, tag_ids, m_tag_names );
+	co_await completeNames( db, std::string { tag_name_query }, tag_ids, m_tag_names, &db::cache::tagNames() );
 	co_await completeNames( db, std::string { namespace_name_query }, m_namespace_ids, m_namespace_names );
 
 	const searchfetch::FetchContext ctx {

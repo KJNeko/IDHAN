@@ -26,6 +26,7 @@
 #include "apiVersion.hpp"
 #include "db/downloaderCookies.hpp"
 #include "db/fileInfo.hpp"
+#include "db/records.hpp"
 #include "db/urlTypes.hpp"
 #include "hyapi/constants/header-names.hpp"
 #include "hyapi/constants/hydrus_version.hpp"
@@ -549,6 +550,8 @@ static http::HTTPTask< http::Response > searchFiles(
 	simdjson::dom::array hashes {};
 	if ( json[ "hashes" ].get( hashes ) == simdjson::SUCCESS )
 	{
+		std::vector< SHA256 > parsed;
+		parsed.reserve( hashes.size() );
 		for ( const simdjson::dom::element entry : hashes )
 		{
 			std::string_view entry_hash {};
@@ -556,11 +559,12 @@ static http::HTTPTask< http::Response > searchFiles(
 				co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
 			const auto sha256 { SHA256::fromHex( entry_hash ) };
 			if ( !sha256 ) co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
-			const auto record_id { co_await findRecord( *sha256, db ) };
-			if ( !record_id ) co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
-			records.emplace_back( *record_id );
+			parsed.push_back( *sha256 );
 		}
-		co_return records;
+
+		auto ids { co_await db::recordsForHashes( parsed, db ) };
+		if ( !ids ) co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
+		co_return std::move( *ids );
 	}
 
 	std::int64_t record_id_value {};

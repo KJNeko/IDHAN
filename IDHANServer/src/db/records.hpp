@@ -24,6 +24,10 @@ runtime::Task<> addRecordTagMappings(
 	const std::vector< TagID >& tag_ids,
 	TagDomainID tag_domain_id );
 
+[[nodiscard]] runtime::Task< std::optional< std::vector< RecordID > > > recordsForHashes(
+	const std::vector< SHA256 >& hashes,
+	DBContext& db );
+
 [[nodiscard]] runtime::Task< std::optional< RecordID > > recordForHash( const SHA256& hash, DBContext& db );
 
 [[nodiscard]] runtime::Task< std::expected< RecordID, std::string > > ensureRecord( const SHA256& hash, DBContext& db );

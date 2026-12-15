@@ -4,6 +4,7 @@
 #include <format>
 #include <simdjson.h>
 
+#include "db/LookupCaches.hpp"
 #include "db/tagDomainCounts.hpp"
 #include "idValidation.hpp"
 #include "idhan/db/DBContext.hpp"
@@ -225,6 +226,10 @@ http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags(
 	db::DBContext& db,
 	http::Query< TagSearchParameters > query )
 {
+	auto key { tag_cache::key( query.value.tag ) };
+	if ( const auto id { tag_cache::lookup( key ) } )
+		co_return http::JsonResponse< TagSearchResponse > { { *id, true } };
+
 	db::DBBindings bindings {};
 	bindings.bind( query.value.tag );
 
@@ -242,7 +247,12 @@ http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags(
 				 .rows< TagID >()
 	};
 
-	if ( !rows.empty() ) co_return http::JsonResponse< TagSearchResponse > { { std::get< 0 >( rows.row( 0 ) ), true } };
+	if ( !rows.empty() )
+	{
+		const auto id { std::get< 0 >( rows.row( 0 ) ) };
+		tag_cache::insert( std::move( key ), id );
+		co_return http::JsonResponse< TagSearchResponse > { { id, true } };
+	}
 
 	co_return http::JsonResponse< TagSearchResponse > {};
 }
@@ -305,7 +315,10 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 	std::vector< SimilarTag > out {};
 	out.reserve( rows.size() );
 	for ( const auto& [ tag_text, tag_id, similarity, count ] : rows )
+	{
+		db::cache::tagNames().insert( tag_id, tag_text );
 		out.push_back( SimilarTag { tag_text, similarity, tag_id, count } );
+	}
 
 	co_return out;
 }
@@ -479,6 +492,7 @@ http::HTTPTask< http::JsonResult< DeletedTagDomainResponse > > deleteTagDomain(
 	if ( rows.empty() )
 		co_return http::Response::error( 404, std::format( "Failed to find tag domain by id {}", *tag_domain_id_e ) );
 
+	db::cache::tagDomains().erase( *tag_domain_id_e );
 	co_return http::JsonResponse< DeletedTagDomainResponse > { { std::get< 0 >( rows.row( 0 ) ) } };
 }
 
