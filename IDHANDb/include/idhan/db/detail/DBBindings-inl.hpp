@@ -301,7 +301,7 @@ struct DBCodec< std::vector< T, Allocator > >
 			detail::appendBytes( bytes, encodeNetwork( std::int32_t { values.empty() ? 0 : 1 } ) );
 			bool has_null { false };
 			if constexpr ( detail::OptionalValue< T >::optional )
-				for ( const auto& value : values ) has_null |= !value.has_value();
+				has_null = std::ranges::any_of( values, []( const auto& value ) { return !value.has_value(); } );
 			detail::appendBytes( bytes, encodeNetwork( std::int32_t { has_null ? 1 : 0 } ) );
 			detail::appendBytes( bytes, encodeNetwork( static_cast< std::uint32_t >( DBCodec< Element >::oid() ) ) );
 			if ( !values.empty() )

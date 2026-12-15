@@ -48,8 +48,6 @@ std::vector< std::byte > encodeNetwork( T value )
 template < typename T >
 T decodeNetwork( std::span< const std::byte > bytes )
 {
-	static_assert( std::is_arithmetic_v< T > && !std::is_same_v< T, bool > );
-	static_assert( sizeof( T ) == 2 || sizeof( T ) == 4 || sizeof( T ) == 8 );
 	if ( bytes.size() != sizeof( T ) ) throw std::invalid_argument( "Invalid network scalar length" );
 
 	using Bits = [:detail::networkBits( ^^T ):];
