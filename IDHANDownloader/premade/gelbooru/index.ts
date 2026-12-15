@@ -36,33 +36,16 @@ interface Credentials {
 }
 
 interface Post {
-	created_at?: string | null;
-	id: string | number;
+	created_at: unknown;
+	id: string;
 	file_url: string;
-	source?: string | null;
-	tags?: string;
+	source: string | null;
+	tags: string;
 }
 
 interface Tag {
 	name: string;
-	type: string | number;
-}
-
-// API responses can be bare arrays, wrapped singleton/arrays, or null/empty envelopes.
-type APIRecords<T> = T[] | Partial<Record<"post" | "tag", T | T[] | null>> | null;
-
-function records<T>(body: APIRecords<T>, member: "post" | "tag"): T[] {
-	if (Array.isArray(body)) {
-		return body;
-	}
-
-	const entries = body?.[member];
-
-	if (entries == null) {
-		return [];
-	}
-
-	return Array.isArray(entries) ? entries : [entries];
+	type: number;
 }
 
 const namespaces: Readonly<Partial<Record<number, string>>> = {
@@ -175,11 +158,13 @@ function credentials(context: Session): Credentials {
 	};
 }
 
+type ApiParams = Readonly<Record<string, string>>;
+
 function apiUrl(
 	site: URL,
 	auth: Credentials,
 	section: "post" | "tag",
-	params: Readonly<Record<string, string>>,
+	params: ApiParams,
 ): URL {
 	const url = new URL("/index.php", site);
 	url.search = new URLSearchParams(
@@ -210,11 +195,38 @@ function postUrl(site: URL, id: string): URL {
 	return url;
 }
 
-async function requestApi<Output>(
+function decodePost(record: Record<string, unknown>): Post {
+	const id = validation.decimalId(record.id, "post.id");
+	const file_url = decode(validation.nonempty(record.file_url, "post.file_url"));
+	const source = validation.nullish(record.source, validation.string, "post.source");
+
+	return {
+		id,
+		file_url,
+		source: source === null ? null : decode(source),
+		tags: record.tags === undefined ? "" : decode(validation.string(record.tags, "post.tags")),
+		created_at: record.created_at,
+	};
+}
+
+function decodeTag(record: Record<string, unknown>): Tag {
+	return {
+		name: decode(validation.nonempty(record.name, "tag.name")),
+		type: validation.numeric(record.type, "tag.type"),
+	};
+}
+
+function requestApi(context: Session, site: URL, auth: Credentials, member: "post", params: ApiParams): Promise<Post[]>;
+function requestApi(context: Session, site: URL, auth: Credentials, member: "tag", params: ApiParams): Promise<Tag[]>;
+async function requestApi(
 	context: Session,
-	url: URL,
-	description: string,
-): Promise<Output> {
+	site: URL,
+	auth: Credentials,
+	member: "post" | "tag",
+	params: ApiParams,
+): Promise<Post[] | Tag[]> {
+	const url = apiUrl(site, auth, member, params);
+	const description = `Gelbooru ${member} API`;
 	const response = await context.request(
 		{
 			url: url.href,
@@ -227,33 +239,20 @@ async function requestApi<Output>(
 		description,
 		`${description} returned an empty body; check the API key and user ID.`
 	);
-	const member = url.searchParams.get("s") === "tag" ? "tag" : "post";
 	const envelope = body === null || Array.isArray(body) ? null : validation.object(body, description);
 
 	if (envelope?.success === false || envelope?.error != null) {
 		throw new Error(`${description} reported an API error`);
 	}
 
+	// The API returns bare arrays, wrapped singletons or arrays, and null or empty envelopes.
 	const entries = Array.isArray(body) ? body : envelope?.[member];
+	if (entries == null) return [];
 
-	for (const entry of entries == null ? [] : Array.isArray(entries) ? entries : [entries]) {
-		const record = validation.object(entry, description);
-
-		if (member === "tag") {
-			record.name = decode(validation.nonempty(record.name, "tag.name"));
-			validation.numeric(record.type, "tag.type");
-		} else {
-			validation.decimalId(record.id, "post.id");
-			record.file_url = decode(validation.nonempty(record.file_url, "post.file_url"));
-			const source = validation.nullish(record.source, validation.string, "post.source");
-
-			if (source != null) record.source = decode(source);
-
-			if (record.tags !== undefined) record.tags = decode(validation.string(record.tags, "post.tags"));
-		}
-	}
-
-	return body as Output;
+	const records: unknown[] = Array.isArray(entries) ? entries : [entries];
+	return member === "tag"
+		? records.map(entry => decodeTag(validation.object(entry, description)))
+		: records.map(entry => decodePost(validation.object(entry, description)));
 }
 
 function postTimestamp(post: Post): number | undefined {
@@ -275,7 +274,7 @@ function postTimestamp(post: Post): number | undefined {
 
 function tagNames(post: Post): string[] {
 	// Matches whitespace separating tag names, e.g. "cat blue_eyes".
-	return (post.tags ?? "").split(/\s+/).filter(Boolean);
+	return post.tags.split(/\s+/).filter(Boolean);
 }
 
 function postSearchTags(tags: string, before: bigint | undefined): string {
@@ -290,15 +289,11 @@ function postSearchTags(tags: string, before: bigint | undefined): string {
 	return filters.join(" ");
 }
 
-function postNumber(post: Post): bigint {
-	return BigInt(validation.decimalId(post.id, "post.id"));
-}
-
 function olderPostCursor(posts: readonly Post[], before: bigint | undefined): bigint | undefined {
 	let cursor = before;
 
 	for (const post of posts) {
-		const id = postNumber(post);
+		const id = BigInt(post.id);
 
 		if (cursor !== undefined && id >= cursor) {
 			throw new Error("Gelbooru search did not return strictly decreasing IDs; cannot safely continue pagination");
@@ -331,7 +326,8 @@ async function tagTypes(
 	}
 
 	for (let index = 0; index < missing.length; index += TAG_BATCH_SIZE) {
-		const url = apiUrl(
+		const tags = await requestApi(
+			context,
 			site,
 			auth,
 			"tag",
@@ -340,11 +336,10 @@ async function tagTypes(
 				limit: String(TAG_BATCH_SIZE),
 			}
 		);
-		const body = await requestApi<APIRecords<Tag>>(context, url, "Gelbooru tag API");
 
-		for (const tag of records(body, "tag")) {
-			types.set(tag.name, Number(tag.type));
-			context.kv.set("tag-type:" + tag.name, Number(tag.type));
+		for (const tag of tags) {
+			types.set(tag.name, tag.type);
+			context.kv.set("tag-type:" + tag.name, tag.type);
 		}
 	}
 
@@ -388,7 +383,7 @@ async function importPosts(
 	const queued: QueuedImport[] = [];
 	const failures: unknown[] = [];
 	for (const post of posts) {
-		const id = String(post.id);
+		const id = post.id;
 		const source = postUrl(site, id);
 		const file = new URL(post.file_url, site);
 		const discoveredUrls = collectHttpUrls((post.source ?? "").split(SOURCE_SEPARATOR));
@@ -500,7 +495,8 @@ export default class Gelbooru {
 		let before: bigint | undefined;
 
 		for (let page = 0; ; ++page) {
-			const url = apiUrl(
+			const posts = await requestApi(
+				session,
 				site,
 				auth,
 				"post",
@@ -510,16 +506,14 @@ export default class Gelbooru {
 					tags: postSearchTags(tags, before),
 				}
 			);
-			const body = await requestApi<APIRecords<Post>>(session, url, "Gelbooru post API");
-			const posts = records(body, "post");
 			before = olderPostCursor(posts, before);
 
-			const first = posts[0];
-			if (page === 0 && first !== undefined && (newest === undefined || postNumber(first) > newest)) {
-				newest = postNumber(first);
+			if (page === 0 && posts[0] !== undefined) {
+				const first = BigInt(posts[0].id);
+				if (newest === undefined || first > newest) newest = first;
 			}
 
-			const fresh = known === undefined ? posts : posts.filter(post => postNumber(post) > known);
+			const fresh = known === undefined ? posts : posts.filter(post => BigInt(post.id) > known);
 			const queued = await importPosts(
 				session,
 				site,
@@ -551,23 +545,13 @@ export default class Gelbooru {
 
 		const site = new URL(input.domain);
 		const auth = credentials(session);
-		const url = apiUrl(
-			site,
-			auth,
-			"post",
-			{
-				id
-			}
-		);
-		const body = await requestApi<APIRecords<Post>>(session, url, "Gelbooru post API");
-		const posts = records(body, "post");
+		const posts = await requestApi(session, site, auth, "post", {id});
 
 		if (posts.length === 0) {
 			throw new Error(`Gelbooru has no post ${id}`);
 		}
 
-
-		if (posts.some((entry) => String(entry.id) !== id)) {
+		if (posts.some((entry) => entry.id !== id)) {
 			throw new Error(`Gelbooru returned an unexpected post for ${id}`);
 		}
 
