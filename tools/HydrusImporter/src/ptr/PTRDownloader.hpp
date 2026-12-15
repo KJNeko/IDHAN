@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QTimer>
 #include <QUrl>
@@ -10,7 +11,6 @@
 #include <filesystem>
 #include <set>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "ptr/PTRFileParser.hpp"
@@ -50,9 +50,10 @@ class PTRDownloader : public QObject
 
   signals:
 
-	void metadataReceived( int total_updates, int total_files );
+	void metadataReceived( int updates, int local, int queued );
 	void fileDownloading( const QString& hash_hex, int current, int total );
-	void fileDownloaded( const QString& hash_hex, int current, int total );
+	void transferProgress( qint64 received, qint64 total );
+	void fileFinished( const QString& hash, qint64 bytes, const QString& error );
 	void progress( const QString& status );
 	void finished( bool success, const QString& message );
 
@@ -63,6 +64,7 @@ class PTRDownloader : public QObject
 
   private:
 
+	void finishQueue();
 	void loadMetadata();
 	void saveMetadata();
 	QUrl makeUrl( const QString& subpath ) const;
@@ -79,6 +81,7 @@ class PTRDownloader : public QObject
 	static constexpr int HEARTBEAT_INTERVAL_MS = 30'000;
 
 	QNetworkAccessManager m_network;
+	QPointer< QNetworkReply > m_active_reply {};
 	std::filesystem::path m_output_dir;
 	QString m_host;
 	quint16 m_port;
@@ -98,10 +101,7 @@ class PTRDownloader : public QObject
 	int m_current_download_index { 0 };
 	int m_total_downloads { 0 };
 	int m_completed_downloads { 0 };
-
-	std::unordered_map< std::string, int > m_hash_to_index;
-	std::unordered_map< int, int > m_remaining_for_index;
-
+	int m_skipped_downloads {};
 };
 
 } // namespace idhan::hydrus::ptr

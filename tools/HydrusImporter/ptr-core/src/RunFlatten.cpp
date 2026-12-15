@@ -1,11 +1,11 @@
 #include "ptr/flatten/RunFlatten.hpp"
 
 #include <json/json.h>
-
 #include <spdlog/spdlog.h>
 
 #include <format>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -19,12 +19,6 @@
 namespace idhan::hydrus::ptr
 {
 
-void announce( const FlattenCallbacks& callbacks, const std::string_view text )
-{
-	spdlog::info( "Flatten: {}", text );
-	if ( callbacks.stage ) callbacks.stage( text );
-}
-
 //! Removes the scratch directory, logging rather than throwing: failing to clean up must not
 //! turn a successful flatten into a failed one.
 void removeWorkDirectory( const std::filesystem::path& work_dir )
@@ -34,32 +28,29 @@ void removeWorkDirectory( const std::filesystem::path& work_dir )
 	if ( ec ) spdlog::warn( "Failed to remove the flatten work directory {}: {}", work_dir.string(), ec.message() );
 }
 
-//! Moves the finished chunks and the relations file out of the staging directory into \p out_dir.
-void publishStagedOutput( const std::filesystem::path& staging_dir,
-                          const std::filesystem::path& out_dir,
-                          const CompactManifest& manifest )
+//! Publish a complete generation by switching only the manifest. Readers using
+//! an earlier manifest can continue to read their original files.
+static void publish(
+	const std::filesystem::path& work,
+	const std::filesystem::path& output,
+	const std::string& generation,
+	CompactManifest& manifest )
 {
-	std::vector< std::filesystem::path > moved;
-
-	const auto move = [ & ]( const std::string& name )
-	{
-		std::filesystem::rename( staging_dir / name, out_dir / name );
-		moved.push_back( out_dir / name );
-	};
-
+	const auto prefix = generation + "/";
+	for ( auto& chunk : manifest.chunks ) chunk.file = prefix + chunk.file;
+	if ( !manifest.relations_file.empty() ) manifest.relations_file = prefix + manifest.relations_file;
+	writeManifest( work, manifest );
+	std::filesystem::rename( work / OUTPUT_STAGING_SUBDIRECTORY, output / generation );
 	try
 	{
-		for ( const auto& chunk : manifest.chunks ) move( chunk.file );
-		if ( !manifest.relations_file.empty() ) move( manifest.relations_file );
+		std::filesystem::rename( work / MANIFEST_FILENAME, output / MANIFEST_FILENAME );
 	}
 	catch ( ... )
 	{
-		std::error_code ec;
-		for ( const auto& path : moved ) std::filesystem::remove( path, ec );
+		removeWorkDirectory( output / generation );
 		throw;
 	}
 }
-
 
 MetadataUpdate loadCorpusMetadata( const std::filesystem::path& dir )
 {
@@ -74,9 +65,12 @@ MetadataUpdate loadCorpusMetadata( const std::filesystem::path& dir )
 			if ( Json::parseFromStream( builder, file, &root, &errors ) )
 			{
 				auto metadata = parseMetadataCacheJson( root );
-				spdlog::info(
-					"Loaded metadata from {}: {} update indices", cache_path.string(), metadata.updates.size() );
-				return metadata;
+				if ( !metadata.updates.empty() )
+				{
+					spdlog::info(
+						"Loaded metadata from {}: {} update indices", cache_path.string(), metadata.updates.size() );
+					return metadata;
+				}
 			}
 			spdlog::warn( "Failed to parse {}: {}", cache_path.string(), errors );
 		}
@@ -106,16 +100,15 @@ MetadataUpdate loadCorpusMetadata( const std::filesystem::path& dir )
 		std::format( "No PTR metadata found in {}. Run the download step first.", dir.string() ) );
 }
 
-FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
-                           const std::filesystem::path& out_dir,
-                           const FlattenCallbacks& callbacks,
+FlattenOutcome runFlatten(
+	const std::filesystem::path& ptr_dir,
+	const std::filesystem::path& out_dir,
+	const FlattenCallbacks& callbacks,
 	const FlattenOptions options )
 {
 	FlattenOutcome outcome {};
 
-	const auto work_dir = out_dir / WORK_SUBDIRECTORY;
-
-	const auto staging_dir = work_dir / OUTPUT_STAGING_SUBDIRECTORY;
+	std::filesystem::path work_dir;
 
 	try
 	{
@@ -134,16 +127,35 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 			return outcome;
 		}
 
-		announce( callbacks, "Loading metadata" );
-		const auto metadata = loadCorpusMetadata( ptr_dir );
-
 		FlattenLiveStats live {};
 		live.discard_terminal_deletes = options.discard_terminal_deletes;
+		const auto announce = [ & ]( FlattenStage stage )
+		{
+			live.stage = stage;
+			live.completed = live.total = 0;
+			if ( callbacks.statsUpdated ) callbacks.statsUpdated( live );
+		};
+		const auto progress = [ & ]( std::size_t done, std::size_t total )
+		{
+			live.completed = done;
+			live.total = total;
+		};
+		announce( FlattenStage::Metadata );
+		const auto metadata = loadCorpusMetadata( ptr_dir );
 
-		announce( callbacks, "Scanning update files" );
+		if ( metadata.updates.empty() ) throw std::runtime_error( "No PTR updates found" );
+		std::random_device random;
+		const auto generation = std::format( "generation-{:08x}{:08x}", random(), random() );
+		const auto scratch = out_dir / ( std::string( WORK_SUBDIRECTORY ) + "-" + generation );
+		if ( !std::filesystem::create_directory( scratch ) )
+			throw std::runtime_error( "Cannot reserve flatten workspace" );
+		work_dir = scratch;
+		const auto staging_dir = work_dir / OUTPUT_STAGING_SUBDIRECTORY;
+
+		announce( FlattenStage::Scan );
 		ScanCallbacks scan_callbacks {};
 		scan_callbacks.cancelled = callbacks.cancelled;
-		scan_callbacks.progress = callbacks.progress;
+		scan_callbacks.progress = progress;
 		scan_callbacks.statsUpdated =
 			[ &callbacks, &live ]( const std::uint64_t events_scanned, const std::uint64_t skipped_files )
 		{
@@ -152,7 +164,7 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 			if ( callbacks.statsUpdated ) callbacks.statsUpdated( live );
 		};
 
-		const auto scan = scanCorpus( ptr_dir, metadata, work_dir, scan_callbacks, options.scan_thread_count );
+		auto scan = scanCorpus( ptr_dir, metadata, work_dir, scan_callbacks, options.scan_thread_count );
 
 		if ( scan.cancelled )
 		{
@@ -162,7 +174,9 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 			return outcome;
 		}
 
-		announce( callbacks, "Collapsing chains" );
+		if ( scan.skipped_files > 0 && scan.events_written == 0 && scan.parents.empty() && scan.siblings.empty() )
+			throw std::runtime_error( "No usable PTR content found. Check the download before flattening." );
+		announce( FlattenStage::Collapse );
 
 		CollapseResult collapse {};
 		RelationsFileStats relation_stats {};
@@ -177,7 +191,7 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 
 			CollapseCallbacks collapse_callbacks {};
 			collapse_callbacks.cancelled = callbacks.cancelled;
-			collapse_callbacks.progress = callbacks.progress;
+			collapse_callbacks.progress = progress;
 			collapse_callbacks.statsUpdated = [ &callbacks, &live ]( const CollapseProgressStats& stats )
 			{
 				live.records_flattened = stats.records_flattened;
@@ -200,7 +214,7 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 					.discard_terminal_deletes = options.discard_terminal_deletes,
 					.thread_count = options.collapse_thread_count } );
 
-			if ( collapse.cancelled )
+			if ( collapse.cancelled || ( callbacks.cancelled && callbacks.cancelled() ) )
 			{
 				outcome.cancelled = true;
 				outcome.message = "Cancelled during collapse";
@@ -208,14 +222,19 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 				return outcome;
 			}
 
-			announce( callbacks, "Writing relations" );
+			announce( FlattenStage::Relations );
 
-			const auto parents = collapseRelations( scan.parents );
-			const auto siblings = collapseRelations( scan.siblings );
+			const auto parents = collapseRelations( std::move( scan.parents ) );
+			const auto siblings = collapseRelations( std::move( scan.siblings ) );
 
 			const TagLookup lookup = [ &definitions ]( const std::uint32_t tag_id )
 			{ return definitions.tag( tag_id ); };
-			relation_stats = writeRelationsFile( staging_dir / RELATIONS_FILENAME, parents, siblings, lookup, &usage );
+			if ( !parents.empty() || !siblings.empty() )
+			{
+				relation_stats =
+					writeRelationsFile( staging_dir / RELATIONS_FILENAME, parents, siblings, lookup, &usage );
+				outcome.manifest.relations_file = RELATIONS_FILENAME;
+			}
 
 			defined_tags = definitions.definedTagCount();
 			used_tags = usage.count();
@@ -226,8 +245,7 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 		outcome.manifest.last_update_index = scan.last_update_index;
 		outcome.manifest.max_records_per_chunk = options.max_records_per_chunk;
 		outcome.manifest.discard_terminal_deletes = options.discard_terminal_deletes;
-		outcome.manifest.relations_file = RELATIONS_FILENAME;
-		outcome.manifest.chunks = collapse.chunks;
+		outcome.manifest.chunks = std::move( collapse.chunks );
 		outcome.manifest.stats = collapse.stats;
 		outcome.manifest.stats.skipped_files = scan.skipped_files;
 		outcome.manifest.stats.skipped_missing_definitions += relation_stats.missing_definitions;
@@ -244,9 +262,15 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 		}
 
 		// Written last. Until this exists the directory is not a compacted directory.
-		announce( callbacks, "Writing manifest" );
-		publishStagedOutput( staging_dir, out_dir, outcome.manifest );
-		writeManifest( out_dir, outcome.manifest );
+		announce( FlattenStage::Publish );
+		if ( callbacks.cancelled && callbacks.cancelled() )
+		{
+			outcome.cancelled = true;
+			outcome.message = "Cancelled before publishing";
+			removeWorkDirectory( work_dir );
+			return outcome;
+		}
+		publish( work_dir, out_dir, generation, outcome.manifest );
 
 		removeWorkDirectory( work_dir );
 
@@ -270,7 +294,7 @@ FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
 		outcome.success = false;
 		outcome.message = e.what();
 		spdlog::error( "Flatten failed: {}", e.what() );
-		removeWorkDirectory( work_dir );
+		if ( !work_dir.empty() ) removeWorkDirectory( work_dir );
 	}
 
 	return outcome;

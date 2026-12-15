@@ -12,8 +12,7 @@
 namespace idhan::hydrus::ptr
 {
 
-//! Every reported hardware thread, the count scanCorpus's thread_count = 0 stands for.
-//! TODO: unused; parallelIndexed falls back to defaultWorkerCount() directly.
+//! Automatic uses the logical CPU count reported by the system.
 unsigned defaultScanThreadCount();
 
 #pragma pack( push, 1 )
@@ -41,9 +40,9 @@ struct ScanCallbacks
 {
 	//! Polled once per update file. Return true to stop early.
 	std::function< bool() > cancelled {};
-	//! (files done, files total, current status text)
-	std::function< void( std::size_t, std::size_t, std::string_view ) > progress {};
-	//! Fired once per update file, after it is processed: (events written to buckets so far,
+	//! (files done, files total)
+	std::function< void( std::size_t, std::size_t ) > progress {};
+	//! Periodic and final totals: (events written to buckets so far,
 	//! update files skipped so far).
 	std::function< void( std::uint64_t, std::uint64_t ) > statsUpdated {};
 };
@@ -71,10 +70,11 @@ struct ScanResult
 //!
 //! \throws std::runtime_error if an update index exceeds MAX_UPDATE_INDEX.
 //! \throws Anything a worker threw, rethrown once the pool has joined.
-ScanResult scanCorpus( const std::filesystem::path& ptr_dir,
-                       const MetadataUpdate& metadata,
-                       const std::filesystem::path& work_dir,
-                       const ScanCallbacks& callbacks,
-                       unsigned thread_count = 0 );
+ScanResult scanCorpus(
+	const std::filesystem::path& ptr_dir,
+	const MetadataUpdate& metadata,
+	const std::filesystem::path& work_dir,
+	const ScanCallbacks& callbacks,
+	unsigned thread_count = 0 );
 
 } // namespace idhan::hydrus::ptr

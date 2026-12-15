@@ -4,9 +4,10 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
+#include <chrono>
 #include <format>
 #include <mutex>
+#include <numeric>
 #include <span>
 #include <string>
 #include <utility>
@@ -14,7 +15,6 @@
 
 #include "ptr/flatten/BucketSpill.hpp"
 #include "ptr/flatten/ChunkFormat.hpp"
-#include "ptr/flatten/CollapseChain.hpp"
 #include "ptr/flatten/ParallelFor.hpp"
 
 namespace idhan::hydrus::ptr
@@ -25,28 +25,22 @@ unsigned defaultCollapseThreadCount()
 	return defaultWorkerCount();
 }
 
-//! One record surviving a bucket's collapse, on its way to the chunk sink.
-struct CollapsedRecord
-{
-	std::array< std::byte, SHA256_BYTES > sha256;
-	std::vector< std::uint32_t > adds;
-	std::vector< std::uint32_t > dels;
-};
-
 //! Everything one bucket's collapse produced, computed with no shared state touched.
 struct BucketCollapseResult
 {
-	std::vector< CollapsedRecord > records {};
+	RecordBatch batch {};
 	std::uint64_t events_scanned { 0 };
 	std::uint64_t mappings_after_collapse { 0 };
 	std::uint64_t terminal_deletes { 0 };
 	std::uint64_t terminal_delete_records { 0 };
+	std::uint64_t missing_hashes {};
 };
 
 //! Reads, sorts, and walks one bucket's events into whole records. Safe to run concurrently for
 //! different buckets.
-BucketCollapseResult collapseOneBucket( const std::filesystem::path& work_dir,
-                                        const std::size_t bucket,
+BucketCollapseResult collapseOneBucket(
+	const std::filesystem::path& work_dir,
+	const std::size_t bucket,
 	const DefinitionReader& definitions,
 	const bool discard_terminal_deletes )
 {
@@ -59,6 +53,7 @@ BucketCollapseResult collapseOneBucket( const std::filesystem::path& work_dir,
 
 	std::ranges::sort( events, eventLess );
 
+	std::vector< std::uint32_t > dels;
 	std::size_t record_start { 0 };
 	while ( record_start < events.size() )
 	{
@@ -70,14 +65,13 @@ BucketCollapseResult collapseOneBucket( const std::filesystem::path& work_dir,
 		const auto sha = definitions.hash( hash_id );
 		if ( !sha.has_value() )
 		{
-			spdlog::warn(
-				"No hash definition for hash_id={}, dropping its {} events", hash_id, record_end - record_start );
+			++out.missing_hashes;
 			record_start = record_end;
 			continue;
 		}
 
-		std::vector< std::uint32_t > adds;
-		std::vector< std::uint32_t > dels;
+		const auto start = out.batch.ids.size();
+		dels.clear();
 
 		const auto deletes_before = out.terminal_deletes;
 
@@ -89,23 +83,20 @@ BucketCollapseResult collapseOneBucket( const std::filesystem::path& work_dir,
 			std::size_t chain_end { chain_start };
 			while ( chain_end < record_end && events[ chain_end ].tag_id == tag_id ) ++chain_end;
 
-			const std::span< const MappingEvent > chain { events.data() + chain_start, chain_end - chain_start };
-			if ( const auto collapsed = collapseChain( chain ); collapsed.has_value() )
+			// Only the final operation is serialized. eventLess breaks ties in favor of deletes.
+			if ( events[ chain_end - 1 ].op == static_cast< std::uint8_t >( EventOp::Add ) )
 			{
-				if ( collapsed->op == EventOp::Add )
-				{
-					adds.push_back( tag_id );
-					++out.mappings_after_collapse;
-				}
-				else
-				{
-					++out.terminal_deletes;
+				out.batch.ids.push_back( tag_id );
+				++out.mappings_after_collapse;
+			}
+			else
+			{
+				++out.terminal_deletes;
 
-					if ( !discard_terminal_deletes )
-					{
-						dels.push_back( tag_id );
-						++out.mappings_after_collapse;
-					}
+				if ( !discard_terminal_deletes )
+				{
+					dels.push_back( tag_id );
+					++out.mappings_after_collapse;
 				}
 			}
 
@@ -114,10 +105,21 @@ BucketCollapseResult collapseOneBucket( const std::filesystem::path& work_dir,
 
 		if ( out.terminal_deletes > deletes_before ) ++out.terminal_delete_records;
 
+		// A discarded removal must not cause the importer to create an empty record.
+		if ( out.batch.ids.size() == start && dels.empty() )
+		{
+			record_start = record_end;
+			continue;
+		}
+
 		std::array< std::byte, SHA256_BYTES > sha_bytes {};
 		std::ranges::copy( *sha, sha_bytes.begin() );
 
-		out.records.push_back( { sha_bytes, std::move( adds ), std::move( dels ) } );
+		out.batch.records.push_back(
+			{ sha_bytes,
+			  static_cast< std::uint32_t >( out.batch.ids.size() - start ),
+			  static_cast< std::uint32_t >( dels.size() ) } );
+		out.batch.ids.append_range( dels );
 
 		record_start = record_end;
 	}
@@ -131,9 +133,13 @@ class ChunkSink
 {
   public:
 
-	ChunkSink( std::filesystem::path out_dir, const std::size_t cap, const TagLookup& lookup, TagUsageSet& usage ) :
+	ChunkSink(
+		std::filesystem::path out_dir,
+		const CollapseOptions& options,
+		const TagLookup& lookup,
+		TagUsageSet& usage ) :
 	  m_out_dir( std::move( out_dir ) ),
-	  m_cap( cap == 0 ? 1 : cap ),
+	  m_cap( std::max< std::size_t >( options.max_records_per_chunk, 1 ) ),
 	  m_lookup( lookup ),
 	  m_usage( usage )
 	{}
@@ -145,20 +151,27 @@ class ChunkSink
 
 	~ChunkSink() = default;
 
-	//! Appends \p records, sealing a chunk on the calling worker whenever the batch reaches the cap.
-	void add( std::vector< CollapsedRecord > records )
+	//! Transfer whole runs under the lock. Compression happens outside it.
+	void add( const RecordBatch& input )
 	{
-		std::unique_lock< std::mutex > lock { m_mutex };
-
-		for ( auto& record : records )
+		auto records = std::span { input.records };
+		auto ids = std::span { input.ids };
+		while ( !records.empty() )
 		{
-			m_pending.push_back( std::move( record ) );
-			if ( m_pending.size() < m_cap ) continue;
-
-			auto batch = takeBatch();
-			lock.unlock();
-			seal( std::move( batch ) );
-			lock.lock();
+			std::unique_lock lock { m_mutex };
+			const auto run = records.first( std::min( m_cap - m_pending.records.size(), records.size() ) );
+			std::size_t count {};
+			for ( const auto& record : run ) count += record.adds + record.dels;
+			m_pending.records.append_range( run );
+			m_pending.ids.append_range( ids.first( count ) );
+			records = records.subspan( run.size() );
+			ids = ids.subspan( count );
+			if ( m_pending.records.size() == m_cap )
+			{
+				auto batch = takeBatch();
+				lock.unlock();
+				seal( std::move( batch ) );
+			}
 		}
 	}
 
@@ -166,7 +179,7 @@ class ChunkSink
 	void close()
 	{
 		std::unique_lock< std::mutex > lock { m_mutex };
-		if ( m_pending.empty() ) return;
+		if ( m_pending.records.empty() ) return;
 
 		auto batch = takeBatch();
 		lock.unlock();
@@ -190,30 +203,24 @@ class ChunkSink
 	struct Batch
 	{
 		std::string name;
-		std::vector< CollapsedRecord > records;
+		RecordBatch data;
 	};
 
 	Batch takeBatch()
 	{
 		Batch batch { std::format( "chunk-{:05}.idhanptr", m_next_index++ ), std::move( m_pending ) };
 		m_pending = {};
-		m_pending.reserve( m_cap );
+
 		return batch;
 	}
 
 	//! \pre The caller holds no lock. Nothing else can reach \p batch.
 	void seal( Batch batch )
 	{
-		ChunkWriter writer { m_out_dir / batch.name };
-		for ( auto& record : batch.records )
-			writer.addRecord( record.sha256, std::move( record.adds ), std::move( record.dels ) );
-
-		const auto records = writer.recordCount();
-
-		const auto stats = writer.finish( m_lookup, &m_usage );
-
+		const auto stats = writeChunk( m_out_dir / batch.name, batch.data, m_lookup, m_usage );
+		const auto records = stats.records;
 		std::lock_guard< std::mutex > lock { m_mutex };
-		m_entries.push_back( ChunkEntry { std::move( batch.name ), records, stats.mappings } );
+		if ( records != 0 ) m_entries.push_back( ChunkEntry { std::move( batch.name ), records, stats.mappings } );
 		m_missing_definitions += stats.missing_definitions;
 	}
 
@@ -223,16 +230,16 @@ class ChunkSink
 	TagUsageSet& m_usage;
 
 	mutable std::mutex m_mutex {};
-	std::vector< CollapsedRecord > m_pending {};
+	RecordBatch m_pending {};
 	std::size_t m_next_index { 0 };
 	std::vector< ChunkEntry > m_entries {};
 	std::uint64_t m_missing_definitions { 0 };
 };
 
-
-CollapseResult collapseBuckets( const std::filesystem::path& work_dir,
-                                const std::filesystem::path& out_dir,
-                                const DefinitionReader& definitions,
+CollapseResult collapseBuckets(
+	const std::filesystem::path& work_dir,
+	const std::filesystem::path& out_dir,
+	const DefinitionReader& definitions,
 	TagUsageSet& usage,
 	const CollapseCallbacks& callbacks,
 	const CollapseOptions options )
@@ -243,14 +250,16 @@ CollapseResult collapseBuckets( const std::filesystem::path& work_dir,
 
 	const TagLookup lookup = [ &definitions ]( const std::uint32_t tag_id ) { return definitions.tag( tag_id ); };
 
-	ChunkSink sink { out_dir, options.max_records_per_chunk, lookup, usage };
+	ChunkSink sink { out_dir, options, lookup, usage };
 
-	std::atomic< std::uint64_t > records_flattened { 0 };
-	std::atomic< std::uint64_t > events_scanned { 0 };
-	std::atomic< std::uint64_t > mappings_after_collapse { 0 };
-	std::atomic< std::uint64_t > terminal_deletes { 0 };
-	std::atomic< std::uint64_t > terminal_delete_records { 0 };
-	std::atomic< std::size_t > buckets_done { 0 };
+	std::uint64_t records_flattened { 0 };
+	std::uint64_t events_scanned { 0 };
+	std::uint64_t mappings_after_collapse { 0 };
+	std::uint64_t terminal_deletes { 0 };
+	std::uint64_t terminal_delete_records { 0 };
+	std::uint64_t missing_hashes {};
+	std::size_t buckets_done {};
+	std::chrono::steady_clock::time_point next_report {};
 
 	std::mutex callback_mutex;
 
@@ -263,39 +272,33 @@ CollapseResult collapseBuckets( const std::filesystem::path& work_dir,
 
 		auto collapsed = collapseOneBucket( work_dir, bucket, definitions, options.discard_terminal_deletes );
 
-		const bool had_events = collapsed.events_scanned > 0;
+		if ( !collapsed.batch.records.empty() ) sink.add( collapsed.batch );
 
-		if ( had_events )
-		{
-			events_scanned.fetch_add( collapsed.events_scanned, std::memory_order_relaxed );
-			mappings_after_collapse.fetch_add( collapsed.mappings_after_collapse, std::memory_order_relaxed );
-			terminal_deletes.fetch_add( collapsed.terminal_deletes, std::memory_order_relaxed );
-			terminal_delete_records.fetch_add( collapsed.terminal_delete_records, std::memory_order_relaxed );
-			records_flattened.fetch_add( collapsed.records.size(), std::memory_order_relaxed );
+		std::lock_guard lock { callback_mutex };
+		events_scanned += collapsed.events_scanned;
+		mappings_after_collapse += collapsed.mappings_after_collapse;
+		terminal_deletes += collapsed.terminal_deletes;
+		terminal_delete_records += collapsed.terminal_delete_records;
+		records_flattened += collapsed.batch.records.size();
+		missing_hashes += collapsed.missing_hashes;
 
-			sink.add( std::move( collapsed.records ) );
-		}
-
-		const auto done = buckets_done.fetch_add( 1, std::memory_order_relaxed ) + 1;
-
-		std::lock_guard< std::mutex > lock { callback_mutex };
-
-		if ( callbacks.progress )
-			callbacks.progress( done, BUCKET_COUNT, std::format( "Collapsing bucket {}", bucket ) );
-
-		if ( had_events && callbacks.statsUpdated )
+		const auto done = ++buckets_done;
+		const auto now = std::chrono::steady_clock::now();
+		if ( done != BUCKET_COUNT && now < next_report ) return true;
+		next_report = now + std::chrono::milliseconds( 250 );
+		if ( callbacks.progress ) callbacks.progress( done, BUCKET_COUNT );
+		if ( callbacks.statsUpdated )
 		{
 			const auto [ chunks, missing ] = sink.totals();
 
 			callbacks.statsUpdated(
 				CollapseProgressStats {
-					.records_flattened = records_flattened.load( std::memory_order_relaxed ),
-					.chains_collapsed = events_scanned.load( std::memory_order_relaxed )
-			                          - mappings_after_collapse.load( std::memory_order_relaxed ),
-					.terminal_deletes = terminal_deletes.load( std::memory_order_relaxed ),
-					.terminal_delete_records = terminal_delete_records.load( std::memory_order_relaxed ),
+					.records_flattened = records_flattened,
+					.chains_collapsed = events_scanned - mappings_after_collapse,
+					.terminal_deletes = terminal_deletes,
+					.terminal_delete_records = terminal_delete_records,
 					.chunks_written = chunks,
-					.skipped_missing_definitions = missing } );
+					.skipped_missing_definitions = missing + missing_hashes } );
 		}
 
 		return true;
@@ -303,23 +306,30 @@ CollapseResult collapseBuckets( const std::filesystem::path& work_dir,
 
 	result.cancelled = !parallelIndexed( BUCKET_COUNT, options.thread_count, body );
 
+	if ( result.cancelled ) return result;
 	sink.close();
 
-	result.stats.skipped_missing_definitions = sink.totals().second;
+	result.stats.skipped_missing_definitions = sink.totals().second + missing_hashes;
 	result.chunks = std::move( sink.entries() );
 
 	std::ranges::sort( result.chunks, []( const auto& a, const auto& b ) { return a.file < b.file; } );
 
-	result.stats.events_scanned = events_scanned.load( std::memory_order_relaxed );
-	result.stats.mappings_after_collapse = mappings_after_collapse.load( std::memory_order_relaxed );
-	result.stats.terminal_deletes = terminal_deletes.load( std::memory_order_relaxed );
-	result.stats.terminal_delete_records = terminal_delete_records.load( std::memory_order_relaxed );
+	records_flattened = 0;
+	for ( const auto& chunk : result.chunks ) records_flattened += chunk.records;
+	result.stats.events_scanned = events_scanned;
+	result.stats.mappings_after_collapse = std::accumulate(
+		result.chunks.begin(),
+		result.chunks.end(),
+		std::uint64_t {},
+		[]( auto total, const auto& chunk ) { return total + chunk.mappings; } );
+	result.stats.terminal_deletes = terminal_deletes;
+	result.stats.terminal_delete_records = terminal_delete_records;
 	result.stats.events_collapsed = result.stats.events_scanned - result.stats.mappings_after_collapse;
 
 	if ( callbacks.statsUpdated )
 		callbacks.statsUpdated(
 			CollapseProgressStats {
-				.records_flattened = records_flattened.load( std::memory_order_relaxed ),
+				.records_flattened = records_flattened,
 				.chains_collapsed = result.stats.events_collapsed,
 				.terminal_deletes = result.stats.terminal_deletes,
 				.terminal_delete_records = result.stats.terminal_delete_records,

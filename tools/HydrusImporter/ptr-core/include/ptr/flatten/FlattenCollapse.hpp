@@ -13,8 +13,7 @@
 namespace idhan::hydrus::ptr
 {
 
-//! Every reported hardware thread, the count CollapseOptions::thread_count = 0 stands for.
-//! TODO: unused; parallelIndexed falls back to defaultWorkerCount() directly.
+//! Automatic uses the logical CPU count reported by the system.
 unsigned defaultCollapseThreadCount();
 
 //! Records per output chunk. Also bounds the importer, which holds one chunk at a time.
@@ -39,10 +38,10 @@ struct CollapseCallbacks
 {
 	//! Polled once per bucket. Return true to stop early.
 	std::function< bool() > cancelled {};
-	//! (buckets done, buckets total, current status text). Counts completions, not bucket indices:
+	//! (buckets done, buckets total). Counts completions, not bucket indices:
 	//! buckets finish out of order.
-	std::function< void( std::size_t, std::size_t, std::string_view ) > progress {};
-	//! Fired once per non-empty bucket. Totals settle in the final call, after the pool joins.
+	std::function< void( std::size_t, std::size_t ) > progress {};
+	//! Periodic totals. Totals settle in the final call, after the pool joins.
 	std::function< void( const CollapseProgressStats& ) > statsUpdated {};
 };
 
@@ -60,7 +59,7 @@ struct CollapseOptions
 	std::size_t max_records_per_chunk { MAX_RECORDS_PER_CHUNK };
 
 	//! Drop terminal deletes instead of writing them into chunks. They are counted either way.
-	bool discard_terminal_deletes { false };
+	bool discard_terminal_deletes { true };
 
 	//! 0 picks defaultCollapseThreadCount().
 	unsigned thread_count { 0 };
@@ -74,9 +73,10 @@ struct CollapseOptions
 //!
 //! \param usage Marked with every tag id that reaches a chunk.
 //! \throws Anything a worker threw, rethrown once the pool has joined.
-CollapseResult collapseBuckets( const std::filesystem::path& work_dir,
-                                const std::filesystem::path& out_dir,
-                                const DefinitionReader& definitions,
+CollapseResult collapseBuckets(
+	const std::filesystem::path& work_dir,
+	const std::filesystem::path& out_dir,
+	const DefinitionReader& definitions,
 	TagUsageSet& usage,
 	const CollapseCallbacks& callbacks,
 	CollapseOptions options = {} );

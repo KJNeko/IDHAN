@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,7 @@ struct CompactManifest
 	FlattenStats stats {};
 };
 
+CompactManifest parseManifest( std::istream& input, const std::filesystem::path& path );
 void writeManifest( const std::filesystem::path& dir, const CompactManifest& manifest );
 
 //! \throws std::runtime_error if the manifest is absent or unparseable.

@@ -1,7 +1,6 @@
 #include "ptr/flatten/Manifest.hpp"
 
 #include <json/json.h>
-
 #include <spdlog/spdlog.h>
 
 #include <format>
@@ -53,7 +52,6 @@ FlattenStats statsFromJson( const Json::Value& json )
 	return stats;
 }
 
-
 void writeManifest( const std::filesystem::path& dir, const CompactManifest& manifest )
 {
 	Json::Value root { Json::objectValue };
@@ -84,9 +82,10 @@ void writeManifest( const std::filesystem::path& dir, const CompactManifest& man
 	if ( !file ) throw std::runtime_error( std::format( "Failed to open manifest {} for writing", path.string() ) );
 
 	Json::StreamWriterBuilder builder;
-	builder[ "indentation" ] = "\t";
+	builder[ "indentation" ] = "";
 	file << Json::writeString( builder, root );
 
+	file.close();
 	if ( !file ) throw std::runtime_error( std::format( "Failed to write manifest {}", path.string() ) );
 }
 
@@ -97,6 +96,11 @@ CompactManifest readManifest( const std::filesystem::path& dir )
 	std::ifstream file { path };
 	if ( !file ) throw std::runtime_error( std::format( "No manifest at {}", path.string() ) );
 
+	return parseManifest( file, path );
+}
+
+CompactManifest parseManifest( std::istream& file, const std::filesystem::path& path )
+{
 	Json::Value root;
 	Json::CharReaderBuilder builder;
 	std::string errors;
@@ -127,9 +131,10 @@ CompactManifest readManifest( const std::filesystem::path& dir )
 		for ( const auto& entry : chunks )
 		{
 			if ( !entry.isObject() ) continue;
-			manifest.chunks.push_back( ChunkEntry { entry.get( "file", "" ).asString(),
-				                                    entry.get( "records", Json::UInt64( 0 ) ).asUInt64(),
-				                                    entry.get( "mappings", Json::UInt64( 0 ) ).asUInt64() } );
+			manifest.chunks.push_back(
+				ChunkEntry { entry.get( "file", "" ).asString(),
+				             entry.get( "records", Json::UInt64( 0 ) ).asUInt64(),
+				             entry.get( "mappings", Json::UInt64( 0 ) ).asUInt64() } );
 		}
 	}
 

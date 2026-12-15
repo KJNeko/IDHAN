@@ -11,15 +11,16 @@
 namespace idhan::hydrus::ptr
 {
 
-PTRFlattenWorker::PTRFlattenWorker( std::filesystem::path ptr_directory,
-                                    std::filesystem::path output_directory,
-	const bool discard_terminal_deletes,
+PTRFlattenWorker::PTRFlattenWorker(
+	std::filesystem::path ptr_directory,
+	std::filesystem::path output_directory,
+	const FlattenOptions options,
 	QObject* parent ) :
   QObject( parent ),
   QRunnable(),
   m_ptr_directory( std::move( ptr_directory ) ),
   m_output_directory( std::move( output_directory ) ),
-  m_discard_terminal_deletes( discard_terminal_deletes )
+  m_options( options )
 {
 	setAutoDelete( false );
 
@@ -36,35 +37,31 @@ void PTRFlattenWorker::run()
 
 	callbacks.cancelled = [ this ] { return m_cancelled.load(); };
 
-	callbacks.stage = [ this ]( const std::string_view text )
-	{ emit progress( QString::fromUtf8( text.data(), static_cast< qsizetype >( text.size() ) ) ); };
-
-	callbacks.progress = [ this ]( const std::size_t done, const std::size_t total, const std::string_view text )
-	{
-		emit subProgress(
-			static_cast< int >( done ),
-			static_cast< int >( total ),
-			QString( "%1 (%2 / %3)" )
-				.arg( QString::fromUtf8( text.data(), static_cast< qsizetype >( text.size() ) ) )
-				.arg( QLocale::system().toString( static_cast< qlonglong >( done ) ) )
-				.arg( QLocale::system().toString( static_cast< qlonglong >( total ) ) ) );
-	};
-
 	callbacks.statsUpdated = [ this ]( const FlattenLiveStats& stats ) { emit statsUpdated( stats ); };
 
-	const auto outcome = runFlatten(
-		m_ptr_directory,
-		m_output_directory,
-		callbacks,
-		FlattenOptions { .discard_terminal_deletes = m_discard_terminal_deletes } );
-
+	const auto outcome = runFlatten( m_ptr_directory, m_output_directory, callbacks, m_options );
 	if ( outcome.cancelled )
 	{
 		emit finished( false, "Cancelled" );
 		return;
 	}
 
-	emit finished( outcome.success, QString::fromStdString( outcome.message ) );
+	if ( !outcome.success )
+	{
+		emit finished( false, QString::fromStdString( outcome.message ) );
+		return;
+	}
+	const auto& stats = outcome.manifest.stats;
+	const auto number = []( std::uint64_t count ) { return QLocale().toString( static_cast< qulonglong >( count ) ); };
+	if ( stats.skipped_files || stats.skipped_missing_definitions )
+	{
+		emit finished(
+			true,
+			QString( "Completed with gaps — %1 skipped files, %2 missing definitions" )
+				.arg( number( stats.skipped_files ), number( stats.skipped_missing_definitions ) ) );
+		return;
+	}
+	emit finished( true, QString( "Ready to import — %1 mappings" ).arg( number( stats.mappings_after_collapse ) ) );
 }
 
 } // namespace idhan::hydrus::ptr

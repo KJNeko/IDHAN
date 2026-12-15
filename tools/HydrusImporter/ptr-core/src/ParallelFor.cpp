@@ -15,9 +15,10 @@ unsigned defaultWorkerCount()
 	return std::max( 1u, std::thread::hardware_concurrency() );
 }
 
-bool parallelIndexed( const std::size_t count,
-                      const unsigned threads,
-                      const std::function< bool( std::size_t ) >& body )
+bool parallelIndexed(
+	const std::size_t count,
+	const unsigned threads,
+	const std::function< bool( std::size_t ) >& body )
 {
 	if ( count == 0 ) return true;
 

@@ -1,7 +1,5 @@
 #include "ptr/flatten/RelationsFile.hpp"
 
-#include <zlib.h>
-
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -10,8 +8,6 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
-
-#include "ptr/flatten/CollapseChain.hpp"
 
 namespace idhan::hydrus::ptr
 {
@@ -23,18 +19,6 @@ void appendPod( std::vector< std::byte >& out, const T& value )
 	out.insert( out.end(), bytes, bytes + sizeof( T ) );
 }
 
-template < typename T >
-T takePod( const std::vector< std::byte >& body, std::size_t& offset, const char* const what )
-{
-	if ( offset + sizeof( T ) > body.size() )
-		throw std::runtime_error( std::format( "Relations file truncated while reading {}", what ) );
-
-	T value {};
-	std::memcpy( &value, body.data() + offset, sizeof( T ) );
-	offset += sizeof( T );
-	return value;
-}
-
 bool relationLess( const RelationEvent& x, const RelationEvent& y )
 {
 	if ( x.a != y.a ) return x.a < y.a;
@@ -42,7 +26,6 @@ bool relationLess( const RelationEvent& x, const RelationEvent& y )
 	if ( x.update_index != y.update_index ) return x.update_index < y.update_index;
 	return x.op < y.op;
 }
-
 
 std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events )
 {
@@ -57,14 +40,9 @@ std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent >
 		while ( end < events.size() && events[ end ].a == events[ start ].a && events[ end ].b == events[ start ].b )
 			++end;
 
-		std::vector< MappingEvent > chain;
-		chain.reserve( end - start );
-		for ( std::size_t i = start; i < end; ++i )
-			chain
-				.push_back( MappingEvent { events[ i ].a, events[ i ].b, events[ i ].update_index, events[ i ].op, 0 } );
-
-		if ( const auto collapsed = collapseChain( chain ); collapsed.has_value() )
-			out.push_back( CollapsedRelation { events[ start ].a, events[ start ].b, collapsed->op } );
+		// The final event wins, including a delete at the same update index.
+		const auto& last = events[ end - 1 ];
+		out.push_back( { last.a, last.b, static_cast< EventOp >( last.op ) } );
 
 		start = end;
 	}
@@ -72,9 +50,10 @@ std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent >
 	return out;
 }
 
-RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
-                                       const std::vector< CollapsedRelation >& parents,
-                                       const std::vector< CollapsedRelation >& siblings,
+RelationsFileStats writeRelationsFile(
+	const std::filesystem::path& path,
+	const std::vector< CollapsedRelation >& parents,
+	const std::vector< CollapsedRelation >& siblings,
 	const TagLookup& lookup,
 	TagUsageSet* const usage )
 {
@@ -153,17 +132,7 @@ RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
 		}
 	}
 
-	uLongf bound = ::compressBound( static_cast< uLong >( body.size() ) );
-	std::vector< std::byte > compressed( bound == 0 ? 1 : bound );
-	if ( ::compress2(
-			 reinterpret_cast< Bytef* >( compressed.data() ),
-			 &bound,
-			 reinterpret_cast< const Bytef* >( body.data() ),
-			 static_cast< uLong >( body.size() ),
-			 Z_DEFAULT_COMPRESSION )
-	     != Z_OK )
-		throw std::runtime_error( "zlib compress2 failed while writing the relations file" );
-	compressed.resize( bound );
+	const auto compressed = compressPayload( body );
 
 	ChunkHeader header {};
 	header.magic = RELATIONS_MAGIC;
@@ -178,6 +147,7 @@ RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
 	file.write( reinterpret_cast< const char* >( &header ), sizeof( header ) );
 	file.write(
 		reinterpret_cast< const char* >( compressed.data() ), static_cast< std::streamsize >( compressed.size() ) );
+	file.close();
 	if ( !file ) throw std::runtime_error( std::format( "Failed to write {}", path.string() ) );
 
 	return stats;

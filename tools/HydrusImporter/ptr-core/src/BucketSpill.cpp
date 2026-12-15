@@ -23,7 +23,8 @@ std::vector< MappingEvent > readBucket( const std::filesystem::path& path )
 {
 	std::error_code ec;
 	const auto size = std::filesystem::file_size( path, ec );
-	if ( ec ) return {};
+	if ( ec == std::errc::no_such_file_or_directory ) return {};
+	if ( ec ) throw std::filesystem::filesystem_error( "Cannot stat bucket", path, ec );
 
 	if ( size % sizeof( MappingEvent ) != 0 )
 		throw std::runtime_error(
@@ -56,7 +57,6 @@ BucketWriter::BucketWriter( std::filesystem::path dir, const std::size_t buffer_
 {
 	std::filesystem::create_directories( m_dir );
 
-	m_files.resize( BUCKET_COUNT );
 	m_buffers.resize( BUCKET_COUNT );
 	m_counts.resize( BUCKET_COUNT );
 	for ( auto& buffer : m_buffers ) buffer.reserve( m_buffer_events );
@@ -76,14 +76,21 @@ BucketWriter::~BucketWriter()
 
 void BucketWriter::write( const MappingEvent& event )
 {
-	const auto bucket = bucketFor( event.hash_id );
+	writeBatch( bucketFor( event.hash_id ), { &event, 1 } );
+}
 
-	std::lock_guard< std::mutex > lock { m_mutexes[ bucket ] };
-
-	m_buffers[ bucket ].push_back( event );
-	++m_counts[ bucket ];
-
-	if ( m_buffers[ bucket ].size() >= m_buffer_events ) flushBucket( bucket );
+void BucketWriter::writeBatch( std::size_t bucket, std::span< const MappingEvent > events )
+{
+	std::lock_guard lock { m_mutexes.at( bucket ) };
+	auto& buffer = m_buffers[ bucket ];
+	m_counts[ bucket ] += events.size();
+	while ( !events.empty() )
+	{
+		const auto count = std::min( events.size(), m_buffer_events - buffer.size() );
+		buffer.append_range( events.first( count ) );
+		events = events.subspan( count );
+		if ( buffer.size() == m_buffer_events ) flushBucket( bucket );
+	}
 }
 
 void BucketWriter::flush()
@@ -111,24 +118,20 @@ void BucketWriter::flushBucket( const std::size_t bucket )
 	auto& buffer = m_buffers[ bucket ];
 	if ( buffer.empty() ) return;
 
-	if ( m_files[ bucket ] == nullptr )
-	{
-		const auto path = bucketPath( m_dir, bucket );
+	// Bound open descriptors by the number of writers, even with thousands of buckets.
+	const auto path = bucketPath( m_dir, bucket );
 #ifdef _WIN32
-		FilePtr file { ::_wfopen( path.c_str(), L"ab" ) };
+	FilePtr file { ::_wfopen( path.c_str(), L"ab" ) };
 #else
-		FilePtr file { std::fopen( path.c_str(), "ab" ) };
+	FilePtr file { std::fopen( path.c_str(), "ab" ) };
 #endif
-		if ( file == nullptr ) throw std::runtime_error( std::format( "Failed to open bucket {}", path.string() ) );
-		m_files[ bucket ] = std::move( file );
-	}
-
-	const auto wrote = std::fwrite( buffer.data(), sizeof( MappingEvent ), buffer.size(), m_files[ bucket ].get() );
+	if ( file == nullptr ) throw std::runtime_error( std::format( "Failed to open bucket {}", path.string() ) );
+	const auto wrote = std::fwrite( buffer.data(), sizeof( MappingEvent ), buffer.size(), file.get() );
 	if ( wrote != buffer.size() )
 		throw std::runtime_error(
 			std::format( "Short write on bucket {}: {} of {} events", bucket, wrote, buffer.size() ) );
 
-	std::fflush( m_files[ bucket ].get() );
+	if ( std::fclose( file.release() ) != 0 ) throw std::runtime_error( "Cannot flush bucket " + path.string() );
 
 	buffer.clear();
 }

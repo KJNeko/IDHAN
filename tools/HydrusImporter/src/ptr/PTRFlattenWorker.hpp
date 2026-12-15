@@ -8,7 +8,7 @@
 #include <atomic>
 #include <filesystem>
 
-#include "ptr/flatten/FlattenLiveStats.hpp"
+#include "ptr/flatten/RunFlatten.hpp"
 
 namespace idhan::hydrus::ptr
 {
@@ -20,9 +20,10 @@ class PTRFlattenWorker : public QObject, public QRunnable
 
   public:
 
-	PTRFlattenWorker( std::filesystem::path ptr_directory,
-	                  std::filesystem::path output_directory,
-		bool discard_terminal_deletes,
+	PTRFlattenWorker(
+		std::filesystem::path ptr_directory,
+		std::filesystem::path output_directory,
+		FlattenOptions options,
 		QObject* parent = nullptr );
 
 	Q_DISABLE_COPY_MOVE( PTRFlattenWorker )
@@ -34,9 +35,6 @@ class PTRFlattenWorker : public QObject, public QRunnable
 
   signals:
 
-	void progress( const QString& status );
-	void subProgress( int current, int total, const QString& status );
-	//! Running counters, forwarded whole at the same cadence as subProgress.
 	void statsUpdated( const idhan::hydrus::ptr::FlattenLiveStats& stats );
 	void finished( bool success, const QString& message );
 
@@ -44,7 +42,7 @@ class PTRFlattenWorker : public QObject, public QRunnable
 
 	std::filesystem::path m_ptr_directory;
 	std::filesystem::path m_output_directory;
-	bool m_discard_terminal_deletes;
+	FlattenOptions m_options;
 	std::atomic< bool > m_cancelled { false };
 };
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QMetaType>
 #include <QObject>
 #include <QRunnable>
@@ -12,6 +13,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "ptr/PTRFileParser.hpp"
 #include "ptr/flatten/ChunkFormat.hpp"
@@ -44,12 +46,20 @@ struct ContentStats
 	int aliases_removed = 0;
 };
 
-//! One row of PTR import history: the stats for a single completed PTR update batch.
+enum class ImportStep
+{
+	Update,
+	Chunk,
+	Relationships
+};
+
+//! One completed unit of work in this run.
 struct PTRHistoryEntry
 {
 	int update_index = 0;
 	int64_t file_count = 0;
 	ContentStats stats;
+	ImportStep step { ImportStep::Update };
 };
 
 } // namespace idhan::hydrus::ptr
@@ -82,6 +92,9 @@ class PTRImportWorker : public QObject, public QRunnable
   signals:
 
 	void progress( const QString& status );
+	void warningsUpdated( qint64 count, const QString& latest );
+	void compactPlan( int chunks, bool has_relationships, int resumed, bool relationships_done );
+	void relationshipsStarted();
 	void subProgress( int current, int total, const QString& status );
 	void fileProcessed( int current, int total );
 	void updateCompleted( const PTRHistoryEntry& entry );
@@ -102,10 +115,19 @@ class PTRImportWorker : public QObject, public QRunnable
 	//! Returns true when cancelled before all updates are imported.
 	bool processInOrder();
 
-	DownloadStatus readDownloadStatus() const;
+	DownloadStatus readDownloadStatus();
+
+	void reportWarning( const QString& message );
+	void finishRun( bool success, const QString& message );
+	qint64 m_warning_count {};
+	QString m_pending_warning {};
+	std::chrono::steady_clock::time_point m_next_warning_update {};
 
 	//! Waits for a file or downloader shutdown, stall, or cancellation; true means the file exists.
 	bool waitForFile( const std::filesystem::path& file_path );
+
+	std::size_t m_skipped_aliases {};
+	int addAliases( TagDomainID domain, const std::vector< std::pair< TagID, TagID > >& pairs, const QString& label );
 
 	ContentStats processSingleContentFile(
 		const std::string& hash_hex,
@@ -121,12 +143,16 @@ class PTRImportWorker : public QObject, public QRunnable
 	//! Imports every chunk the manifest lists. Returns true if cancelled mid-run.
 	bool processCompacted( idhan::TagDomainID domain_id );
 
-	//! Returns IDs in chunk.strings order, creating missing tags; failed entries are zero.
-	std::vector< idhan::TagID > resolveChunkTags( const Chunk& chunk, const QString& progress_prefix );
+	//! Returns IDs in dictionary order. Missing IDs fail the batch.
+	std::vector< idhan::TagID > resolveChunkTags(
+		const std::vector< ChunkStringEntry >& strings,
+		const QString& progress_prefix );
 
 	ContentStats importChunk( const Chunk& chunk, idhan::TagDomainID domain_id, const QString& progress_prefix );
 
 	void loadImportedChunks();
+	QByteArray m_manifest_digest {};
+	std::filesystem::path m_checkpoint {};
 	void saveImportedChunks() const;
 
 	std::filesystem::path m_ptr_directory;

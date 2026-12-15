@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <format>
 #include <mutex>
@@ -32,51 +33,76 @@ struct ScanWorkItem
 	std::uint16_t update_index;
 };
 
-void appendRelations( std::vector< RelationEvent >& out,
-                      const std::vector< std::pair< int, int > >& pairs,
-                      const std::uint16_t update_index,
-                      const EventOp op )
+void appendRelations(
+	std::vector< RelationEvent >& out,
+	const std::vector< std::pair< int, int > >& pairs,
+	const std::uint16_t update_index,
+	const EventOp op )
 {
 	for ( const auto& [ a, b ] : pairs )
 	{
-		out.push_back( RelationEvent { static_cast< std::uint32_t >( a ),
-			                           static_cast< std::uint32_t >( b ),
-			                           update_index,
-			                           static_cast< std::uint8_t >( op ),
-			                           0 } );
+		out.push_back(
+			RelationEvent {
+				static_cast< std::uint32_t >( a ),
+				static_cast< std::uint32_t >( b ),
+				update_index,
+				static_cast< std::uint8_t >( op ),
+				0 } );
 	}
 }
 
-//! \return The number of events written, so the caller never has to diff a shared counter.
-std::uint64_t spillMappings( BucketWriter& buckets,
-                             const std::vector< ContentUpdateMapping >& mappings,
-                             const std::uint16_t update_index,
-                             const EventOp op )
+//! Each scan lane reuses up to 3 MiB of event storage across files.
+std::uint64_t spillMappings( BucketWriter& buckets, const ContentUpdate& content, std::uint16_t index )
 {
-	std::uint64_t written { 0 };
-
-	for ( const auto& mapping : mappings )
+	constexpr std::size_t capacity = 64;
+	thread_local std::vector< std::vector< MappingEvent > > buffers( BUCKET_COUNT );
+	std::vector< std::size_t > touched;
+	std::uint64_t written = 0;
+	const auto spill = [ & ]( const auto& mappings, EventOp op )
 	{
-		for ( const auto hash_id : mapping.hash_ids )
+		for ( const auto& mapping : mappings )
 		{
-			buckets.write( MappingEvent { static_cast< std::uint32_t >( hash_id ),
-				                          static_cast< std::uint32_t >( mapping.tag_id ),
-				                          update_index,
-				                          static_cast< std::uint8_t >( op ),
-				                          0 } );
-			++written;
+			written += mapping.hash_ids.size();
+			for ( const auto id : mapping.hash_ids )
+			{
+				const auto hash = static_cast< std::uint32_t >( id );
+				const auto bucket = bucketFor( hash );
+				auto& buffer = buffers[ bucket ];
+				if ( buffer.empty() )
+				{
+					buffer.reserve( capacity );
+					touched.push_back( bucket );
+				}
+				else if ( buffer.size() == capacity )
+				{
+					buckets.writeBatch( bucket, buffer );
+					buffer.clear();
+				}
+				buffer.push_back(
+					{ hash,
+					  static_cast< std::uint32_t >( mapping.tag_id ),
+					  index,
+					  static_cast< std::uint8_t >( op ),
+					  0 } );
+			}
 		}
+	};
+	spill( content.mappings_add, EventOp::Add );
+	spill( content.mappings_delete, EventOp::Delete );
+	for ( const auto bucket : touched )
+	{
+		buckets.writeBatch( bucket, buffers[ bucket ] );
+		buffers[ bucket ].clear();
 	}
-
 	return written;
 }
 
-
-ScanResult scanCorpus( const std::filesystem::path& ptr_dir,
-                       const MetadataUpdate& metadata,
-                       const std::filesystem::path& work_dir,
-                       const ScanCallbacks& callbacks,
-                       const unsigned thread_count )
+ScanResult scanCorpus(
+	const std::filesystem::path& ptr_dir,
+	const MetadataUpdate& metadata,
+	const std::filesystem::path& work_dir,
+	const ScanCallbacks& callbacks,
+	const unsigned thread_count )
 {
 	ScanResult result {};
 
@@ -117,7 +143,8 @@ ScanResult scanCorpus( const std::filesystem::path& ptr_dir,
 
 	std::atomic< std::uint64_t > events_written { 0 };
 	std::atomic< std::uint64_t > skipped_files { 0 };
-	std::atomic< std::size_t > files_done { 0 };
+	std::size_t files_done {};
+	std::chrono::steady_clock::time_point next_report {};
 
 	std::mutex merge_mutex;
 
@@ -152,10 +179,11 @@ ScanResult scanCorpus( const std::filesystem::path& ptr_dir,
 
 		if ( missing )
 		{
-			spdlog::warn( "Update\n"
-						  "    file missing,\n"
-						  "    skipping: {}",
-						  path.string() );
+			spdlog::warn(
+				"Update\n"
+				"    file missing,\n"
+				"    skipping: {}",
+				path.string() );
 			skipped_files.fetch_add( 1, std::memory_order_relaxed );
 		}
 		else if ( !parse_error.empty() )
@@ -166,16 +194,11 @@ ScanResult scanCorpus( const std::filesystem::path& ptr_dir,
 		}
 		else if ( const auto* const defs = std::get_if< DefinitionsUpdate >( &*parsed ) )
 		{
-			for ( const auto& [ hash_id, hex ] : defs->hash_ids_to_hashes )
-				definitions.writeHash( static_cast< std::uint32_t >( hash_id ), hex );
-
-			for ( const auto& [ tag_id, tag ] : defs->tag_ids_to_tags )
-				definitions.writeTag( static_cast< std::uint32_t >( tag_id ), tag );
+			definitions.writeUpdate( *defs );
 		}
 		else if ( const auto* const content = std::get_if< ContentUpdate >( &*parsed ) )
 		{
-			const auto spilled = spillMappings( buckets, content->mappings_add, item.update_index, EventOp::Add )
-			                   + spillMappings( buckets, content->mappings_delete, item.update_index, EventOp::Delete );
+			const auto spilled = spillMappings( buckets, *content, item.update_index );
 			events_written.fetch_add( spilled, std::memory_order_relaxed );
 
 			appendRelations( parents, content->tag_parents_add, item.update_index, EventOp::Add );
@@ -184,16 +207,15 @@ ScanResult scanCorpus( const std::filesystem::path& ptr_dir,
 			appendRelations( siblings, content->tag_siblings_delete, item.update_index, EventOp::Delete );
 		}
 
-		const auto done = files_done.fetch_add( 1, std::memory_order_relaxed ) + 1;
-
-		std::lock_guard< std::mutex > lock { merge_mutex };
-
+		std::lock_guard lock { merge_mutex };
+		const auto done = ++files_done;
 		result.parents.insert( result.parents.end(), parents.begin(), parents.end() );
 		result.siblings.insert( result.siblings.end(), siblings.begin(), siblings.end() );
 
-		if ( callbacks.progress )
-			callbacks.progress( done, total_files, std::format( "Scanning update {}", item.update_index ) );
-
+		const auto now = std::chrono::steady_clock::now();
+		if ( done != total_files && now < next_report ) return true;
+		next_report = now + std::chrono::milliseconds( 250 );
+		if ( callbacks.progress ) callbacks.progress( done, total_files );
 		if ( callbacks.statsUpdated )
 			callbacks.statsUpdated(
 				events_written.load( std::memory_order_relaxed ), skipped_files.load( std::memory_order_relaxed ) );

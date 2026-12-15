@@ -42,9 +42,12 @@ struct RelationsFile
 	std::vector< RelationRecord > siblings {};
 };
 
-RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
-                                       const std::vector< CollapsedRelation >& parents,
-                                       const std::vector< CollapsedRelation >& siblings,
+RelationsFile readRelationsFile( const std::filesystem::path& path );
+
+RelationsFileStats writeRelationsFile(
+	const std::filesystem::path& path,
+	const std::vector< CollapsedRelation >& parents,
+	const std::vector< CollapsedRelation >& siblings,
 	const TagLookup& lookup,
 	TagUsageSet* usage = nullptr );
 

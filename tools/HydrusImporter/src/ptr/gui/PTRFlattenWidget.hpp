@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QElapsedTimer>
+#include <QThreadPool>
+#include <QTimer>
 #include <QWidget>
 #include <QtGlobal>
 
@@ -45,19 +48,26 @@ class PTRFlattenWidget : public QWidget
 	void onSelectOutput();
 	void onFlatten();
 	void onCancel();
-	void onProgress( const QString& status );
-	void onSubProgress( int current, int total, const QString& status );
 	void onStatsUpdated( const idhan::hydrus::ptr::FlattenLiveStats& stats );
 	void onFinishedSync( bool success, const QString& message );
 
   private:
+
 	//! The corpus's COMPACT_SUBDIRECTORY, or empty when \p source is empty.
 	static QString defaultOutputFor( const QString& source );
 
 	void resetStats();
+	void setRunning( bool running );
+	void updateTiming();
 
 	Ui::PTRFlattenWidget* ui;
 	std::unique_ptr< idhan::hydrus::ptr::PTRFlattenWorker > m_worker {};
+	QThreadPool m_pool {};
+	QTimer m_timer {};
+	QElapsedTimer m_elapsed {};
+	idhan::hydrus::ptr::FlattenLiveStats m_stats {};
+	QElapsedTimer m_stage_time {};
+	idhan::hydrus::ptr::FlattenStage m_stage {};
 	bool m_flattening { false };
 
 	//! Set once the user picks an output directory, after which it stops tracking the source.

@@ -48,48 +48,29 @@ struct ChunkStats
 //! Resolves a PTR tag id to its text.
 using TagLookup = std::function< std::optional< std::string_view >( std::uint32_t ) >;
 
-//! Accumulates records carrying PTR tag ids, then writes one compacted chunk whose string table
-//! is sorted by ptr_tag_id.
-class ChunkWriter
+//! Tag IDs are concatenated in record order, additions then removals.
+struct PendingRecord
 {
-  public:
-
-	explicit ChunkWriter( std::filesystem::path path );
-
-	ChunkWriter( const ChunkWriter& ) = delete;
-	ChunkWriter& operator=( const ChunkWriter& ) = delete;
-	ChunkWriter( ChunkWriter&& ) = delete;
-	ChunkWriter& operator=( ChunkWriter&& ) = delete;
-
-	~ChunkWriter();
-
-	void addRecord( std::array< std::byte, SHA256_BYTES > sha256,
-	                std::vector< std::uint32_t > add_tag_ids,
-	                std::vector< std::uint32_t > del_tag_ids );
-
-	std::size_t recordCount() const noexcept { return m_records.size(); }
-
-	bool empty() const noexcept { return m_records.empty(); }
-
-	const std::filesystem::path& path() const noexcept { return m_path; }
-
-	//! Resolves, sorts, compresses and writes. Calling twice throws.
-	//! \param usage Marked with every tag id in the string table, or null to track nothing.
-	ChunkStats finish( const TagLookup& lookup, TagUsageSet* usage = nullptr );
-
-  private:
-
-	struct PendingRecord
-	{
-		std::array< std::byte, SHA256_BYTES > sha256;
-		std::vector< std::uint32_t > add_tag_ids;
-		std::vector< std::uint32_t > del_tag_ids;
-	};
-
-	std::filesystem::path m_path;
-	std::vector< PendingRecord > m_records {};
-	bool m_finished { false };
+	std::array< std::byte, SHA256_BYTES > sha256;
+	std::uint32_t adds {};
+	std::uint32_t dels {};
 };
+
+struct RecordBatch
+{
+	std::vector< PendingRecord > records;
+	std::vector< std::uint32_t > ids;
+};
+
+//! Both version 2 payloads use zlib's highest compression setting.
+std::vector< std::byte > compressPayload( const std::vector< std::byte >& input );
+
+//! No file is created if none of the mappings has a usable definition.
+ChunkStats writeChunk(
+	const std::filesystem::path& path,
+	const RecordBatch& batch,
+	const TagLookup& lookup,
+	TagUsageSet& usage );
 
 //! One entry of a chunk's string table.
 struct ChunkStringEntry

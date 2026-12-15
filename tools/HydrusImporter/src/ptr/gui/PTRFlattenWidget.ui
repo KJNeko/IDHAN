@@ -1,292 +1,563 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='UTF-8'?>
 <ui version="4.0">
  <class>PTRFlattenWidget</class>
  <widget class="QWidget" name="PTRFlattenWidget">
-  <property name="windowTitle">
-   <string>Flatten</string>
-  </property>
   <layout class="QVBoxLayout" name="rootLayout">
-   <item>
-    <layout class="QHBoxLayout" name="sourceLayout">
-     <item>
-      <widget class="QLabel" name="sourceLabel">
-       <property name="text">
-        <string>PTR files:</string>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QLineEdit" name="sourcePath"/>
-     </item>
-     <item>
-      <widget class="QToolButton" name="selectSource">
-       <property name="text">
-        <string>...</string>
-       </property>
-      </widget>
-     </item>
-    </layout>
+      <property name="spacing">
+          <number>9</number>
+      </property>
+      <item>
+          <widget class="QGroupBox" name="settings">
+              <property name="flat">
+                  <bool>true</bool>
+              </property>
+              <layout class="QVBoxLayout" name="paths">
+                  <property name="spacing">
+                      <number>6</number>
+                  </property>
+                  <item>
+                      <layout class="QHBoxLayout" name="sourceRow" stretch="0,1,0">
+                          <property name="spacing">
+                              <number>8</number>
+                          </property>
+                          <item>
+                              <widget class="QLabel" name="sourceLabel">
+                                  <property name="text">
+                                      <string>Source</string>
+                                  </property>
+                              </widget>
+                          </item>
+                          <item>
+                              <widget class="QLineEdit" name="sourcePath">
+                                  <property name="placeholderText">
+                                      <string>Choose source directory</string>
+                                  </property>
+                                  <property name="clearButtonEnabled">
+                                      <bool>true</bool>
+                                  </property>
+                              </widget>
+                          </item>
+                          <item>
+                              <widget class="QToolButton" name="selectSource">
+                                  <property name="toolTip">
+                                      <string>Choose source directory</string>
+                                  </property>
+                                  <property name="accessibleName">
+                                      <string>Choose source directory</string>
+                                  </property>
+                              </widget>
+                          </item>
+                      </layout>
+                  </item>
+                  <item>
+                      <layout class="QHBoxLayout" name="outputRow" stretch="0,1,0">
+                          <property name="spacing">
+                              <number>8</number>
+                          </property>
+                          <item>
+                              <widget class="QLabel" name="outputLabel">
+                                  <property name="text">
+                                      <string>Output</string>
+                                  </property>
+                              </widget>
+                          </item>
+                          <item>
+                              <widget class="QLineEdit" name="outputPath">
+                                  <property name="placeholderText">
+                                      <string>Choose output directory</string>
+                                  </property>
+                                  <property name="clearButtonEnabled">
+                                      <bool>true</bool>
+                                  </property>
+                              </widget>
+                          </item>
+                          <item>
+                              <widget class="QToolButton" name="selectOutput">
+                                  <property name="toolTip">
+                                      <string>Choose output directory</string>
+                                  </property>
+                                  <property name="accessibleName">
+                                      <string>Choose output directory</string>
+                                  </property>
+                              </widget>
+                          </item>
+                      </layout>
+                  </item>
+              </layout>
+          </widget>
    </item>
    <item>
-    <layout class="QHBoxLayout" name="outputLayout">
-     <item>
-      <widget class="QLabel" name="outputLabel">
-       <property name="text">
-        <string>Output:</string>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QLineEdit" name="outputPath"/>
-     </item>
-     <item>
-      <widget class="QToolButton" name="selectOutput">
-       <property name="text">
-        <string>...</string>
-       </property>
-      </widget>
-     </item>
-    </layout>
-   </item>
-   <item>
-       <widget class="QCheckBox" name="discardTerminalDeletes">
-           <property name="text">
-               <string>Discard terminal deletes</string>
+       <layout class="QHBoxLayout" name="options" stretch="1,0,0,0,0">
+           <property name="spacing">
+               <number>8</number>
            </property>
-           <property name="toolTip">
-               <string>Drop tag removals instead of writing them into chunks.
-
-                   A terminal delete is a tag whose history ended in a removal. It collapses to that removal alone,
-                   never to a paired add, so at import it removes a mapping this import never made. If the tags in your
-                   database came only from the PTR, every one of them is a no-op, and discarding them makes the chunks
-                   smaller and the import faster.
-
-                   Leave this off if you are layering the PTR onto records that already have tags from elsewhere, such
-                   as a Hydrus import: there the removals are meaningful.
-               </string>
-           </property>
-       </widget>
+           <item>
+               <widget class="QCheckBox" name="keepTerminalDeletes">
+                   <property name="text">
+                       <string>Keep final tag removals</string>
+                   </property>
+                   <property name="toolTip">
+                       <string>Keep one removal for histories that end in a delete. Leave unchecked for a fresh import.
+                           Parent and alias changes are always preserved.
+                       </string>
+                   </property>
+               </widget>
+           </item>
+           <item>
+               <widget class="QLabel" name="workerTitle">
+                   <property name="text">
+                       <string>Workers</string>
+                   </property>
+               </widget>
+           </item>
+           <item>
+               <widget class="QSpinBox" name="workers">
+                   <property name="specialValueText">
+                       <string>Automatic</string>
+                   </property>
+                   <property name="maximum">
+                       <number>64</number>
+                   </property>
+                   <property name="toolTip">
+                       <string>Automatic uses the logical CPU count. More workers use more memory.</string>
+                   </property>
+               </widget>
+           </item>
+           <item>
+               <widget class="QPushButton" name="flattenButton">
+                   <property name="text">
+                       <string>Start flatten</string>
+                   </property>
+               </widget>
+           </item>
+           <item>
+               <widget class="QPushButton" name="cancelButton">
+                   <property name="text">
+                       <string>Cancel</string>
+                   </property>
+               </widget>
+           </item>
+       </layout>
    </item>
       <item>
-    <widget class="QLabel" name="statusLabel">
-     <property name="text">
-      <string>Idle</string>
-     </property>
-     <property name="wordWrap">
-      <bool>true</bool>
-     </property>
-    </widget>
-   </item>
-   <item>
-    <widget class="QProgressBar" name="progressBar">
-     <property name="value">
-      <number>0</number>
-     </property>
-    </widget>
-   </item>
-   <item>
-    <widget class="QGroupBox" name="statsGroup">
-     <property name="title">
-      <string>Progress</string>
-     </property>
-     <layout class="QFormLayout" name="statsForm">
-      <item row="0" column="0">
-       <widget class="QLabel" name="eventsScannedLabel">
-        <property name="text">
-         <string>Events scanned:</string>
-        </property>
-       </widget>
-      </item>
-      <item row="0" column="1">
-       <widget class="QLabel" name="eventsScannedValue">
-        <property name="text">
-         <string>0</string>
-        </property>
-       </widget>
-      </item>
-      <item row="1" column="0">
-       <widget class="QLabel" name="recordsFlattenedLabel">
-        <property name="text">
-         <string>Records flattened:</string>
-        </property>
-       </widget>
-      </item>
-      <item row="1" column="1">
-       <widget class="QLabel" name="recordsFlattenedValue">
-        <property name="text">
-         <string>0</string>
-        </property>
-       </widget>
-      </item>
-      <item row="2" column="0">
-       <widget class="QLabel" name="chainsCollapsedLabel">
-        <property name="text">
-         <string>Chains collapsed:</string>
-        </property>
-           <property name="toolTip">
-               <string>Mapping events discarded because a later event for the same record and tag superseded them.
-
-                   The PTR records every add and removal ever made. Only the outcome of each history is worth importing,
-                   and this is how much of it that leaves behind.
-               </string>
-           </property>
-       </widget>
-      </item>
-      <item row="2" column="1">
-       <widget class="QLabel" name="chainsCollapsedValue">
-        <property name="text">
-         <string>0</string>
-        </property>
-       </widget>
-      </item>
-      <item row="3" column="0">
-       <widget class="QLabel" name="terminalDeletesLabel">
-        <property name="text">
-         <string>Terminal deletes kept:</string>
-        </property>
-           <property name="toolTip">
-               <string>Tag removals whose history ended in a delete, replayed at import as removeTags.
-
-                   They collapse to the removal alone, never to a paired add, so they have no effect on records whose
-                   tags came only from this PTR import.
-               </string>
-           </property>
-       </widget>
-      </item>
-      <item row="3" column="1">
-       <widget class="QLabel" name="terminalDeletesValue">
-        <property name="text">
-         <string>0</string>
-        </property>
-       </widget>
-      </item>
-      <item row="4" column="0">
-          <widget class="QLabel" name="terminalDeleteRecordsLabel">
+          <widget class="QLabel" name="note">
               <property name="text">
-                  <string>Records affected:</string>
-              </property>
-              <property name="toolTip">
-                  <string>Records carrying at least one of those removals.</string>
+                  <string>Maximum compression · Requires 60 GiB free on the output drive</string>
               </property>
           </widget>
-      </item>
-         <item row="4" column="1">
-             <widget class="QLabel" name="terminalDeleteRecordsValue">
-                 <property name="text">
-                     <string>0</string>
-                 </property>
-             </widget>
-         </item>
-         <item row="5" column="0">
-       <widget class="QLabel" name="chunksWrittenLabel">
-        <property name="text">
-         <string>Chunks written:</string>
-        </property>
-       </widget>
-      </item>
-         <item row="5" column="1">
-       <widget class="QLabel" name="chunksWrittenValue">
-        <property name="text">
-         <string>0</string>
-        </property>
-       </widget>
-      </item>
-         <item row="6" column="0">
-       <widget class="QLabel" name="skippedFilesLabel">
-        <property name="text">
-         <string>Files skipped:</string>
-        </property>
-       </widget>
-      </item>
-         <item row="6" column="1">
-       <widget class="QLabel" name="skippedFilesValue">
-        <property name="text">
-         <string>0</string>
-        </property>
-       </widget>
-      </item>
-         <item row="7" column="0">
-       <widget class="QLabel" name="skippedMissingDefinitionsLabel">
-        <property name="text">
-         <string>Missing tag definitions skipped:</string>
-        </property>
-           <property name="toolTip">
-               <string>Tags referenced by a mapping or relation that the corpus never defined, so there is no text to
-                   create them with.
-
-                   Distinct from tags disregarded as unused below: those were defined, but nothing ended up using them.
-               </string>
-           </property>
-       </widget>
-      </item>
-         <item row="7" column="1">
-       <widget class="QLabel" name="skippedMissingDefinitionsValue">
-        <property name="text">
-         <string>0</string>
-        </property>
-       </widget>
-         </item>
-         <item row="8" column="0">
-             <widget class="QLabel" name="unusedTagsLabel">
-                 <property name="text">
-                     <string>Tags disregarded (unused):</string>
-                 </property>
-                 <property name="toolTip">
-                     <string>Tags the PTR defined but that were never written to a chunk or a relation, and so are never
-                         created in IDHAN.
-
-                         Every one of their mappings was superseded, addressed a record with no hash definition, or
-                         survived only as a discarded removal.
-
-                         Only known once the relations file has been written, so this stays pending until the run
-                         finishes.
-                     </string>
-                 </property>
-             </widget>
-         </item>
-         <item row="8" column="1">
-             <widget class="QLabel" name="unusedTagsValue">
-                 <property name="text">
-                     <string>-</string>
-        </property>
-       </widget>
-      </item>
-     </layout>
+   </item>
+      <item>
+          <widget class="QFrame" name="progressPanel">
+              <property name="card" stdset="0">
+                  <bool>true</bool>
+              </property>
+              <layout class="QVBoxLayout" name="progressLayout">
+                  <property name="spacing">
+                      <number>12</number>
+                  </property>
+                  <item>
+                      <layout class="QHBoxLayout" name="statusRow" stretch="1,0">
+                          <property name="spacing">
+                              <number>8</number>
+                          </property>
+                          <item>
+                              <widget class="QLabel" name="statusLabel">
+                                  <property name="text">
+                                      <string>Ready to flatten</string>
+                                  </property>
+                                  <property name="wordWrap">
+                                      <bool>true</bool>
+                                  </property>
+                              </widget>
+                          </item>
+                          <item>
+                              <widget class="QLabel" name="timing">
+                                  <property name="text">
+                                      <string>Elapsed 0:00:00</string>
+                                  </property>
+                                  <property name="alignment">
+                                      <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                  </property>
+                              </widget>
+                          </item>
+                      </layout>
+                  </item>
+                  <item>
+                      <layout class="QVBoxLayout" name="stage">
+                          <property name="spacing">
+                              <number>5</number>
+                          </property>
+                          <item>
+                              <layout class="QHBoxLayout" name="stageLabels" stretch="0,1">
+                                  <property name="spacing">
+                                      <number>8</number>
+                                  </property>
+                                  <item>
+                                      <widget class="QLabel" name="stageTitle">
+                                          <property name="text">
+                                              <string>Stage progress</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                                  <item>
+                                      <widget class="QLabel" name="stageCount">
+                                          <property name="text">
+                                              <string>—</string>
+                                          </property>
+                                          <property name="alignment">
+                                              <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                          </property>
+                                      </widget>
+                                  </item>
+                              </layout>
+                          </item>
+                          <item>
+                              <widget class="QProgressBar" name="progressBar">
+                                  <property name="value">
+                                      <number>0</number>
+                                  </property>
+                                  <property name="textVisible">
+                                      <bool>false</bool>
+                                  </property>
+                              </widget>
+                          </item>
+                      </layout>
+                  </item>
+              </layout>
     </widget>
    </item>
    <item>
-    <layout class="QHBoxLayout" name="buttonLayout">
-     <item>
-      <widget class="QPushButton" name="flattenButton">
-       <property name="text">
-        <string>Flatten</string>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QPushButton" name="cancelButton">
-       <property name="text">
-        <string>Cancel</string>
-       </property>
-      </widget>
-     </item>
-    </layout>
+       <layout class="QHBoxLayout" name="metrics" stretch="1,1,1,1">
+           <property name="spacing">
+               <number>8</number>
+           </property>
+           <item>
+               <widget class="QFrame" name="eventsScannedPanel">
+                   <property name="card" stdset="0">
+                       <bool>true</bool>
+                   </property>
+                   <layout class="QVBoxLayout" name="eventsScannedLayout">
+                       <property name="spacing">
+                           <number>4</number>
+                       </property>
+                       <item>
+                           <widget class="QLabel" name="eventsScannedTitle">
+                               <property name="text">
+                                   <string>Events scanned</string>
+                               </property>
+                           </widget>
+                       </item>
+                       <item>
+                           <widget class="QLabel" name="eventsScannedValue">
+                               <property name="text">
+                                   <string>—</string>
+                               </property>
+                           </widget>
+                       </item>
+                   </layout>
+               </widget>
+           </item>
+           <item>
+               <widget class="QFrame" name="chainsCollapsedPanel">
+                   <property name="card" stdset="0">
+                       <bool>true</bool>
+                   </property>
+                   <layout class="QVBoxLayout" name="chainsCollapsedLayout">
+                       <property name="spacing">
+                           <number>4</number>
+                       </property>
+                       <item>
+                           <widget class="QLabel" name="chainsCollapsedTitle">
+                               <property name="text">
+                                   <string>Events omitted</string>
+                               </property>
+                           </widget>
+                       </item>
+                       <item>
+                           <widget class="QLabel" name="chainsCollapsedValue">
+                               <property name="text">
+                                   <string>—</string>
+                               </property>
+                           </widget>
+                       </item>
+                   </layout>
+               </widget>
+           </item>
+           <item>
+               <widget class="QFrame" name="recordsFlattenedPanel">
+                   <property name="card" stdset="0">
+                       <bool>true</bool>
+                   </property>
+                   <layout class="QVBoxLayout" name="recordsFlattenedLayout">
+                       <property name="spacing">
+                           <number>4</number>
+                       </property>
+                       <item>
+                           <widget class="QLabel" name="recordsFlattenedTitle">
+                               <property name="text">
+                                   <string>Records written</string>
+                               </property>
+                           </widget>
+                       </item>
+                       <item>
+                           <widget class="QLabel" name="recordsFlattenedValue">
+                               <property name="text">
+                                   <string>—</string>
+                               </property>
+                           </widget>
+                       </item>
+                   </layout>
+               </widget>
+           </item>
+           <item>
+               <widget class="QFrame" name="chunksWrittenPanel">
+                   <property name="card" stdset="0">
+                       <bool>true</bool>
+                   </property>
+                   <layout class="QVBoxLayout" name="chunksWrittenLayout">
+                       <property name="spacing">
+                           <number>4</number>
+                       </property>
+                       <item>
+                           <widget class="QLabel" name="chunksWrittenTitle">
+                               <property name="text">
+                                   <string>Chunks written</string>
+                               </property>
+                           </widget>
+                       </item>
+                       <item>
+                           <widget class="QLabel" name="chunksWrittenValue">
+                               <property name="text">
+                                   <string>—</string>
+                               </property>
+                           </widget>
+                       </item>
+                   </layout>
+               </widget>
+           </item>
+       </layout>
+   </item>
+      <item>
+          <widget class="QFrame" name="detailsPanel">
+              <property name="card" stdset="0">
+                  <bool>true</bool>
+              </property>
+              <layout class="QHBoxLayout" name="details" stretch="1,1">
+                  <property name="spacing">
+                      <number>36</number>
+                  </property>
+                  <item>
+                      <layout class="QVBoxLayout" name="removalStats">
+                          <property name="spacing">
+                              <number>8</number>
+                          </property>
+                          <item>
+                              <layout class="QHBoxLayout" name="terminalDeletesRow" stretch="0,1">
+                                  <property name="spacing">
+                                      <number>8</number>
+                                  </property>
+                                  <item>
+                                      <widget class="QLabel" name="terminalDeletesLabel">
+                                          <property name="text">
+                                              <string>Final removals dropped</string>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Histories ending in a tag removal.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                                  <item>
+                                      <widget class="QLabel" name="terminalDeletesValue">
+                                          <property name="text">
+                                              <string>—</string>
+                                          </property>
+                                          <property name="alignment">
+                                              <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Histories ending in a tag removal.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                              </layout>
+                          </item>
+                          <item>
+                              <layout class="QHBoxLayout" name="terminalDeleteRecordsRow" stretch="0,1">
+                                  <property name="spacing">
+                                      <number>8</number>
+                                  </property>
+                                  <item>
+                                      <widget class="QLabel" name="terminalDeleteRecordsLabel">
+                                          <property name="text">
+                                              <string>Affected records</string>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Records with one or more final tag removals.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                                  <item>
+                                      <widget class="QLabel" name="terminalDeleteRecordsValue">
+                                          <property name="text">
+                                              <string>—</string>
+                                          </property>
+                                          <property name="alignment">
+                                              <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Records with one or more final tag removals.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                              </layout>
+                          </item>
+                          <item>
+                              <layout class="QHBoxLayout" name="unusedTagsRow" stretch="0,1">
+                                  <property name="spacing">
+                                      <number>8</number>
+                                  </property>
+                                  <item>
+                                      <widget class="QLabel" name="unusedTagsLabel">
+                                          <property name="text">
+                                              <string>Unused tags</string>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Definitions absent from both mappings and relationships.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                                  <item>
+                                      <widget class="QLabel" name="unusedTagsValue">
+                                          <property name="text">
+                                              <string>—</string>
+                                          </property>
+                                          <property name="alignment">
+                                              <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Definitions absent from both mappings and relationships.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                              </layout>
+                          </item>
+                      </layout>
+                  </item>
+                  <item>
+                      <layout class="QVBoxLayout" name="qualityStats">
+                          <property name="spacing">
+                              <number>8</number>
+                          </property>
+                          <item>
+                              <layout class="QHBoxLayout" name="skippedFilesRow" stretch="0,1">
+                                  <property name="spacing">
+                                      <number>8</number>
+                                  </property>
+                                  <item>
+                                      <widget class="QLabel" name="skippedFilesLabel">
+                                          <property name="text">
+                                              <string>Skipped files</string>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Missing or unreadable PTR update files.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                                  <item>
+                                      <widget class="QLabel" name="skippedFilesValue">
+                                          <property name="text">
+                                              <string>—</string>
+                                          </property>
+                                          <property name="alignment">
+                                              <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Missing or unreadable PTR update files.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                              </layout>
+                          </item>
+                          <item>
+                              <layout class="QHBoxLayout" name="skippedMissingDefinitionsRow" stretch="0,1">
+                                  <property name="spacing">
+                                      <number>8</number>
+                                  </property>
+                                  <item>
+                                      <widget class="QLabel" name="skippedMissingDefinitionsLabel">
+                                          <property name="text">
+                                              <string>Missing definitions</string>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>References without a hash or tag definition.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                                  <item>
+                                      <widget class="QLabel" name="skippedMissingDefinitionsValue">
+                                          <property name="text">
+                                              <string>—</string>
+                                          </property>
+                                          <property name="alignment">
+                                              <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>References without a hash or tag definition.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                              </layout>
+                          </item>
+                          <item>
+                              <layout class="QHBoxLayout" name="definedTagsRow" stretch="0,1">
+                                  <property name="spacing">
+                                      <number>8</number>
+                                  </property>
+                                  <item>
+                                      <widget class="QLabel" name="definedTagsLabel">
+                                          <property name="text">
+                                              <string>Defined tags</string>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Total tag definitions in the input.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                                  <item>
+                                      <widget class="QLabel" name="definedTagsValue">
+                                          <property name="text">
+                                              <string>—</string>
+                                          </property>
+                                          <property name="alignment">
+                                              <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                          </property>
+                                          <property name="toolTip">
+                                              <string>Total tag definitions in the input.</string>
+                                          </property>
+                                      </widget>
+                                  </item>
+                              </layout>
+                          </item>
+                      </layout>
+                  </item>
+              </layout>
+          </widget>
    </item>
    <item>
-    <spacer name="verticalSpacer">
+       <spacer name="bottom">
      <property name="orientation">
       <enum>Qt::Vertical</enum>
      </property>
      <property name="sizeHint" stdset="0">
       <size>
-       <width>20</width>
-       <height>40</height>
+          <width>1</width>
+          <height>0</height>
       </size>
      </property>
     </spacer>
    </item>
   </layout>
  </widget>
- <resources/>
- <connections/>
+    <resources/>
+    <connections/>
 </ui>

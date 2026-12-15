@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QNetworkRequest>
+#include <QSaveFile>
 #include <QUrlQuery>
 
 #include <json/json.h>
@@ -134,20 +135,14 @@ void PTRDownloader::saveMetadata()
 	root[ "downloaded_hashes" ] = dl_arr;
 
 	Json::StreamWriterBuilder writer_builder;
-	writer_builder[ "indentation" ] = "  ";
+	writer_builder[ "indentation" ] = "";
 	const auto json_str = Json::writeString( writer_builder, root );
 
 	const auto meta_path = m_output_dir / "ptr_metadata.json";
-	const auto tmp_path = m_output_dir / "ptr_metadata.json.tmp";
-	{
-		std::ofstream file( tmp_path, std::ios::binary | std::ios::trunc );
-		if ( !file ) throw std::runtime_error( "Failed to write ptr_metadata.json.tmp" );
-		file << json_str;
-	}
-
-	std::error_code ec;
-	std::filesystem::rename( tmp_path, meta_path, ec );
-	if ( ec ) throw std::runtime_error( "Failed to finalize ptr_metadata.json: " + ec.message() );
+	QSaveFile file( QString::fromStdString( meta_path.string() ) );
+	const auto size = static_cast< qint64 >( json_str.size() );
+	if ( !file.open( QIODevice::WriteOnly ) || file.write( json_str.data(), size ) != size || !file.commit() )
+		throw std::runtime_error( file.errorString().toStdString() );
 }
 
 void PTRDownloader::startSync()
@@ -184,7 +179,7 @@ void PTRDownloader::startSync()
 void PTRDownloader::cancel()
 {
 	m_cancelled = true;
-	emit progress( "Cancelling..." );
+	if ( m_active_reply && m_active_reply->isRunning() ) m_active_reply->abort();
 }
 
 bool PTRDownloader::loadCachedMetadata()
@@ -231,10 +226,11 @@ bool PTRDownloader::loadCachedMetadata()
 }
 
 void PTRDownloader::buildDownloadQueue()
+try
 {
+	emit progress( tr( "Checking local files…" ) );
+	int local = 0;
 	m_pending_downloads.clear();
-	m_hash_to_index.clear();
-	m_remaining_for_index.clear();
 
 	if ( !m_metadata.updates.empty() )
 	{
@@ -257,10 +253,11 @@ void PTRDownloader::buildDownloadQueue()
 			}
 			else
 			{
-				spdlog::debug( "Update sequence complete:\n"
-							   "    indices 0 to {} ({} updates)",
-							   max_index,
-							   indices.size() );
+				spdlog::debug(
+					"Update sequence complete:\n"
+					"    indices 0 to {} ({} updates)",
+					max_index,
+					indices.size() );
 			}
 		}
 	}
@@ -272,14 +269,13 @@ void PTRDownloader::buildDownloadQueue()
 
 		for ( const auto& h : u.hashes )
 		{
-			m_hash_to_index[ h ] = u.index;
-
 			const auto file_path = m_output_dir / ( h + ".ptrupdate" );
 
-			if ( std::filesystem::exists( file_path ) )
+			if ( std::filesystem::is_regular_file( file_path ) )
 			{
 				m_downloaded_hashes.insert( h );
 				++files_present;
+				++local;
 			}
 			else
 			{
@@ -293,20 +289,10 @@ void PTRDownloader::buildDownloadQueue()
 				m_pending_downloads.push_back( h );
 			}
 
-			QCoreApplication::processEvents();
+			if ( ( local + m_pending_downloads.size() ) % 256 == 0 ) QCoreApplication::processEvents();
 			if ( m_cancelled )
 			{
-				m_state = State::Idle;
-				m_persist_state = "cancelled";
-				try
-				{
-					saveMetadata();
-				}
-				catch ( const std::exception& e )
-				{
-					spdlog::warn( "Failed to persist cancelled state: {}", e.what() );
-				}
-				emit finished( false, "Cancelled" );
+				finishQueue();
 				return;
 			}
 		}
@@ -319,7 +305,6 @@ void PTRDownloader::buildDownloadQueue()
 				files_present,
 				u.hashes.size(),
 				files_missing );
-			m_remaining_for_index[ u.index ] = files_missing;
 		}
 		else
 		{
@@ -329,6 +314,7 @@ void PTRDownloader::buildDownloadQueue()
 
 	m_total_downloads = static_cast< int >( m_pending_downloads.size() );
 	m_completed_downloads = 0;
+	m_skipped_downloads = 0;
 	m_current_download_index = 0;
 
 	spdlog::info(
@@ -336,24 +322,29 @@ void PTRDownloader::buildDownloadQueue()
 		m_total_downloads,
 		m_metadata.updates.size() );
 	for ( const auto& u : m_metadata.updates )
-		spdlog::trace( "  update\n"
-					   "    index = {} : {} hashes",
-					   u.index,
-					   u.hashes.size() );
+		spdlog::trace(
+			"  update\n"
+			"    index = {} : {} hashes",
+			u.index,
+			u.hashes.size() );
 
-	if ( m_total_downloads == 0 )
+	emit metadataReceived( static_cast< int >( m_metadata.updates.size() ), local, m_total_downloads );
+	if ( !m_total_downloads )
 	{
-		spdlog::info( "No pending downloads, metadata is up to date" );
-		m_state = State::Done;
-		m_persist_state = "done";
-		saveMetadata();
-		emit finished( true, "Already up to date. No new files." );
+		finishQueue();
 		return;
 	}
-
-	emit metadataReceived( static_cast< int >( m_metadata.updates.size() ), m_total_downloads );
+	m_state = State::DownloadingUpdates;
+	// The scan recovers verified files from disk. Checkpoint the full manifest on a timer
+	// and at completion instead of rewriting it after every update group.
 	m_heartbeat_timer.start();
 	downloadNextUpdate();
+}
+
+catch ( const std::exception& e )
+{
+	m_state = State::Error;
+	emit finished( false, tr( "Could not check local files. %1" ).arg( QString::fromUtf8( e.what() ) ) );
 }
 
 void PTRDownloader::downloadMetadata()
@@ -371,7 +362,7 @@ void PTRDownloader::downloadMetadata()
 	spdlog::debug( "Metadata URL: {}", url.toString().toStdString() );
 	spdlog::debug( "Requesting metadata from index 0 to ensure completeness" );
 
-	emit progress( "Downloading metadata (from index 0)..." );
+	emit progress( tr( "Downloading metadata…" ) );
 
 	QNetworkRequest request( url );
 	request.setRawHeader( "User-Agent", "IDHAN PTR Importer/0.1" );
@@ -379,6 +370,7 @@ void PTRDownloader::downloadMetadata()
 	request.setTransferTimeout( 30000 );
 
 	auto* reply = m_network.get( request );
+	m_active_reply = reply;
 
 	connect(
 		reply, &QNetworkReply::sslErrors, reply, [ reply ]( const QList< QSslError >& ) { reply->ignoreSslErrors(); } );
@@ -401,10 +393,8 @@ void PTRDownloader::downloadMetadata()
 
 bool PTRDownloader::updateExists( const std::string& value )
 {
-	const auto output_dir { m_output_dir };
-	const auto expected_path { output_dir / ( value + ".ptrupdate" ) };
-	const auto absolute { std::filesystem::absolute( expected_path ) };
-	return std::filesystem::exists( absolute );
+	std::error_code ec;
+	return std::filesystem::is_regular_file( m_output_dir / ( value + ".ptrupdate" ), ec );
 }
 
 void PTRDownloader::onMetadataReply( QNetworkReply* reply )
@@ -492,58 +482,53 @@ void PTRDownloader::onMetadataReply( QNetworkReply* reply )
 	buildDownloadQueue();
 }
 
-void PTRDownloader::downloadNextUpdate()
+void PTRDownloader::finishQueue()
 {
-	spdlog::debug(
-		"downloadNextUpdate: index={}/{} completed={}",
-		m_current_download_index,
-		m_pending_downloads.size(),
-		m_completed_downloads );
-
-	if ( m_cancelled )
+	m_heartbeat_timer.stop();
+	const int failed = m_total_downloads - m_completed_downloads - m_skipped_downloads;
+	const bool complete = !m_cancelled && failed == 0;
+	m_state = m_cancelled ? State::Idle : ( complete ? State::Done : State::Error );
+	m_persist_state = m_cancelled ? "cancelled" : ( complete ? "done" : "error" );
+	try
 	{
-		spdlog::warn( "Download cancelled during update fetch" );
-		m_state = State::Idle;
-		m_heartbeat_timer.stop();
-		m_persist_state = "cancelled";
-		try
-		{
-			saveMetadata();
-		}
-		catch ( const std::exception& e )
-		{
-			spdlog::warn( "Failed to persist cancelled state: {}", e.what() );
-		}
-		emit finished( false, "Cancelled" );
+		saveMetadata();
+	}
+	catch ( const std::exception& e )
+	{
+		m_state = State::Error;
+		emit finished( false, tr( "Could not save download progress. %1" ).arg( QString::fromUtf8( e.what() ) ) );
 		return;
 	}
+	if ( m_cancelled )
+		emit finished( false, tr( "Download cancelled" ) );
+	else if ( failed )
+		emit finished( false, tr( "Failed files: %1. Start again to retry." ).arg( QLocale().toString( failed ) ) );
+	else if ( !m_completed_downloads )
+		emit finished( true, tr( "Already up to date" ) );
+	else
+		emit finished( true, tr( "Download complete" ) );
+}
 
-	if ( m_current_download_index >= static_cast< int >( m_pending_downloads.size() ) )
+void PTRDownloader::downloadNextUpdate()
+{
+	// A file can appear after the directory scan. Advance the queue without
+	// counting it as a transfer or waiting for a reply that will never arrive.
+	while ( !m_cancelled && m_current_download_index < m_total_downloads
+	        && updateExists( m_pending_downloads[ m_current_download_index ] ) )
 	{
-		spdlog::info( "All {} updates downloaded successfully", m_completed_downloads );
-		m_state = State::Done;
-		m_heartbeat_timer.stop();
-		m_persist_state = "done";
-		saveMetadata();
-		emit finished( true, QString( "Downloaded %1 files." ).arg( QLocale::system().toString( m_completed_downloads ) ) );
+		const auto& hash = m_pending_downloads[ m_current_download_index++ ];
+		m_downloaded_hashes.insert( hash );
+		++m_skipped_downloads;
+		emit fileFinished( QString::fromStdString( hash ), 0, {} );
+	}
+	if ( m_cancelled || m_current_download_index == m_total_downloads )
+	{
+		finishQueue();
 		return;
 	}
 
 	const auto& hash_hex = m_pending_downloads[ m_current_download_index ];
-
-	if ( updateExists( hash_hex ) )
-	{
-		spdlog::info( "Skipping update {} because it already exists", hash_hex );
-		return;
-	}
-
-	spdlog::info( "Downloading update {}/{}: {}", m_current_download_index + 1, m_total_downloads, hash_hex );
-
 	emit fileDownloading( QString::fromStdString( hash_hex ), m_current_download_index + 1, m_total_downloads );
-	emit progress( QString( "Downloading %1/%2: %3" )
-	                   .arg( QLocale::system().toString( m_current_download_index + 1 ) )
-	                   .arg( QLocale::system().toString( m_total_downloads ) )
-	                   .arg( QString::fromStdString( hash_hex ) ) );
 
 	auto url = makeUrl( "update" );
 	QUrlQuery query;
@@ -556,6 +541,8 @@ void PTRDownloader::downloadNextUpdate()
 	request.setTransferTimeout( 60000 );
 
 	auto* reply = m_network.get( request );
+	m_active_reply = reply;
+	connect( reply, &QNetworkReply::downloadProgress, this, &PTRDownloader::transferProgress );
 
 	connect(
 		reply, &QNetworkReply::sslErrors, reply, [ reply ]( const QList< QSslError >& ) { reply->ignoreSslErrors(); } );
@@ -587,135 +574,39 @@ void PTRDownloader::downloadNextUpdate()
 void PTRDownloader::onUpdateReply( QNetworkReply* reply, QString hash_hex )
 {
 	const auto http_status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
-	const auto error_str = reply->errorString().toStdString();
-	const auto error_code = reply->error();
-
-	spdlog::trace(
-		"Update\n"
-		"    reply for {} : http_status = {},\n"
-		"    error_code = {},\n"
-		"    msg = {}",
-		hash_hex.toStdString(),
-		http_status,
-		static_cast< int >( error_code ),
-		error_str );
 
 	reply->deleteLater();
-
 	if ( m_cancelled )
 	{
-		spdlog::warn( "Update\n"
-					  "    download cancelled for {}",
-					  hash_hex.toStdString() );
-		m_state = State::Idle;
-		emit finished( false, "Cancelled" );
+		finishQueue();
 		return;
 	}
-
-	if ( error_code != QNetworkReply::NoError )
-	{
-		spdlog::warn(
-			"Failed to download update {}: error_code={}, http_status={}, msg={}",
-			hash_hex.toStdString(),
-			static_cast< int >( error_code ),
-			http_status,
-			error_str );
-
-		const auto response_data = reply->readAll();
-		if ( !response_data.isEmpty() )
-		{
-			spdlog::debug(
-				"Error response body for {} ({} bytes): {}",
-				hash_hex.toStdString(),
-				response_data.size(),
-				response_data.left( 500 ).toStdString() );
-		}
-		else
-		{
-			spdlog::debug( "No response body for {} (connection likely closed)", hash_hex.toStdString() );
-		}
-	}
+	const auto data = reply->readAll();
+	QString error;
+	if ( reply->error() != QNetworkReply::NoError )
+		error = reply->errorString();
+	else if ( data.isEmpty() )
+		error = tr( "Empty response" );
+	else if ( QCryptographicHash::hash( data, QCryptographicHash::Sha256 ).toHex() != hash_hex.toLower() )
+		error = tr( "SHA-256 mismatch" );
 	else
 	{
-		const auto data = reply->readAll();
-		spdlog::debug( "Received {} bytes for update {}", data.size(), hash_hex.toStdString() );
-
-		if ( data.isEmpty() )
-		{
-			spdlog::warn( "Empty response body for update {} (HTTP status {})", hash_hex.toStdString(), http_status );
-		}
-		else
-		{
-			const auto actual_hash = QCryptographicHash::hash( data, QCryptographicHash::Sha256 ).toHex();
-			const auto expected_hash = hash_hex.toLower();
-			if ( actual_hash != expected_hash )
-			{
-				spdlog::error(
-					"SHA-256 mismatch for {}: expected={}, actual={}",
-					hash_hex.toStdString(),
-					expected_hash.toStdString(),
-					actual_hash.toStdString() );
-			}
-			else
-			{
-				spdlog::trace( "SHA-256 verified for {}", hash_hex.toStdString() );
-				try
-				{
-					const auto file_path = m_output_dir / ( hash_hex.toStdString() + ".ptrupdate" );
-					std::ofstream file( file_path, std::ios::binary );
-					if ( !file )
-					{
-						spdlog::error( "Failed to open output file: {}", file_path.string() );
-					}
-					else
-					{
-						file.write( data.data(), static_cast< std::streamsize >( data.size() ) );
-						if ( !file )
-						{
-							spdlog::error( "Failed to write {} bytes to {}", data.size(), file_path.string() );
-						}
-						else
-						{
-							m_downloaded_hashes.insert( hash_hex.toStdString() );
-							++m_completed_downloads;
-
-							spdlog::debug(
-								"Saved update {} to {} ({} bytes)",
-								hash_hex.toStdString(),
-								file_path.string(),
-								data.size() );
-
-							emit fileDownloaded( hash_hex, m_completed_downloads, m_total_downloads );
-
-							if ( const auto idx_it = m_hash_to_index.find( hash_hex.toStdString() );
-							     idx_it != m_hash_to_index.end() )
-							{
-								if ( const auto rem_it = m_remaining_for_index.find( idx_it->second );
-								     rem_it != m_remaining_for_index.end() && --rem_it->second <= 0 )
-								{
-									try
-									{
-										saveMetadata();
-									}
-									catch ( const std::exception& e )
-									{
-										spdlog::warn( "Failed to persist index completion: {}", e.what() );
-									}
-								}
-							}
-						}
-					}
-				}
-				catch ( const std::exception& e )
-				{
-					spdlog::error( "Failed to save update {}: {}", hash_hex.toStdString(), e.what() );
-				}
-			}
-		}
+		// Only expose a complete verified file to a concurrent importer or a retry.
+		QSaveFile
+			output( QString::fromStdString( ( m_output_dir / ( hash_hex.toStdString() + ".ptrupdate" ) ).string() ) );
+		if ( !output.open( QIODevice::WriteOnly ) || output.write( data ) != data.size() || !output.commit() )
+			error = output.errorString();
 	}
-
+	if ( error.isEmpty() )
+	{
+		const auto hash = hash_hex.toStdString();
+		m_downloaded_hashes.insert( hash );
+		++m_completed_downloads;
+	}
+	else
+		spdlog::warn( "PTR update {} failed (HTTP {}): {}", hash_hex.toStdString(), http_status, error.toStdString() );
 	++m_current_download_index;
-	spdlog::info( "Completed {}/{}", m_completed_downloads, m_total_downloads );
+	emit fileFinished( hash_hex, data.size(), error );
 	downloadNextUpdate();
 }
 
@@ -724,6 +615,7 @@ MetadataUpdate PTRDownloader::parseMetadataBytes( const QByteArray& data )
 	const std::vector< char > compressed( data.begin(), data.end() );
 	auto root = decompressToJson( compressed );
 
+	if ( spdlog::should_log( spdlog::level::trace ) )
 	{
 		Json::StreamWriterBuilder w;
 		w[ "indentation" ] = "";
@@ -733,8 +625,7 @@ MetadataUpdate PTRDownloader::parseMetadataBytes( const QByteArray& data )
 	// Response is a HydrusDictionary (type 21) wrapping a MetadataUpdate under "metadata_slice"
 	// Wire format: [21, 1, {"list_sim_sim": [["metadata_slice", [37, 1, metadata_data]], ...], ...}]
 	if ( root.isArray() && root.size() >= 3 && root[ 0 ].asInt() == SERIALISABLE_TYPE_METADATA )
-	{
-	}
+	{}
 	else if ( root.isArray() && root.size() >= 3 && root[ 0 ].asInt() == HYDRUS_TYPE_DICTIONARY )
 	{
 		const auto& info = root[ 2 ];
@@ -776,15 +667,9 @@ MetadataUpdate PTRDownloader::parseMetadataBytes( const QByteArray& data )
 		throw std::runtime_error( "Expected HydrusDictionary (21) or MetadataUpdate (37), got " + type_str );
 	}
 
-	const auto parsed = parseUpdateJson( root );
-	const auto* new_meta = std::get_if< MetadataUpdate >( &parsed );
-	if ( !new_meta )
-	{
-		spdlog::error( "Metadata response is not a MetadataUpdate type" );
-		throw std::runtime_error( "Expected Metadata update type" );
-	}
-
-	return *new_meta;
+	if ( !root.isArray() || root.size() < 3 || root[ 0 ].asInt() != SERIALISABLE_TYPE_METADATA )
+		throw std::runtime_error( "Expected metadata update" );
+	return parseMetadataUpdate( root[ 2 ] );
 }
 
 void PTRDownloader::processMetadataResponse( const QByteArray& data )
@@ -798,15 +683,16 @@ void PTRDownloader::processMetadataResponse( const QByteArray& data )
 
 	for ( const auto& u : new_meta.updates )
 	{
-		spdlog::trace( "  update\n"
-					   "    index = {} : {} hashes,\n"
-					   "begin\n"
-					   "    = {},\n"
-					   "    end = {}",
-					   u.index,
-					   u.hashes.size(),
-					   u.begin,
-					   u.end );
+		spdlog::trace(
+			"  update\n"
+			"    index = {} : {} hashes,\n"
+			"begin\n"
+			"    = {},\n"
+			"    end = {}",
+			u.index,
+			u.hashes.size(),
+			u.begin,
+			u.end );
 	}
 
 	this->m_metadata = std::move( new_meta );

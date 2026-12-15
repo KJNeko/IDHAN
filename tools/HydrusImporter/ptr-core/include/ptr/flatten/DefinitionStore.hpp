@@ -13,6 +13,7 @@
 namespace idhan::hydrus::ptr
 {
 
+struct DefinitionsUpdate;
 inline constexpr std::size_t SHA256_BYTES { 32 };
 
 inline constexpr const char* HASHES_FILENAME { "hashes.bin" };
@@ -44,6 +45,7 @@ class DefinitionWriter
 	DefinitionWriter& operator=( DefinitionWriter&& ) = delete;
 
 	~DefinitionWriter();
+	void writeUpdate( const DefinitionsUpdate& update );
 
 	//! \param sha256_hex Must be exactly 64 hex characters.
 	//! \return true if written.
