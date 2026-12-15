@@ -146,19 +146,25 @@ inline Response serializeResponse( Response response )
 	return response;
 }
 
+[[nodiscard]] inline Response reflectedJsonResponse(
+	std::uint16_t status,
+	std::string_view json,
+	const proxygen::HTTPHeaders& headers )
+{
+	auto result { Response::json( status, folly::IOBuf::copyBuffer( json ) ) };
+	headers.forEach( [ &result ]( const std::string& name, const std::string& value )
+	                 { result.message.getHeaders().add( name, value ); } );
+	result.message.getHeaders().set( "Content-Type", "application/json" );
+	return result;
+}
+
 template < typename T, std::uint16_t Status >
 [[nodiscard]] Response serializeResponse( JsonResponse< T, Status > response )
 {
 	auto json_e { serializeJson( response.value ) };
-	auto result { json_e.has_value() ? Response::json( Status, folly::IOBuf::copyBuffer( json_e.value() ) ) :
-	                                   Response::error( 500, std::move( json_e.error().message ) ) };
-	if ( json_e.has_value() )
-	{
-		response.headers.forEach( [ &result ]( const std::string& name, const std::string& value )
-		                          { result.message.getHeaders().add( name, value ); } );
-		result.message.getHeaders().set( "Content-Type", "application/json" );
-	}
-	return result;
+	if ( !json_e ) return Response::error( 500, std::move( json_e.error().message ) );
+
+	return reflectedJsonResponse( Status, *json_e, response.headers );
 }
 
 template < typename Schema, AnnotationText Media, std::uint16_t Status >

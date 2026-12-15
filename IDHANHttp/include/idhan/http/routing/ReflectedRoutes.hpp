@@ -1,5 +1,7 @@
 #pragma once
 
+#include <folly/executors/GlobalExecutor.h>
+
 #include "idhan/http/response/ReflectedResponses.hpp"
 #include "idhan/http/routing/BindRequestArguments.hpp"
 #include "idhan/http/routing/RouteAnnotations.hpp"
@@ -36,10 +38,23 @@ auto invokeDecoded(
 			std::get< Index >( arguments ), context, dependency )... );
 }
 
+template < typename Arguments >
+HTTPTask< std::expected< typename DecodedArguments< Arguments >::Tuple, ParseError > > decodeSpilledArguments(
+	RequestContext& context )
+{
+	co_return decodeRequestArguments< Arguments >( context );
+}
+
 template < auto Handler, typename Arguments, typename Dependency >
 HTTPTask< Response > invokeReflected( Dependency* dependency, RequestContext context )
 {
-	auto arguments_e { decodeRequestArguments< Arguments >( context ) };
+	constexpr bool reads_json { DecodedArguments< Arguments >::template count< RequestArgumentSource::jsonBody > != 0 };
+	auto arguments_e {
+		reads_json && std::holds_alternative< TemporaryUpload >( context.body() ) ?
+			co_await folly::coro::co_withExecutor(
+				folly::getGlobalCPUExecutor(), decodeSpilledArguments< Arguments >( context ) ) :
+			decodeRequestArguments< Arguments >( context )
+	};
 	if ( !arguments_e.has_value() )
 		co_return Response::error( arguments_e.error().status, std::move( arguments_e.error().message ) );
 

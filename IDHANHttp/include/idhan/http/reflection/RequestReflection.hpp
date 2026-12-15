@@ -1,6 +1,6 @@
 #pragma once
 
-#include <algorithm>
+#include <ranges>
 
 #include "idhan/http/reflection/JsonParameterRules.hpp"
 #include "idhan/http/reflection/RequestBounds.hpp"
@@ -9,28 +9,7 @@ namespace idhan::http
 {
 
 template < typename T >
-std::expected< T, ParseError > decodeJson( simdjson::dom::element element, std::string path = {} );
-
-template < typename T, std::size_t Index = 0 >
-std::expected< T, ParseError > decodeJsonVariant( const simdjson::dom::element element, const std::string& path )
-{
-	if constexpr ( Index == std::variant_size_v< T > )
-		return std::unexpected( ParseError { path, path + " has no matching JSON representation" } );
-	else
-	{
-		auto value_e { decodeJson< std::variant_alternative_t< Index, T > >( element, path ) };
-		if ( value_e.has_value() )
-		{
-			auto& value { value_e.value() };
-			return T { std::in_place_index< Index >, std::move( value ) };
-		}
-
-		return decodeJsonVariant< T, Index + 1 >( element, path );
-	}
-}
-
-template < typename T >
-std::expected< T, ParseError > decodeJson( const simdjson::dom::element element, std::string path )
+std::expected< T, ParseError > decodeJson( const simdjson::dom::element element, std::string path = {} )
 {
 	const auto invalid = [ &path ]
 	{ return std::unexpected( ParseError { path, path + " has an invalid JSON value" } ); };
@@ -107,7 +86,14 @@ std::expected< T, ParseError > decodeJson( const simdjson::dom::element element,
 		return result;
 	}
 	else if constexpr ( VariantTraits< T >::value )
-		return decodeJsonVariant< T >( element, path );
+	{
+		template for ( constexpr auto index : std::views::iota( std::size_t {}, std::variant_size_v< T > ) )
+		{
+			auto value { decodeJson< std::variant_alternative_t< index, T > >( element, path ) };
+			if ( value ) return T { std::in_place_index< index >, std::move( *value ) };
+		}
+		return std::unexpected( ParseError { path, path + " has no matching JSON representation" } );
+	}
 	else
 	{
 		static_assert(
@@ -118,7 +104,7 @@ std::expected< T, ParseError > decodeJson( const simdjson::dom::element element,
 		T result {};
 		template for ( constexpr auto member : reflectedFields< T >() )
 		{
-			using Field = [:std::meta::type_of( member ):];
+			using Field = typename ReflectedField< member >::Type;
 			constexpr auto name { requestFieldName< member >() };
 			simdjson::dom::element field;
 			const auto error { object.at_key( name ).get( field ) };
@@ -126,7 +112,7 @@ std::expected< T, ParseError > decodeJson( const simdjson::dom::element element,
 			{
 				if constexpr ( OptionalTraits< Field >::value )
 					result.[:member:] = std::nullopt;
-				else if constexpr ( !std::meta::has_default_member_initializer( member ) )
+				else if constexpr ( ReflectedField< member >::required_json_input )
 					return std::unexpected(
 						ParseError { std::string { name }, path + "/" + std::string { name } + " is required" } );
 			}
@@ -139,7 +125,11 @@ std::expected< T, ParseError > decodeJson( const simdjson::dom::element element,
 
 				result.[:member:] = std::move( value_e.value() );
 			}
-			if ( failedRequestBound< member >( result.[:member:] ) ) return invalid();
+			if ( const auto failed = failedRequestBound< member >( result.[:member:] ) )
+			{
+				const auto field_path { path + "/" + std::string { name } };
+				return std::unexpected( ParseError { field_path, field_path + " " + failed->requirement() } );
+			}
 		}
 		return result;
 	}
@@ -148,37 +138,37 @@ std::expected< T, ParseError > decodeJson( const simdjson::dom::element element,
 template < typename T >
 std::expected< T, ParseError > decodeParameters( const RequestParameters& parameters )
 {
+	const auto query { parameters.query() };
 	T result {};
 	template for ( constexpr auto member : reflectedFields< T >() )
 	{
-		using Field = [:std::meta::type_of( member ):];
+		using Field = typename ReflectedField< member >::Type;
 		constexpr auto name { requestFieldName< member >() };
-		auto value_e = [ &parameters, &result ]() -> std::expected< Field, ParseError >
+		if constexpr ( VectorTraits< Field >::value )
 		{
-			if constexpr ( std::meta::has_default_member_initializer( member ) && !OptionalTraits< Field >::value )
-			{
-				const bool supplied {
-					std::ranges::any_of( parameters.values(), []( const auto& value ) { return value.first == name; } )
-				};
-				if ( !supplied ) return result.[:member:];
-			}
-			if constexpr ( OptionalTraits< Field >::omits_empty )
-			{
-				auto field_e { parameters.optional< typename OptionalTraits< Field >::Value >( name ) };
-				if ( !field_e.has_value() ) return std::unexpected( std::move( field_e.error() ) );
+			auto values { query.vector< typename VectorTraits< Field >::Value >( name ) };
+			if ( !values ) return std::unexpected( std::move( values.error() ) );
 
-				return Field { std::move( field_e.value() ) };
-			}
-			else if constexpr ( OptionalTraits< Field >::value )
-				return parameters.optional< typename OptionalTraits< Field >::Value >( name );
-			else if constexpr ( VectorTraits< Field >::value )
-				return parameters.vector< typename VectorTraits< Field >::Value >( name );
-			else
-				return parameters.scalar< Field >( name );
-		}();
-		if ( !value_e.has_value() ) return std::unexpected( std::move( value_e.error() ) );
+			if ( !values->empty() ) result.[:member:] = std::move( *values );
+		}
+		else if constexpr ( OptionalTraits< Field >::value )
+		{
+			auto value { query.optional< typename OptionalTraits< Field >::Value >( name ) };
+			if ( !value ) return std::unexpected( std::move( value.error() ) );
 
-		result.[:member:] = std::move( value_e.value() );
+			result.[:member:] = Field { std::move( *value ) };
+		}
+		else
+		{
+			auto value { query.optional< Field >( name ) };
+			if ( !value ) return std::unexpected( std::move( value.error() ) );
+
+			if ( *value )
+				result.[:member:] = std::move( **value );
+			else if constexpr ( ReflectedField< member >::required_query )
+				return std::unexpected( ParseError { std::string { name }, "is required" } );
+		}
+
 		const auto failed { failedRequestBound< member >( result.[:member:] ) };
 		if ( failed )
 			return std::unexpected(

@@ -79,7 +79,7 @@ consteval std::string openAPIBoundedSchema(
 template < std::meta::info Member, SchemaDirection Direction >
 consteval std::string openAPIFieldSchema( std::vector< OpenAPIComponent >& components )
 {
-	using Field = [:std::meta::type_of( Member ):];
+	using Field = typename ReflectedField< Member >::Type;
 	constexpr auto bounds { requestMemberBounds< Member >() };
 	if constexpr ( bounds.empty() )
 		return openAPISchema< Field, Direction >( components );
@@ -92,10 +92,10 @@ consteval std::string openAPIFieldSchema( std::vector< OpenAPIComponent >& compo
 			switch ( bound.kind )
 			{
 				case RequestBound::Kind::minimum:
-					minimum = bound.value;
+					minimum = std::max( minimum.value_or( bound.value ), bound.value );
 					break;
 				case RequestBound::Kind::maximum:
-					maximum = bound.value;
+					maximum = std::min( maximum.value_or( bound.value ), bound.value );
 					break;
 			}
 		}
@@ -157,18 +157,15 @@ consteval std::string openAPIAggregate( std::vector< OpenAPIComponent >& compone
 	std::string required;
 	template for ( constexpr auto member : reflectedFields< T >() )
 	{
-		using Field = [:std::meta::type_of( member ):];
+		using Field = ReflectedField< member >;
 		constexpr auto field_name { requestFieldName< member >() };
 		if ( !properties.empty() ) properties += ',';
 
 		const auto schema { openAPIFieldSchema< member, Direction >( components ) };
 
 		properties += openAPIQuote( field_name ) + ":" + schema;
-		constexpr bool is_required {
-			( Direction == SchemaDirection::output && !OptionalTraits< Field >::omits_empty )
-			|| ( Direction == SchemaDirection::input && !OptionalTraits< Field >::value
-			     && !std::meta::has_default_member_initializer( member ) )
-		};
+		constexpr bool is_required { ( Direction == SchemaDirection::output && Field::required_json_output )
+			                         || ( Direction == SchemaDirection::input && Field::required_json_input ) };
 		if constexpr ( is_required )
 		{
 			if ( !required.empty() ) required += ',';

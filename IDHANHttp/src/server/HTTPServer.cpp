@@ -89,15 +89,6 @@ namespace idhan::http
 	return allow;
 }
 
-[[nodiscard]] static RequestParameters combineParameters(
-	RequestParameters query_parameters,
-	const RequestParameters& path_parameters )
-{
-	for ( const auto& [ name, value ] : path_parameters.values() ) query_parameters.append( name, value );
-
-	return query_parameters;
-}
-
 static void addCorsHeaders( proxygen::HTTPMessage& message )
 {
 	auto& headers { message.getHeaders() };
@@ -428,9 +419,9 @@ HTTPTask< proxygen::coro::HTTPSourceHolder > HTTPServer::handleRequest(
 		co_return rejectRequest( routeError( match ), http1, head );
 	}
 
-	auto parameters { combineParameters( std::move( *query ), match.path_parameters ) };
+	query->appendPathParameters( match.path_parameters );
 	co_return co_await handleMatched(
-		match, std::move( request ), std::move( parameters ), std::move( source ), headers->eom );
+		match, std::move( request ), std::move( *query ), std::move( source ), headers->eom );
 }
 
 HTTPTask< proxygen::coro::HTTPSourceHolder > HTTPServer::handleMatched(

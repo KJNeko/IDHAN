@@ -49,11 +49,13 @@ std::expected< RequestParameters, ParseError > RequestParameters::parseQuery( co
 
 void RequestParameters::append( std::string name, std::string value )
 {
-	m_values.emplace_back( std::move( name ), std::move( value ) );
+	m_values.emplace(
+		m_values.end() - static_cast< std::ptrdiff_t >( m_path_count ), std::move( name ), std::move( value ) );
 }
 
-std::span< const std::pair< std::string, std::string > > RequestParameters::values() const noexcept
+void RequestParameters::appendPathParameters( const RequestParameters& path )
 {
-	return m_values;
+	m_values.append_range( path.values() );
+	m_path_count += path.values().size();
 }
 } // namespace idhan::http

@@ -1,5 +1,11 @@
+#include <folly/Singleton.h>
+#include <folly/coro/BlockingWait.h>
 #include <gtest/gtest.h>
 
+#include <thread>
+
+#include "idhan/http/openapi/OpenAPIOperations.hpp"
+#include "idhan/http/request/UploadPipeline.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
 
 namespace idhan::http::tests
@@ -118,8 +124,8 @@ TEST( RequestParameters, JsonBoundsApplyToEveryPresentElement )
 	EXPECT_TRUE( decode( R"({"label":"x","ids":[[],[0,3]]})" ).has_value() );
 	const auto invalid_e { decode( R"({"label":"x","ids":[[0],[3,4]]})" ) };
 	ASSERT_FALSE( invalid_e.has_value() );
-	EXPECT_EQ( invalid_e.error().field, "/payload" );
-	EXPECT_EQ( invalid_e.error().message, "/payload has an invalid JSON value" );
+	EXPECT_EQ( invalid_e.error().field, "/payload/ids" );
+	EXPECT_EQ( invalid_e.error().message, "/payload/ids must be at most 3" );
 }
 
 TEST( RequestParameters, ReflectedJsonBodyAcceptsUnknownFields )
@@ -151,6 +157,140 @@ TEST( RequestParameters, ReflectedJsonBodyAcceptsUnknownFields )
 	ASSERT_TRUE( valid.values.has_value() );
 	const std::vector< std::vector< unsigned > > expected { { 2 } };
 	EXPECT_EQ( valid.values.value(), expected );
+}
+
+struct QueryDefaults
+{
+	int page { 3 };
+	std::vector< int > ids { 7 };
+	possiblyMissing< int > limit;
+	std::optional< int > offset;
+};
+
+TEST( RequestParameters, QueryDefaultsAndDuplicates )
+{
+	RequestParameters parameters;
+	const auto defaults { decodeParameters< QueryDefaults >( parameters ) };
+	ASSERT_TRUE( defaults );
+	EXPECT_EQ( defaults->page, 3 );
+	EXPECT_EQ( defaults->ids, std::vector< int > { 7 } );
+	EXPECT_FALSE( defaults->limit );
+	EXPECT_FALSE( defaults->offset );
+
+	parameters.append( "ids", "4" );
+	parameters.append( "ids", "5" );
+	parameters.append( "limit", "2" );
+	const auto supplied { decodeParameters< QueryDefaults >( parameters ) };
+	ASSERT_TRUE( supplied );
+	EXPECT_EQ( supplied->ids, ( std::vector< int > { 4, 5 } ) );
+	EXPECT_EQ( supplied->limit.value(), 2 );
+
+	parameters.append( "limit", "6" );
+	EXPECT_FALSE( parameters.scalar< int >( "limit" ) );
+	EXPECT_FALSE( parameters.optional< int >( "limit" ) );
+	EXPECT_FALSE( decodeParameters< QueryDefaults >( parameters ) );
+}
+
+TEST( RequestParameters, QueryBindingExcludesPathCaptures )
+{
+	RequestParameters path;
+	path.append( "limit", "8" );
+	RequestParameters empty;
+	empty.appendPathParameters( path );
+	EXPECT_FALSE( decodeParameters< Limits >( empty ) );
+	EXPECT_EQ( empty.scalar< int >( "limit" ).value(), 8 );
+
+	auto query { RequestParameters::parseQuery( "limit=%32" ).value() };
+	query.appendPathParameters( path );
+	EXPECT_FALSE( query.scalar< int >( "limit" ) );
+	runtime::DrainRegistry work;
+	auto registration { work.admit() };
+	RequestContext context {
+		{}, proxygen::HTTPMessage {}, std::move( query ), folly::IOBuf::create( 0 ), std::move( *registration )
+	};
+	const auto decoded { decodeRequestArgument< Query< Limits > >( context ) };
+	ASSERT_TRUE( decoded );
+	EXPECT_EQ( decoded->value.count, 2 );
+}
+
+struct RepeatedBounds
+{
+	[[ = Minimum { 2 }, = Minimum { 1 }, = Maximum { 4 }, = Maximum { 5 } ]] int first;
+	[[ = Minimum { 1 }, = Minimum { 2 }, = Maximum { 5 }, = Maximum { 4 } ]] int second;
+};
+
+static_assert(
+	[] consteval
+	{
+		std::vector< OpenAPIComponent > components;
+		constexpr std::string_view expected { R"({"type":"integer","minimum":2,"maximum":4})" };
+		if ( openAPIFieldSchema< ^^RepeatedBounds::first, SchemaDirection::input >( components ) != expected )
+			return false;
+		if ( openAPIFieldSchema< ^^RepeatedBounds::second, SchemaDirection::input >( components ) != expected )
+			return false;
+
+		std::flat_map< std::string, std::string > parameters;
+		openAPIQueryParameters< QueryDefaults >( components, parameters );
+		return parameters.at( "query:page" ).contains( R"("required":false)" );
+	}() );
+
+TEST( RequestParameters, JsonVariantUsesFirstMatchingAlternative )
+{
+	using Value = std::variant< int, long, std::string >;
+	simdjson::dom::parser parser;
+	const auto decode = [ &parser ]( const std::string& text )
+	{ return decodeJson< Value >( parser.parse( text ).value() ); };
+	EXPECT_EQ( decode( "4" ).value().index(), 0u );
+	EXPECT_EQ( decode( R"("text")" ).value().index(), 2u );
+	EXPECT_FALSE( decode( "true" ) );
+}
+
+static std::thread::id request_thread;
+
+struct DecodeProbe
+{
+	std::string label;
+	bool on_worker { std::this_thread::get_id() != request_thread };
+};
+
+[[= Post { "/probe" }]] static HTTPTask< EmptyResponse<> > probeDecode( JsonBody< DecodeProbe > body )
+{
+	EXPECT_EQ( body.value.label, "item" );
+	EXPECT_TRUE( body.value.on_worker );
+	co_return EmptyResponse<> {};
+}
+
+TEST( RequestParameters, ReflectedRouteReadsSpilledJson )
+{
+	folly::SingletonVault::singleton()->registrationComplete();
+	request_thread = std::this_thread::get_id();
+	UploadPipeline pipeline { std::filesystem::temp_directory_path() };
+	const std::string text { R"({"label":"item"})" + std::string( request_memory_limit, ' ' ) };
+	folly::coro::blockingWait( pipeline.append( folly::IOBuf::copyBuffer( text ) ) );
+	auto body { folly::coro::blockingWait( pipeline.finish() ) };
+	ASSERT_TRUE( std::holds_alternative< TemporaryUpload >( body ) );
+
+	TestDependencies dependency;
+	auto route { reflectedRoute< ^^probeDecode, std::meta::annotations_of( ^^probeDecode ).front() >( dependency ) };
+	runtime::DrainRegistry work;
+	auto registration { work.admit() };
+	RequestContext context { {}, proxygen::HTTPMessage {}, {}, std::move( body ), std::move( *registration ) };
+	auto response { folly::coro::blockingWait( route.invoke( std::move( context ) ) ) };
+	EXPECT_EQ( response.message.getStatusCode(), EmptyResponse<>::status );
+}
+
+TEST( ReflectedResponses, HeadersOnlyApplyOnSuccess )
+{
+	JsonResponse< std::string > valid { "ok" };
+	valid.headers.add( "X-Test", "present" );
+	auto success { serializeResponse( std::move( valid ) ) };
+	EXPECT_TRUE( success.message.getHeaders().exists( "X-Test" ) );
+
+	JsonResponse< std::string > invalid { "\xff" };
+	invalid.headers.add( "X-Test", "absent" );
+	auto failure { serializeResponse( std::move( invalid ) ) };
+	EXPECT_EQ( failure.message.getStatusCode(), 500 );
+	EXPECT_FALSE( failure.message.getHeaders().exists( "X-Test" ) );
 }
 
 } // namespace idhan::http::tests
