@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="580" viewBox="0 0 1020 580"
+     font-family="DejaVu Sans, sans-serif" text-anchor="middle" role="img">
+    <title>Character aliases and shared parents</title>
+    <desc>Ahri and Jinx each imply League of Legends, which implies video game and Riot Games. Each character also has a
+        species tag.
+    </desc>
+    <rect width="100%" height="100%" rx="12" fill="#181d26"/>
+    <defs>
+        <marker id="alias" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="14" refX="10" refY="7"
+                orient="auto">
+            <path d="M0 1L11 7L0 13Z" fill="#80baff"/>
+        </marker>
+        <marker id="parent" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="14" refX="10" refY="7"
+                orient="auto">
+            <path d="M0 1L11 7L0 13Z" fill="#77dda7"/>
+        </marker>
+        <marker id="suppress" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="14" refX="10" refY="7"
+                orient="auto">
+            <path d="M9 0V14" fill="none" stroke-width="3" stroke="#ff8597"/>
+        </marker>
+    </defs>
+    <rect x="152" y="20" width="126" height="44" rx="8" stroke="#80baff" stroke-width="2" fill="#80baff"
+          fill-opacity=".09"/>
+    <text x="215" y="47" fill="#80baff" font-size="16">ahri</text>
+    <rect x="40" y="118" width="350" height="44" rx="8" stroke="#80baff" stroke-width="2" fill="#80baff"
+          fill-opacity=".09"/>
+    <text x="215" y="145" fill="#80baff" font-size="16">character:ahri_(league_of_legends)</text>
+    <rect x="40" y="216" width="350" height="44" rx="8" stroke="#c4a5ff" stroke-width="2" fill="#c4a5ff"
+          fill-opacity=".09"/>
+    <text x="215" y="243" fill="#c4a5ff" font-size="16">character:ahri (league of legends)</text>
+    <path d="M215 64V115" fill="none" stroke="#80baff" stroke-width="2.5" marker-end="url(#alias)"/>
+    <text x="250" y="94" fill="#80baff" font-size="14">alias</text>
+    <path d="M215 162V213" fill="none" stroke="#80baff" stroke-width="2.5" marker-end="url(#alias)"/>
+    <text x="250" y="192" fill="#80baff" font-size="14">alias</text>
+    <rect x="24" y="331" width="192" height="44" rx="8" stroke="#84dce6" stroke-width="2" fill="#84dce6"
+          fill-opacity=".09"/>
+    <text x="120" y="358" fill="#84dce6" font-size="16">species:vastaya</text>
+    <path d="M120 260V328" fill="none" stroke="#77dda7" stroke-width="2.5" marker-end="url(#parent)"/>
+    <text x="162" y="299" fill="#77dda7" font-size="14">implies</text>
+    <path d="M300 260V292H430V328" fill="none" stroke="#77dda7" stroke-width="2.5" stroke-dasharray="3 6"
+          stroke-linecap="round" marker-end="url(#parent)"/>
+    <text x="365" y="283" fill="#77dda7" font-size="14">stored</text>
+    <path d="M250 260V440H351" fill="none" stroke="#77dda7" stroke-width="2.5" marker-end="url(#parent)"/>
+    <text x="300" y="428" fill="#77dda7" font-size="14">implies</text>
+    <rect x="742" y="20" width="126" height="44" rx="8" stroke="#80baff" stroke-width="2" fill="#80baff"
+          fill-opacity=".09"/>
+    <text x="805" y="47" fill="#80baff" font-size="16">jinx</text>
+    <rect x="630" y="118" width="350" height="44" rx="8" stroke="#80baff" stroke-width="2" fill="#80baff"
+          fill-opacity=".09"/>
+    <text x="805" y="145" fill="#80baff" font-size="16">character:jinx_(league_of_legends)</text>
+    <rect x="630" y="216" width="350" height="44" rx="8" stroke="#c4a5ff" stroke-width="2" fill="#c4a5ff"
+          fill-opacity=".09"/>
+    <text x="805" y="243" fill="#c4a5ff" font-size="16">character:jinx (league of legends)</text>
+    <path d="M805 64V115" fill="none" stroke="#80baff" stroke-width="2.5" marker-end="url(#alias)"/>
+    <text x="840" y="94" fill="#80baff" font-size="14">alias</text>
+    <path d="M805 162V213" fill="none" stroke="#80baff" stroke-width="2.5" marker-end="url(#alias)"/>
+    <text x="840" y="192" fill="#80baff" font-size="14">alias</text>
+    <rect x="804" y="331" width="192" height="44" rx="8" stroke="#84dce6" stroke-width="2" fill="#84dce6"
+          fill-opacity=".09"/>
+    <text x="900" y="358" fill="#84dce6" font-size="16">species:human</text>
+    <path d="M900 260V328" fill="none" stroke="#77dda7" stroke-width="2.5" marker-end="url(#parent)"/>
+    <text x="942" y="299" fill="#77dda7" font-size="14">implies</text>
+    <path d="M720 260V292H590V328" fill="none" stroke="#77dda7" stroke-width="2.5" stroke-dasharray="3 6"
+          stroke-linecap="round" marker-end="url(#parent)"/>
+    <text x="655" y="283" fill="#77dda7" font-size="14">stored</text>
+    <path d="M770 260V440H669" fill="none" stroke="#77dda7" stroke-width="2.5" marker-end="url(#parent)"/>
+    <text x="720" y="428" fill="#77dda7" font-size="14">implies</text>
+    <rect x="354" y="331" width="312" height="44" rx="8" stroke="#80baff" stroke-width="2" fill="#80baff"
+          fill-opacity=".09"/>
+    <text x="510" y="358" fill="#80baff" font-size="16">copyright:league_of_legends</text>
+    <rect x="354" y="418" width="312" height="44" rx="8" stroke="#ffd17d" stroke-width="2" fill="#ffd17d"
+          fill-opacity=".09"/>
+    <text x="510" y="445" fill="#ffd17d" font-size="16">copyright:league of legends</text>
+    <path d="M510 375V415" fill="none" stroke="#80baff" stroke-width="2.5" marker-end="url(#alias)"/>
+    <text x="545" y="400" fill="#80baff" font-size="14">alias</text>
+    <rect x="174" y="513" width="232" height="44" rx="8" stroke="#84dce6" stroke-width="2" fill="#84dce6"
+          fill-opacity=".09"/>
+    <text x="290" y="540" fill="#84dce6" font-size="16">media:video game</text>
+    <path d="M430 462V495H290V510" fill="none" stroke="#77dda7" stroke-width="2.5" marker-end="url(#parent)"/>
+    <text x="361" y="486" fill="#77dda7" font-size="14">implies</text>
+    <rect x="614" y="513" width="232" height="44" rx="8" stroke="#84dce6" stroke-width="2" fill="#84dce6"
+          fill-opacity=".09"/>
+    <text x="730" y="540" fill="#84dce6" font-size="16">company:riot games</text>
+    <path d="M590 462V495H730V510" fill="none" stroke="#77dda7" stroke-width="2.5" marker-end="url(#parent)"/>
+    <text x="659" y="486" fill="#77dda7" font-size="14">implies</text>
+</svg>
