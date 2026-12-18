@@ -147,7 +147,16 @@ stack, not a development or production server exposed locally.
 
 ## Database-only tag checks
 
-After starting the disposable stack, run the following from the repository root
+Run the explicit mapping checks on the disposable stack. They cover imports in
+both orders, missing and restored files, deletion, partition writes and domain
+cleanup. The script rolls back its rows.
+
+```sh
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/active_tag_mappings.sql
+```
+
+The relationship checks require the separate display and count projections.
+Once those are available, run the following from the repository root
 to cover direct partition imports, shared subscriptions, record reassignment and
 file removal. The second script checks that repeated tags preserve tag and namespace IDs.
 Both scripts roll back their rows. PostgreSQL sequences still advance for new rows.

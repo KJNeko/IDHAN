@@ -38,3 +38,18 @@ def test_stored_records_preserves_positions_without_creating_records(api_client,
 def test_stored_records_rejects_invalid_hash(api_client):
     response = api_client.post("/records/stored", json={"sha256": ["z" * 64]})
     assert response.status_code == 400
+
+
+def test_storage_search_tracks_explicit_mapping(api_client, searchable_record):
+    record_id = searchable_record["id"]
+    domain = searchable_record["domain_id"]
+    tag = searchable_record["tag_id"]
+
+    def matches():
+        return json_response(api_client.post("/search", json={
+            "tag_ids": [tag], "tag_domains": [domain], "display": "storage",
+        }))["record_ids"]
+
+    assert matches() == [record_id]
+    json_response(api_client.post(f"/records/{record_id}/tags/remove", params={"tag_domain_id": domain}, json=[tag]))
+    assert matches() == []

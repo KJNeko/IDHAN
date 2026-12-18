@@ -127,7 +127,7 @@ constexpr std::string_view stored_num_tags_join {
 		        SELECT
 		            record_id,
 		            COUNT(DISTINCT tag_id) AS tag_count
-		        FROM tag_mappings
+		        FROM active_tag_mappings
 		        GROUP BY
 		            record_id
 		    ) ntc USING (record_id)

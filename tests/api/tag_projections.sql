@@ -7,6 +7,7 @@ DO
 $$
     DECLARE
         domain        SMALLINT;
+        cluster       SMALLINT;
         private_set   INTEGER;
         shared_set    INTEGER;
         ids           INTEGER[];
@@ -31,9 +32,11 @@ $$
         -- Import mappings first, including a direct partition write.
         EXECUTE format('INSERT INTO tag_mappings_domain_%s VALUES ($1,$2,$3)', domain)
             USING first_record, ids[1], domain;
-        ASSERT NOT EXISTS (SELECT FROM present_tag_mappings WHERE tag_domain_id = domain);
-        INSERT INTO file_info (record_id, size, extension) VALUES (first_record, 1, 'jpg');
-        ASSERT (SELECT tag_id FROM present_tag_mappings WHERE tag_domain_id = domain) = ids[1];
+        ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE tag_domain_id = domain);
+        INSERT INTO file_clusters (folder_path) VALUES (gen_random_uuid()::text) RETURNING cluster_id INTO cluster;
+        INSERT INTO file_info (record_id, size, extension, cluster_id, cluster_store_time)
+        VALUES (first_record, 1, 'jpg', cluster, now());
+        ASSERT (SELECT tag_id FROM active_tag_mappings WHERE tag_domain_id = domain) = ids[1];
 
         INSERT INTO tag_relationship_aliases VALUES (private_set, ids[1], ids[2]);
         INSERT INTO tag_relationship_parents VALUES (shared_set, ids[2], ids[3]);
