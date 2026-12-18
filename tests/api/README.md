@@ -166,6 +166,30 @@ docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d i
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_sequences.sql
 ```
 
+## Alias-first benchmark
+
+Run these commands in one fresh psql session from the repository root.
+Use record IDs from the database being tested.
+
+```sql
+SET search_path = idhan, public, ag_catalog;
+\i tests/api/benchmarks/active_aliases.sql
+SELECT * FROM pg_temp.benchmark_resolve_tags(ARRAY[1, 2]) ORDER BY 1, 2, 3;
+```
+
+The SQL baseline snapshots canonical rules in temporary tables. It resolves
+current mappings for the requested records, deduplicates within each domain,
+adds parents, and applies transitive sibling suppression. Start a new session
+after editing rules. Run `tests/api/benchmarks/test_active_aliases.sql` with
+psql in a separate session for a self-contained fixture.
+
+For timing, run `psql -X -f tests/api/benchmarks/time_active_aliases.sql` in
+a fresh connection to the test database. The script samples up to 1,000
+stored files in deterministic order across all domains. It reports setup
+separately, warms each batch once, then measures five database-side calls
+that count the resolved rows. Throughput includes untagged files. The script
+rolls back its temporary objects. These timings exclude API and network costs.
+
 ## Apache AGE
 
 After server startup, verify that a second PostgreSQL session can query a
