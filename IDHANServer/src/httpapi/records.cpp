@@ -253,71 +253,94 @@ static runtime::Task< std::expected< void, http::Response > > addTagsToRecord(
 }
 
 static runtime::Task< std::expected< void, http::Response > > addTagsToRecords(
-	std::vector< RecordID > record_ids,
-	std::vector< TagID > tag_ids,
+	AddRecordTagsBody& request,
+	const std::vector< TagID >& shared_tags,
 	const TagDomainID tag_domain_id,
 	db::DBContext& db )
 {
-	if ( record_ids.empty() || tag_ids.empty() ) co_return {};
+	std::vector< TagID > resolved;
+	std::vector< std::span< const TagID > > per_record;
+	if ( request.sets )
+	{
+		per_record.reserve( request.records.size() );
+		if ( const auto* sets = std::get_if< NumericTagSets >( &*request.sets ) )
+		{
+			for ( const auto& ids : *sets ) per_record.emplace_back( ids );
+		}
+		else
+		{
+			auto& mixed { std::get< MixedTagSets >( *request.sets ) };
+			auto ids { co_await resolveRecordTags( mixed, db ) };
+			if ( !ids ) co_return std::unexpected( std::move( ids.error() ) );
 
+			resolved = std::move( *ids );
+			std::span< const TagID > remaining { resolved };
+			for ( const auto& set : mixed )
+			{
+				per_record.push_back( remaining.first( set.size() ) );
+				remaining = remaining.subspan( set.size() );
+			}
+		}
+	}
+
+	std::vector< RecordID > record_ids;
+	if ( !shared_tags.empty() )
+		record_ids = request.records;
+	else
+	{
+		for ( const auto& [ record_id, tags ] : std::views::zip( request.records, per_record ) )
+		{
+			if ( !tags.empty() ) record_ids.push_back( record_id );
+		}
+	}
+
+	if ( record_ids.empty() ) co_return {};
 	deduplicateIds( record_ids );
 
 	try
 	{
-		db::DBBindings bindings {};
-		bindings.bind( record_ids );
-		bindings.bind( tag_ids );
-		bindings.bind( tag_domain_id );
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
-					SELECT record_id, tag_id, $3
-					FROM UNNEST($1) AS records (record_id)
-					CROSS JOIN UNNEST($2) AS tags (tag_id)
-					ON CONFLICT DO NOTHING
-				)SQL",
-				std::move( bindings ) )
-			.result();
-	}
-	catch ( const std::exception& e )
-	{
-		co_return std::unexpected( http::Response::error( 500, std::format( "Error adding tags: {}", e.what() ) ) );
-	}
+		db::DBBindings lookup {};
+		lookup.bind( record_ids );
+		lookup.bind( tag_domain_id );
+		const auto existing {
+			co_await db
+				.query(
+					//language=postgresql
+					R"SQL(
+						SELECT tag_id, record_id
+						FROM tag_mappings
+						WHERE record_id = ANY($1) AND tag_domain_id = $2
+					)SQL",
+					std::move( lookup ) )
+				.rows< TagID, RecordID >()
+		};
 
-	co_return {};
-}
+		std::unordered_map< RecordID, std::unordered_set< TagID > > known_tags;
+		for ( const auto& [ tag_id, record_id ] : existing ) known_tags[ record_id ].insert( tag_id );
 
-static runtime::Task< std::expected< void, http::Response > > addTagSetsToRecords(
-	const std::vector< RecordID >& record_ids,
-	const std::vector< std::vector< RecordTagInput > >& tag_sets,
-	std::vector< TagID > flat_tag_ids,
-	const TagDomainID tag_domain_id,
-	db::DBContext& db )
-{
-	if ( flat_tag_ids.empty() ) co_return {};
-
-	// Compact each record's IDs in place. The write position never passes the unread input.
-	std::vector< RecordID > flat_record_ids;
-	flat_record_ids.reserve( flat_tag_ids.size() );
-	auto first { flat_tag_ids.begin() };
-	for ( std::size_t i = 0; i < record_ids.size(); ++i )
-	{
-		const auto last { first + tag_sets[ i ].size() };
-		std::ranges::sort( first, last );
-		const auto unique_end { std::ranges::unique( first, last ).begin() };
-		for ( auto it = first; it != unique_end; ++it )
+		std::vector< RecordID > flat_record_ids;
+		std::vector< TagID > flat_tag_ids;
+		const auto append_missing = [ & ]( const RecordID record_id, std::span< const TagID > tags )
 		{
-			flat_tag_ids[ flat_record_ids.size() ] = *it;
-			flat_record_ids.push_back( record_ids[ i ] );
-		}
-		first = last;
-	}
-	flat_tag_ids.resize( flat_record_ids.size() );
+			if ( tags.empty() ) return;
 
-	try
-	{
+			auto& known { known_tags[ record_id ] };
+			for ( const auto tag_id : tags )
+			{
+				// Include queued mappings so repeated records and overlapping sets are filtered too.
+				if ( !known.insert( tag_id ).second ) continue;
+
+				flat_record_ids.push_back( record_id );
+				flat_tag_ids.push_back( tag_id );
+			}
+		};
+
+		for ( const auto record_id : record_ids ) append_missing( record_id, shared_tags );
+		for ( const auto& [ record_id, tags ] : std::views::zip( request.records, per_record ) )
+			append_missing( record_id, tags );
+
+		if ( flat_tag_ids.empty() ) co_return {};
+
 		db::DBBindings bindings {};
 		bindings.bind( flat_record_ids );
 		bindings.bind( flat_tag_ids );
@@ -898,8 +921,15 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 
 	if ( request.sets.has_value() )
 	{
-		if ( request.sets.value().size() != request.records.size() )
+		if ( std::visit( std::ranges::size, *request.sets ) != request.records.size() )
 			co_return http::Response::error( 400, "Number of sets must match number of records" );
+
+		// Reject invalid numeric sets before applying any shared tags.
+		if ( const auto* sets = std::get_if< NumericTagSets >( &*request.sets ) )
+		{
+			if ( std::ranges::any_of( *sets | std::views::join, []( TagID id ) { return id <= 0; } ) )
+				co_return http::Response::error( 400, "Tag IDs must be positive" );
+		}
 	}
 
 	const auto domain { co_await findTagDomain( tag_domain_id, db ) };
@@ -908,26 +938,26 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 	auto validation_e { co_await validateRecordIds( request.records, db ) };
 	if ( !validation_e.has_value() ) co_return std::move( validation_e.error() );
 
+	std::vector< TagID > shared_tags;
 	if ( request.tags.has_value() )
 	{
-		auto tags_e { co_await resolveRecordTags( std::span { &*request.tags, 1 }, db ) };
-		if ( !tags_e.has_value() ) co_return std::move( tags_e.error() );
+		if ( auto* numeric = std::get_if< std::vector< TagID > >( &*request.tags ) )
+			shared_tags = std::move( *numeric );
+		else
+		{
+			auto& tags { std::get< std::vector< RecordTagInput > >( *request.tags ) };
+			auto resolved { co_await resolveRecordTags( std::span { &tags, 1 }, db ) };
+			if ( !resolved ) co_return std::move( resolved.error() );
+			shared_tags = std::move( *resolved );
+		}
 
-		deduplicateIds( *tags_e );
-		auto result_e { co_await addTagsToRecords( request.records, std::move( *tags_e ), tag_domain_id, db ) };
-		if ( !result_e.has_value() ) co_return std::move( result_e.error() );
+		if ( std::ranges::any_of( shared_tags, []( TagID id ) { return id <= 0; } ) )
+			co_return http::Response::error( 400, "Tag IDs must be positive" );
 	}
 
-	if ( request.sets.has_value() )
-	{
-		auto ids { co_await resolveRecordTags( *request.sets, db ) };
-		if ( !ids ) co_return std::move( ids.error() );
+	auto result { co_await addTagsToRecords( request, shared_tags, tag_domain_id, db ) };
+	if ( !result ) co_return std::move( result.error() );
 
-		auto result_e {
-			co_await addTagSetsToRecords( request.records, *request.sets, std::move( *ids ), tag_domain_id, db )
-		};
-		if ( !result_e.has_value() ) co_return std::move( result_e.error() );
-	}
 	co_return http::JsonResponse< TagUpdateResponse > {};
 }
 

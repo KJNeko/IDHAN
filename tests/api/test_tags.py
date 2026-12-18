@@ -188,7 +188,7 @@ def test_numeric_batch_preserves_record_tag_pairs(api_client, record, imported_r
         return {tag for group in groups if group["tag_domain_id"] == isolated_tag_domain
                 for tag in group["tag_ids"]}
 
-    invalid = {"records": [first, second], "sets": [[a], [b, 0]]}
+    invalid = {"records": [first, second], "tags": [shared], "sets": [[a], [b, 0]]}
     response = api_client.post("/records/tags/add", params=params, json=invalid)
     assert response.status_code == 400, response.text
     assert tags(first) == tags(second) == set()
@@ -198,6 +198,25 @@ def test_numeric_batch_preserves_record_tag_pairs(api_client, record, imported_r
     json_response(api_client.post("/records/tags/add", params=params, json=batch))
     assert tags(first) == {a, b, shared}
     assert tags(second) == {c, shared}
+
+
+@pytest.mark.parametrize("numeric_shared", [True, False])
+def test_batch_selects_numeric_and_mixed_inputs_independently(
+        api_client, record, imported_record, isolated_tag_domain, numeric_shared):
+    namespace = uuid4().hex
+    pairs = [{"namespace": namespace, "subtag": tag} for tag in "abc"]
+    a, b, c = create_ids(api_client, pairs)
+    first, second = record["id"], imported_record["id"]
+    batch = {"records": [first, second],
+             "tags": [a] if numeric_shared else [text(pairs[0])],
+             "sets": [[b], [c, text(pairs[2])]] if numeric_shared else [[b], [c, c]]}
+
+    params = {"tag_domain_id": isolated_tag_domain}
+    json_response(api_client.post("/records/tags/add", params=params, json=batch))
+    for record_id, expected in [(first, {a, b}), (second, {a, c})]:
+        groups = json_response(api_client.get(f"/records/{record_id}/tags"))
+        assert {tag for group in groups if group["tag_domain_id"] == isolated_tag_domain
+                for tag in group["tag_ids"]} == expected
 
 
 def test_batch_removal_preserves_record_tag_pairs(api_client, record, imported_record, isolated_tag_domain):

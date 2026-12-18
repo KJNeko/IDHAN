@@ -93,11 +93,17 @@ struct[ [= http::SchemaName { "RecordTagInput" }] ] RecordTagObject
 
 using RecordTagInput = std::variant< TagID, std::string, RecordTagObject >;
 
+// The reflected decoder tries alternatives in order. Keep numeric batches free of per-tag variants.
+using RecordTagList = std::variant< std::vector< TagID >, std::vector< RecordTagInput > >;
+using NumericTagSets = std::vector< std::vector< TagID > >;
+using MixedTagSets = std::vector< std::vector< RecordTagInput > >;
+using RecordTagSets = std::variant< NumericTagSets, MixedTagSets >;
+
 struct[ [= http::SchemaName { "AddRecordTagsInput" }] ] AddRecordTagsBody
 {
 	[[= http::Minimum { 1 }]] std::vector< RecordID > records;
-	std::optional< std::vector< RecordTagInput > > tags;
-	std::optional< std::vector< std::vector< RecordTagInput > > > sets;
+	std::optional< RecordTagList > tags;
+	std::optional< RecordTagSets > sets;
 };
 
 struct RecordTagDomainQuery
