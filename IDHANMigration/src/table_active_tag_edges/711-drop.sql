@@ -1,0 +1,1 @@
+DROP TABLE IF EXISTS active_tag_edges CASCADE;
