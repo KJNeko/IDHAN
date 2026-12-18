@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <exception>
@@ -90,6 +91,7 @@ void DBConnection::retireHead()
 	{
 		std::lock_guard lock { queue_mutex };
 		inflight.pop_front();
+		if ( !inflight.empty() ) inflight.front()->m_head_at = std::chrono::steady_clock::now();
 	}
 	postDrainedIfIdle();
 }
@@ -100,41 +102,41 @@ void DBConnection::postDrainedIfIdle()
 	if ( queued.empty() && inflight.empty() ) drained.post();
 }
 
-constexpr auto query_time_log_level { spdlog::level::trace };
-
-void DBConnection::logFirstResult( const DBOperation& operation ) const
+void DBConnection::logQueryTiming( const DBOperation& operation ) const
 {
-	const auto latency { operation.firstResultLatency() };
-	if ( !latency ) return;
+	using namespace std::chrono;
 
-	const auto level { *latency >= config.slow_query_threshold ? spdlog::level::warn : query_time_log_level };
+	// Only the connection worker advances these timestamps. The consumer may already own the result.
+	const auto end { operation.m_completed_at ? operation.m_completed_at : operation.m_first_result_at };
+	if ( !end ) return;
+
+	const auto elapsed { duration_cast< milliseconds >( *end - operation.m_submitted_at ) };
+	const auto level { elapsed >= config.slow_query_threshold ? spdlog::level::warn : spdlog::level::trace };
 	if ( !spdlog::should_log( level ) ) return;
+
+	const auto before_send { duration_cast< milliseconds >( operation.m_sent_at - operation.m_submitted_at ) };
+	const auto behind_others { duration_cast< milliseconds >( operation.m_head_at - operation.m_sent_at ) };
+	const auto after_send { duration_cast< milliseconds >( *end - operation.m_sent_at ) };
+	const auto first { operation.m_first_result_at };
 
 	spdlog::log(
 		level,
-		"PostgreSQL query first result: {} ms (connection {}, query {}): {}",
-		latency->count(),
+		"PostgreSQL query {}: {} ms since submission, {} ms before send, {} ms since send "
+		"({} ms behind earlier queries, {} ms from pipeline head to first result, {} ms after first result), "
+		"connection {}, backend PID {}, query {}, ahead at send {}, predecessor {}, rows {}: {}",
+		operation.m_completed_at ? "complete" : "first result",
+		elapsed.count(),
+		before_send.count(),
+		after_send.count(),
+		behind_others.count(),
+		first ? std::to_string( duration_cast< milliseconds >( *first - operation.m_head_at ).count() ) : "n/a",
+		first ? std::to_string( duration_cast< milliseconds >( *end - *first ).count() ) : "n/a",
 		id,
+		PQbackendPID( connection ),
 		operation.id(),
-		formatSqlForLog( operation.sql() ) );
-}
-
-void DBConnection::logCompletion( const DBOperation& operation ) const
-{
-	const auto latency { operation.completionLatency() };
-	if ( !latency ) return;
-
-	const auto first_result { operation.firstResultLatency() };
-	const auto level { *latency >= config.slow_query_threshold ? spdlog::level::warn : query_time_log_level };
-	if ( !spdlog::should_log( level ) ) return;
-
-	spdlog::log(
-		level,
-		"PostgreSQL query complete: first result {} ms, final result {} ms (connection {}, query {}): {}",
-		first_result ? std::to_string( first_result->count() ) : "n/a",
-		latency->count(),
-		id,
-		operation.id(),
+		operation.m_ahead_at_send,
+		operation.m_predecessor_id,
+		operation.m_result_rows,
 		formatSqlForLog( operation.sql() ) );
 }
 
@@ -243,6 +245,21 @@ void DBConnection::processConnectedWork()
 		}
 		if ( !operation->send( connection, use_pipeline ) )
 			throw connectionError( connection, "Could not send PostgreSQL operation" );
+
+		if ( spdlog::should_log( spdlog::level::trace ) )
+		{
+			const auto delay { operation->m_sent_at - operation->m_submitted_at };
+			spdlog::trace(
+				"PostgreSQL query sent: {} ms since submission, connection {}, backend PID {}, query {}, "
+				"ahead at send {}, predecessor {}: {}",
+				std::chrono::duration_cast< std::chrono::milliseconds >( delay ).count(),
+				id,
+				PQbackendPID( connection ),
+				operation->id(),
+				operation->m_ahead_at_send,
+				operation->m_predecessor_id,
+				formatSqlForLog( operation->sql() ) );
+		}
 	}
 	postDrainedIfIdle();
 
@@ -274,7 +291,7 @@ void DBConnection::processConnectedWork()
 				if ( !use_pipeline && head )
 				{
 					head->complete();
-					logCompletion( *head );
+					logQueryTiming( *head );
 					retireHead();
 				}
 				break;
@@ -293,7 +310,7 @@ void DBConnection::processConnectedWork()
 			{
 				PQclear( raw );
 				head->complete();
-				logCompletion( *head );
+				logQueryTiming( *head );
 				retireHead();
 				continue;
 			}
@@ -301,14 +318,14 @@ void DBConnection::processConnectedWork()
 			if ( status == PGRES_TUPLES_OK || status == PGRES_COMMAND_OK )
 			{
 				head->acceptResult( DBResult { raw } );
-				logFirstResult( *head );
+				logQueryTiming( *head );
 				continue;
 			}
 
 			const auto error { queryError( raw, head->id() ) };
 			PQclear( raw );
 			head->acceptFailure( error );
-			logFirstResult( *head );
+			logQueryTiming( *head );
 		}
 	}
 
@@ -467,6 +484,8 @@ std::shared_ptr< DBOperation > DBConnection::beginDispatch( bool use_pipeline )
 	if ( queued.empty() || ( !use_pipeline && !inflight.empty() ) ) return {};
 
 	// Keep the operation visible to drain and failure handling throughout the send.
+	queued.front()->m_ahead_at_send = inflight.size();
+	if ( !inflight.empty() ) queued.front()->m_predecessor_id = inflight.back()->id();
 	inflight.push_back( std::move( queued.front() ) );
 	queued.pop_front();
 	return inflight.back();

@@ -58,6 +58,7 @@ void DBOperation::start()
 		if ( m_phase != OperationPhase::cold ) return;
 		if ( !m_starter ) throw std::logic_error( "Cold database operation has no pool starter" );
 		m_phase = OperationPhase::queued;
+		m_submitted_at = std::chrono::steady_clock::now();
 		starter = std::move( m_starter );
 	}
 	starter( shared_from_this() );
@@ -69,6 +70,7 @@ void DBOperation::markQueued()
 	if ( m_phase == OperationPhase::queued ) return;
 	if ( m_phase != OperationPhase::cold ) throw std::logic_error( "Database operation was queued more than once" );
 	m_phase = OperationPhase::queued;
+	m_submitted_at = std::chrono::steady_clock::now();
 }
 
 bool DBOperation::beginSend()
@@ -103,6 +105,7 @@ bool DBOperation::send( PGconn* connection, const bool pipeline )
 
 	std::lock_guard lock( m_mutex );
 	m_sent_at = std::chrono::steady_clock::now();
+	if ( !m_ahead_at_send ) m_head_at = m_sent_at;
 	return true;
 }
 
@@ -112,6 +115,7 @@ void DBOperation::acceptResult( DBResult result )
 	if ( m_phase != OperationPhase::sent && m_phase != OperationPhase::synchronizing )
 		throw std::logic_error( "Result does not belong to a sent database operation" );
 	if ( m_result ) throw std::logic_error( "Database operation returned more than one primary result" );
+	m_result_rows = PQntuples( result.get() );
 	m_result = std::move( result );
 	m_first_result_at = std::chrono::steady_clock::now();
 	m_phase = OperationPhase::synchronizing;
@@ -191,20 +195,6 @@ const QueryOptions& DBOperation::options() const noexcept
 const std::string& DBOperation::sql() const noexcept
 {
 	return m_sql;
-}
-
-std::optional< std::chrono::milliseconds > DBOperation::firstResultLatency() const
-{
-	std::lock_guard lock( m_mutex );
-	if ( !m_sent_at || !m_first_result_at ) return std::nullopt;
-	return std::chrono::duration_cast< std::chrono::milliseconds >( *m_first_result_at - *m_sent_at );
-}
-
-std::optional< std::chrono::milliseconds > DBOperation::completionLatency() const
-{
-	std::lock_guard lock( m_mutex );
-	if ( !m_sent_at || !m_completed_at ) return std::nullopt;
-	return std::chrono::duration_cast< std::chrono::milliseconds >( *m_completed_at - *m_sent_at );
 }
 
 void DBOperation::abandon() noexcept
