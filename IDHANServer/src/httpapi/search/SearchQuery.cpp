@@ -1036,6 +1036,7 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 		if ( !namespace_id ) co_return notFound( "Namespace \'{}\' in the search does not exist", namespace_text );
 
 		cache.insert( input_text, { *namespace_id, namespace_text } );
+		db::cache::namespaceNames().insert( *namespace_id, namespace_text );
 		resolved.emplace_back( *namespace_id );
 		m_namespace_names.insert_or_assign( *namespace_id, namespace_text );
 	}
@@ -1429,7 +1430,8 @@ runtime::Task< idhan::search::Set > SearchQuery::evaluate(
 	tag_ids.insert( tag_ids.end(), m_negative_tags.begin(), m_negative_tags.end() );
 
 	co_await completeNames( db, std::string { tag_name_query }, tag_ids, m_tag_names, &db::cache::tagNames() );
-	co_await completeNames( db, std::string { namespace_name_query }, m_namespace_ids, m_namespace_names );
+	co_await completeNames(
+		db, std::string { namespace_name_query }, m_namespace_ids, m_namespace_names, &db::cache::namespaceNames() );
 
 	const searchfetch::FetchContext ctx {
 		db, m_sort_type, want_hashes, std::move( tag_domain_ids ), m_stats, m_display_mode, m_include_deleted

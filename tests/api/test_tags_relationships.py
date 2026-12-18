@@ -54,6 +54,16 @@ def test_relationship_create_duplicate_and_remove(api_client, isolated_tag_domai
             assert relationships(api_client, isolated_tag_domain, b)[reverse] == ([a] if action == "create" else [])
 
 
+def test_relationship_validation_checks_missing_ids_after_cache_hits(api_client, isolated_tag_domain, relationship_tags):
+    a, b = relationship_tags[:2]
+    missing = 2**31 - 1
+    for _ in range(2):
+        response = post_edges(api_client, isolated_tag_domain, "parents", "create", [(a, b), (b, missing)])
+        assert response.status_code == 404, response.text
+        assert str(missing) in response.text
+        assert relationships(api_client, isolated_tag_domain, a)["parents"] == []
+
+
 def resolve(stored, parents, aliases, siblings):
     """Rebuild the expected set from raw edges, independent of insertion order."""
 

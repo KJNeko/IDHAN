@@ -5,12 +5,25 @@
 
 #include "db/LookupCaches.hpp"
 #include "helpers.hpp"
+#include "idhan/LRUSet.hpp"
 
 namespace idhan::httpapi
 {
 
+static auto& existingTags()
+{
+	// Tag rows outlive domain and relationship deletion. Never cache missing IDs.
+	static caching::LRUSet< TagID > ids { db::cache::budget( "tag_exists_kb", 16384 ) };
+	return ids;
+}
+
 namespace tag_cache
 {
+caching::CacheStats existenceStats()
+{
+	return existingTags().stats();
+}
+
 // Keep the three SQL lookup forms distinct. Either part of a pair can contain a colon.
 std::string key( const std::string_view tag_namespace, const std::string_view subtag )
 {
@@ -143,6 +156,8 @@ runtime::Task< std::expected< void, http::Response > > validateRelationshipIds(
 			http::Response::error( 404, std::format( "Tag domain {} does not exist", tag_domain_id ) ) );
 
 	deduplicateIds( tag_ids );
+	existingTags().removeKnown( tag_ids );
+	if ( tag_ids.empty() ) co_return {};
 
 	db::DBBindings bindings {};
 	bindings.bind( tag_ids );
@@ -168,6 +183,7 @@ runtime::Task< std::expected< void, http::Response > > validateRelationshipIds(
 		co_return std::unexpected( http::Response::error( 404, std::format( "Tag {} does not exist", missing_id ) ) );
 	}
 
+	existingTags().insertAll( tag_ids );
 	co_return {};
 }
 
@@ -247,6 +263,7 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 		for ( const auto& [ key, index ] : first_missing ) tag_cache::insert( key, tag_ids[ index ] );
 		for ( const auto& [ index, first ] : duplicates ) tag_ids[ index ] = tag_ids[ first ];
 
+		existingTags().insertAll( tag_ids );
 		co_return tag_ids;
 	}
 	catch ( const std::exception& e )
@@ -262,6 +279,16 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 {
 	auto key { tag_cache::key( namespace_id, subtag_text ) };
 	if ( const auto id { tag_cache::lookup( key ) } ) co_return *id;
+
+	// A previous text-based lookup may already have resolved this pair.
+	if ( const auto name { db::cache::namespaceNames().lookup( namespace_id ) } )
+	{
+		if ( const auto id { tag_cache::lookup( tag_cache::key( *name, subtag_text ) ) } )
+		{
+			tag_cache::insert( std::move( key ), *id );
+			co_return *id;
+		}
+	}
 
 	db::DBBindings bindings {};
 	bindings.bind( namespace_id );
@@ -295,6 +322,7 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 
 	const auto id { std::get< 0 >( rows.row( 0 ) ) };
 	tag_cache::insert( std::move( key ), id );
+	existingTags().insert( id );
 	co_return id;
 }
 

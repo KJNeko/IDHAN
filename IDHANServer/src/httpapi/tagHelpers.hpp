@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "IDHANTypes.hpp"
+#include "idhan/CacheStats.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/http/openapi/RouteDocumentation.hpp"
 #include "idhan/http/reflection/ReflectedFields.hpp"
@@ -20,6 +21,9 @@ namespace idhan::httpapi
 
 namespace tag_cache
 {
+[[nodiscard]] caching::CacheStats existenceStats();
+[[nodiscard]] caching::CacheStats metadataStats();
+
 [[nodiscard]] std::string key( std::string_view tag_namespace, std::string_view subtag );
 [[nodiscard]] std::string key( NamespaceID namespace_id, std::string_view subtag );
 [[nodiscard]] std::string key( std::string_view text );

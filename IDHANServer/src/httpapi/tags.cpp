@@ -21,12 +21,35 @@ static http::HTTPTask< std::expected< std::vector< TagDomainID >, http::Response
 	db::DBContext& db,
 	std::vector< TagDomainID > domains );
 
-static http::HTTPTask< http::JsonResult< TagInfoResponse > > getTagInfo(
-	db::DBContext& db,
-	const TagID tag_id,
-	std::vector< TagDomainID > domains )
+namespace
 {
-	if ( tag_id <= 0 ) co_return http::Response::error( 400, "tag_id must be positive" );
+// Tag identities are append-only. Counts and relationships must be read afresh.
+struct TagMetadata
+{
+	TagInfoResponse::Namespace tag_namespace;
+	TagInfoResponse::Subtag subtag;
+};
+
+struct TagMetadataBytes
+{
+	std::size_t operator()( TagID id, const TagMetadata& tag ) const
+	{
+		using db::cache::EstimatedBytes;
+		return EstimatedBytes {}( id, tag ) + EstimatedBytes::extra( tag.tag_namespace.text )
+		     + EstimatedBytes::extra( tag.subtag.text );
+	}
+};
+
+auto& tagMetadataCache()
+{
+	static LRUCache< TagID, TagMetadata, TagMetadataBytes > cache { db::cache::budget( "tag_metadata_kb", 8192 ) };
+	return cache;
+}
+
+runtime::Task< std::optional< TagMetadata > > findTagMetadata( db::DBContext& db, TagID tag_id )
+{
+	auto& cache { tagMetadataCache() };
+	if ( auto tag = cache.lookup( tag_id ) ) co_return tag;
 
 	db::DBBindings bindings {};
 	bindings.bind( tag_id );
@@ -48,14 +71,35 @@ static http::HTTPTask< http::JsonResult< TagInfoResponse > > getTagInfo(
 			.rows< NamespaceID, std::string, std::string >()
 	};
 
-	if ( rows.empty() )
+	if ( rows.empty() ) co_return std::nullopt;
+
+	auto [ namespace_id, namespace_text, subtag_text ] = rows.row( 0 );
+	db::cache::namespaceNames().insert( namespace_id, namespace_text );
+	TagMetadata tag { { namespace_id, std::move( namespace_text ) }, { std::move( subtag_text ) } };
+	cache.insert( tag_id, tag );
+	co_return tag;
+}
+} // namespace
+
+caching::CacheStats tag_cache::metadataStats()
+{
+	return tagMetadataCache().stats();
+}
+
+static http::HTTPTask< http::JsonResult< TagInfoResponse > > getTagInfo(
+	db::DBContext& db,
+	const TagID tag_id,
+	std::vector< TagDomainID > domains )
+{
+	if ( tag_id <= 0 ) co_return http::Response::error( 400, "tag_id must be positive" );
+
+	auto tag { co_await findTagMetadata( db, tag_id ) };
+	if ( !tag )
 		co_return http::Response::error(
 			400,
 			std::format(
 				"TagID {} was not found. Either you tried to request it before it was committed, or it does not exist",
 				tag_id ) );
-
-	const auto& [ namespace_id, namespace_text, subtag_text ] { rows.row( 0 ) };
 
 	const auto counts { co_await db::tagDomainCounts( db, tag_id, std::move( domains ) ) };
 	std::int64_t storage_count {};
@@ -67,7 +111,7 @@ static http::HTTPTask< http::JsonResult< TagInfoResponse > > getTagInfo(
 	}
 
 	TagInfoResponse response {
-		tag_id, { namespace_id, namespace_text }, { subtag_text }, storage_count, display_count, {}
+		tag_id, std::move( tag->tag_namespace ), std::move( tag->subtag ), storage_count, display_count, {}
 	};
 	response.domain_counts.reserve( counts.size() );
 	for ( const auto& count : counts )
