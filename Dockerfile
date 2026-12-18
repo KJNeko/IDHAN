@@ -84,7 +84,6 @@ RUN apt-get update && \
 
 # GCC 16 supports the C++26 dialect used by IDHAN and its coroutine dependencies.
 ENV CC=gcc-16 CXX=g++-16
-ARG BUILD_JOBS=4
 
 # built manually to get std::source_location to work
 RUN git clone --depth 1 --branch 7.10.1 https://github.com/jtv/libpqxx.git /tmp/libpqxx && \
@@ -95,7 +94,7 @@ RUN git clone --depth 1 --branch 7.10.1 https://github.com/jtv/libpqxx.git /tmp/
         -DBUILD_DOC=OFF \
         -DBUILD_TEST=OFF \
         -DCMAKE_INSTALL_PREFIX=/usr/local && \
-    cmake --build /tmp/libpqxx-build -j${BUILD_JOBS} && \
+    cmake --build /tmp/libpqxx-build --parallel "$(nproc)" && \
     cmake --install /tmp/libpqxx-build && \
     rm -rf /tmp/libpqxx /tmp/libpqxx-build
 
@@ -123,6 +122,7 @@ COPY .git /build/.git
 
 ARG IDHAN_DISABLE_API_AUTH=OFF
 ARG CMAKE_BUILD_TYPE=Release
+ARG FGL_SPLIT_DEBUG=ON
 
 ARG TARGETVARIANT
 
@@ -151,6 +151,7 @@ RUN --mount=type=cache,target=/root/.ccache,id=idhan-ccache-v1 \
     cmake -S . -B build -G Ninja \
     -UFGL_GIT_BRANCH -UFGL_GIT_COMMIT -UFGL_GIT_TAG \
     -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} \
+    -DFGL_SPLIT_DEBUG=${FGL_SPLIT_DEBUG} \
     -DFGL_MARCH=${FGL_MARCH} \
     -DCMAKE_CXX_STANDARD=26 \
     -DBUILD_IDHAN_TESTS=OFF \
@@ -164,8 +165,8 @@ RUN --mount=type=cache,target=/root/.ccache,id=idhan-ccache-v1 \
     -DIDHAN_DISABLE_API_AUTH=${IDHAN_DISABLE_API_AUTH} \
     -DCMAKE_C_COMPILER_LAUNCHER=ccache \
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache && \
-    cmake --build build --target IDHANDownloaderAssets -j${BUILD_JOBS} && \
-    if cmake --build build --target IDHANServer -j${BUILD_JOBS}; then \
+    cmake --build build --target IDHANDownloaderAssets --parallel "$(nproc)" && \
+    if cmake --build build --target IDHANServer --parallel "$(nproc)"; then \
         ccache --show-log-stats --verbose; \
     else \
         build_status=$?; \

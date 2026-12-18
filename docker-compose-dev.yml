@@ -49,9 +49,9 @@ services:
     build:
       context: .
       args:
-        BUILD_JOBS: "${BUILD_JOBS:-4}"
         IDHAN_DISABLE_API_AUTH: "ON"
         CMAKE_BUILD_TYPE: "Debug"
+        FGL_SPLIT_DEBUG: "OFF"
     container_name: idhan-server
     environment:
       IDHAN_LOGGING_LEVEL: debug

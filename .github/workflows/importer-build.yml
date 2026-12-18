@@ -81,7 +81,7 @@ jobs:
             -DIDHAN_PACKAGE_HYDRUS_IMPORTER=ON \
             -DQT_DEPLOY_USE_PATCHELF=ON \
             -DCMAKE_INSTALL_LIBDIR=lib
-          cmake --build build/importer-linux --target HydrusImporter PTRCoreTests --parallel 4
+          cmake --build build/importer-linux --target HydrusImporter PTRCoreTests --parallel "$(nproc)"
           ctest --test-dir build/importer-linux -R '^PTRCoreTests$' --output-on-failure
           cmake --install build/importer-linux --component HydrusImporter --prefix "$PWD/package/HydrusImporter"
 
@@ -189,7 +189,7 @@ jobs:
             -DBUILD_IDHAN_DOWNLOADER_SPECS=OFF \
             -DBUILD_PTR_CORE_TESTS=ON \
             -DIDHAN_PACKAGE_HYDRUS_IMPORTER=ON
-          cmake --build build/importer-windows --target HydrusImporter PTRCoreTests --parallel 4
+          cmake --build build/importer-windows --target HydrusImporter PTRCoreTests --parallel "$(nproc)"
           ctest --test-dir build/importer-windows -R '^PTRCoreTests$' --output-on-failure
           cmake --install build/importer-windows --component HydrusImporter --prefix "$PWD/package/HydrusImporter"
 
