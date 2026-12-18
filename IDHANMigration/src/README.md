@@ -33,11 +33,13 @@ The build embeds the original SQL and a SHA-256 checksum of its tokens. Formatti
 between tokens and SQL comments are ignored, including inside dollar-quoted
 `AS` and `DO` bodies. Quoted identifiers, string values and token boundaries
 remain significant. Keep applied migrations unchanged except for formatting.
-The runner recognizes the original file checksums for `0001` and both known
-layouts of `0002.0001` without rewriting existing history.
+Databases that still store whole-file checksums need a one-time manual update
+before startup. Back up the migration history and verify the applied SQL matches
+the current migration tokens. Update only verified rows in `schema_migrations`
+in one transaction, matching both the version and the old checksum. If the SQL
+differs, investigate the mismatch before changing the history.
 
-At startup the server
-locks the schema for migration, verifies that the recorded versions and checksums
+At startup the server locks the schema for migration, verifies that the recorded versions and checksums
 match the beginning of the embedded list, and applies all pending changes in
 one transaction. Use only SQL that can run inside a transaction.
 
