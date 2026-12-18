@@ -31,7 +31,7 @@ services:
     depends_on:
       idhan-postgres:
         condition: service_healthy
-    restart: unless-stopped
+    restart: "on-failure:2"
 
 volumes:
   idhan_postgres:

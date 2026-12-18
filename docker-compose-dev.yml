@@ -38,7 +38,7 @@ services:
         condition: service_healthy
     volumes:
       - /media:/media
-    restart: unless-stopped
+    restart: "on-failure:2"
 
   hyshare:
     profiles: [ "hyshare" ]

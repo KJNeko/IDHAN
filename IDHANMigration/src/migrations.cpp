@@ -14,6 +14,22 @@ namespace idhan::db
 {
 namespace
 {
+// Translate only known pre-tokenization hashes. The current SQL must still match
+// the original token digest, even if the migration has since been reformatted.
+constexpr std::string_view normalizedChecksum( const std::string_view recorded )
+{
+	// 0001
+	if ( recorded == "89e4b20ab1bee23ab334cf864c6b902dc9f2ad898f2934c48d4ba5bdded2fedf" )
+		return "6261933e0a18b6754e364737727c4fc84cba87ad6ffc8472e799f2ec900d1a83";
+
+	// 0002.0001 was deployed with two different layouts.
+	if ( recorded == "76579438a788205c63fc6fb52ec6f77a276d163ca8ef3aa6b0f9b84bcad918e0"
+	     || recorded == "0420b4dfe5c5b85c656cc64debfae84a785ae37d475ac1806722f11e9293b1d4" )
+		return "6cc17dfeea7454a4013cc37f76a4f7f6ef8fc0999a9dfdb00ddd85c5da832144";
+
+	return recorded;
+}
+
 std::string version( const int major, const std::optional< int > minor )
 {
 	if ( minor ) return std::format( "{:04}.{:04}", major, *minor );
@@ -89,7 +105,7 @@ void updateMigrations( pqxx::connection& connection, const std::string_view sche
 		const auto major = row[ 0 ].as< int >();
 		const auto minor = row[ 1 ].as< std::optional< int > >();
 		if ( applied >= available.size() || available[ applied ].major != major || available[ applied ].minor != minor
-		     || available[ applied ].checksum != row[ 2 ].view() )
+		     || available[ applied ].checksum != normalizedChecksum( row[ 2 ].view() ) )
 			throw std::runtime_error(
 				"Migration history mismatch at " + version( major, minor )
 			    + ". Restore the original migrations or migrate to a fresh database." );

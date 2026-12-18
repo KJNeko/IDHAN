@@ -5,6 +5,57 @@ import re
 import sys
 
 
+# Preserve token boundaries, including the difference between "a b" and "ab".
+TOKEN = re.compile(
+    r"(?P<space>[ \t\n\r\f]+)|--[^\n]*|(?P<block>/\*)"
+    r"|[eE]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\""
+    r"|(?P<delimiter>\$(?:[^\W\d][\w]*)?\$)|\$[0-9]+"
+    r"|[^\W\d][\w$]*|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+    r"|::|:=|\.\.|(?:(?!--|/\*)[+*/<>=~!@#%^&|`?-])+|.",
+    re.DOTALL,
+)
+
+
+COMMENT_MARKER = re.compile(r"/\*|\*/")
+
+
+def sql_tokens(sql):
+    position = 0
+    previous = ""
+    while position < len(sql):
+        match = TOKEN.match(sql, position)
+        token = match.group()
+        position = match.end()
+        if match.lastgroup == "space" or token.startswith("--"):
+            continue
+        if match.lastgroup == "block":
+            depth = 1
+            while depth:
+                marker = COMMENT_MARKER.search(sql, position)
+                if not marker:
+                    raise ValueError("Unterminated SQL comment")
+                depth += 1 if marker.group() == "/*" else -1
+                position = marker.end()
+            continue
+        if delimiter := match.group("delimiter"):
+            end = sql.find(delimiter, position)
+            if end < 0:
+                raise ValueError("Unterminated dollar-quoted SQL")
+            # Normalize SQL and PL/pgSQL bodies, but keep dollar-quoted data verbatim.
+            if previous.upper() in ("AS", "DO"):
+                yield delimiter
+                yield from sql_tokens(sql[position:end])
+            else:
+                token = sql[match.start():end + len(delimiter)]
+            position = end + len(delimiter)
+        yield token
+        previous = token
+
+
+def sql_checksum(sql):
+    return sha256("\0".join(sql_tokens(sql)).encode()).hexdigest()
+
+
 def migrations(directory):
     versions = {}
     for path in directory.iterdir():
@@ -43,7 +94,7 @@ std::span<const Migration> migrations() {
     static constexpr Migration data[] {
 """
     for major, minor, sql in migrations(directory):
-        checksum = sha256(sql.encode()).hexdigest()
+        checksum = sql_checksum(sql)
         source += f'        {{{major}, {minor or "std::nullopt"}, R"IDHAN_SQL({sql})IDHAN_SQL", "{checksum}"}},\n'
     output.write_text(source + "    };\n    return data;\n}\n}\n", encoding="utf8")
 

@@ -3,9 +3,15 @@ find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 set(MIGRATION_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/doMigration.cpp")
 file(GLOB_RECURSE MIGRATION_SQLS CONFIGURE_DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/migrations/*")
-# A removed SQL file must invalidate the generated source as well as an edited one.
+# Docker can restore sources with older timestamps than the cached generated code.
+# Track content as well as additions and removals when CMake configures the build.
 set(MIGRATION_INPUT_LIST "${CMAKE_CURRENT_BINARY_DIR}/migration-inputs.txt")
-file(GENERATE OUTPUT "${MIGRATION_INPUT_LIST}" CONTENT "${MIGRATION_SQLS}\n")
+set(MIGRATION_INPUTS "")
+foreach (migration IN LISTS MIGRATION_SQLS)
+	file(SHA256 "${migration}" checksum)
+	string(APPEND MIGRATION_INPUTS "${checksum}  ${migration}\n")
+endforeach ()
+file(GENERATE OUTPUT "${MIGRATION_INPUT_LIST}" CONTENT "${MIGRATION_INPUTS}")
 
 add_custom_command(
 		OUTPUT "${MIGRATION_SOURCE}"

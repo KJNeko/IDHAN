@@ -29,7 +29,14 @@ and a four-digit step. The first change after `0001` is `0002.0001.sql`, then
 End statements with semicolons and omit transaction control. Use unqualified
 names so the configured search path selects the application schema.
 
-The build embeds each version and its SHA-256 checksum. At startup the server
+The build embeds the original SQL and a SHA-256 checksum of its tokens. Formatting
+between tokens and SQL comments are ignored, including inside dollar-quoted
+`AS` and `DO` bodies. Quoted identifiers, string values and token boundaries
+remain significant. Keep applied migrations unchanged except for formatting.
+The runner recognizes the original file checksums for `0001` and both known
+layouts of `0002.0001` without rewriting existing history.
+
+At startup the server
 locks the schema for migration, verifies that the recorded versions and checksums
 match the beginning of the embedded list, and applies all pending changes in
 one transaction. Use only SQL that can run inside a transaction.

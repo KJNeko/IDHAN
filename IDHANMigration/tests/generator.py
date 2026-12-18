@@ -5,7 +5,34 @@ from tempfile import TemporaryDirectory
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from generate import migrations
+from generate import migrations, sql_checksum
+
+
+class ChecksumTests(unittest.TestCase):
+    def test_function_formatting(self):
+        compact = "CREATE FUNCTION f() RETURNS int AS $$ #variable_conflict use_column\nBEGIN RETURN 1; END; $$ LANGUAGE plpgsql;"
+        formatted = """CREATE FUNCTION f ( ) RETURNS int AS
+            $$
+                # variable_conflict use_column
+                BEGIN
+                    RETURN 1 ;
+                END;
+            $$ LANGUAGE plpgsql;"""
+        self.assertEqual(sql_checksum(compact), sql_checksum(formatted))
+
+    def test_boundaries_and_comments(self):
+        self.assertEqual(sql_checksum("SELECT a + b;"), sql_checksum(
+            "SELECT/* nested /* comment */ here */a+ -- note\n b;"))
+        for left, right in [("a b", "ab"), ("1 2", "12"), ("< =", "<="), ("a + b", "a - b")]:
+            with self.subTest(left=left):
+                self.assertNotEqual(sql_checksum(left), sql_checksum(right))
+
+    def test_quoted_whitespace(self):
+        for value in ["'a b'", '"a b"', "'it''s a b'", r"E'it\'s a b'", "$text$a b$text$", "$$a b$$"]:
+            with self.subTest(value=value):
+                self.assertNotEqual(sql_checksum("SELECT " + value), sql_checksum("SELECT " + value.replace(" ", "")))
+        self.assertNotEqual(sql_checksum("DO $$ BEGIN PERFORM 'a b'; END $$"),
+                            sql_checksum("DO $$ BEGIN PERFORM 'ab'; END $$"))
 
 
 class MigrationTests(unittest.TestCase):
