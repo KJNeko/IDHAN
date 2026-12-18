@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <ranges>
 #include <span>
 #include <sstream>
@@ -20,6 +21,7 @@
 
 #include "IDHANTypes.hpp"
 #include "apiAuth.hpp"
+#include "db/LookupCaches.hpp"
 #include "filesystem/PathHelpers.hpp"
 #include "filesystem/clusters/clusterIdentity.hpp"
 #include "idhan/io/IOUring.hpp"
@@ -35,6 +37,15 @@
 
 namespace idhan::httpapi
 {
+
+static std::mutex thumbnail_stats_mutex;
+static caching::CacheCounters thumbnail_stats;
+
+caching::CacheCounters thumbnailCacheCounters()
+{
+	std::lock_guard lock { thumbnail_stats_mutex };
+	return thumbnail_stats;
+}
 
 [[nodiscard]] static std::filesystem::path thumbnailPath( const std::string_view hex, const std::size_t size )
 {
@@ -152,8 +163,10 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 	const auto size { parameters.size.value_or( 256 ) };
 	if ( size == 0 || size > 4096 ) co_return http::Response::error( 400, "size must be between 1 and 4096" );
 
+	auto sha256 { db::cache::recordHashes().lookup( record_id ) };
 	db::DBBindings bindings {};
 	bindings.bind( record_id );
+	bindings.bind( sha256.has_value() );
 	const auto rows {
 		co_await db
 			.query(
@@ -161,28 +174,42 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 				R"SQL(
 					SELECT
 					    file_info.mime_id,
-					    records.sha256,
+					    CASE WHEN $2 THEN NULL ELSE (SELECT sha256 FROM records WHERE record_id = $1) END,
 					    file_info.cluster_id,
 					    COALESCE(file_info.extension, mime.best_extension, ''),
 					    COALESCE(metadata.json::text, '{}')
-					FROM records
-					    JOIN file_info USING (record_id)
+					FROM file_info
 					    LEFT JOIN mime ON mime.mime_id = file_info.mime_id
 					    LEFT JOIN metadata USING (record_id)
-					WHERE records.record_id = $1
+					WHERE file_info.record_id = $1
 					    AND file_info.cluster_id IS NOT NULL
 				)SQL",
 				std::move( bindings ) )
-			.rows< MimeID, std::span< const std::byte >, ClusterID, std::string, std::string >()
+			.rows< MimeID, std::optional< std::span< const std::byte > >, ClusterID, std::string, std::string >()
 	};
 	if ( rows.empty() ) co_return http::Response::error( 404, "Record has no file information" );
 
 	const auto& [ mime_id, sha256_bytes, cluster_id, extension, metadata_document ] { rows.row( 0 ) };
-	const SHA256 sha256 { SHA256::fromBuffer( sha256_bytes ) };
-	const auto hex { sha256.hex() };
+	if ( !sha256 )
+	{
+		sha256 = SHA256::fromBuffer( sha256_bytes.value() );
+		db::cache::recordHashes().insert( record_id, *sha256 );
+	}
+	const auto hex { sha256->hex() };
 	const auto path { thumbnailPath( hex, size ) };
 	const bool regenerate { parameters.regenerate.value_or( false ) };
-	if ( !regenerate && isCachedThumbnail( path ) ) co_return co_await serveCachedThumbnail( context, path, hex );
+	if ( !regenerate )
+	{
+		const bool hit { isCachedThumbnail( path ) };
+		{
+			std::lock_guard lock { thumbnail_stats_mutex };
+			if ( hit )
+				++thumbnail_stats.hits;
+			else
+				++thumbnail_stats.misses;
+		}
+		if ( hit ) co_return co_await serveCachedThumbnail( context, path, hex );
+	}
 
 	const auto thumbnailers { modules::ModuleLoader::instance().getThumbnailerFor( mime_id ) };
 	if ( thumbnailers.empty() )
@@ -191,7 +218,7 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 	auto cluster { co_await filesystem::openCluster( db, cluster_id ) };
 	if ( !cluster ) co_return http::Response::error( 503, cluster.error() );
 
-	const auto record_path { cluster->root() / filesystem::getClusterRelativePath( sha256, extension ) };
+	const auto record_path { cluster->root() / filesystem::getClusterRelativePath( *sha256, extension ) };
 	auto input_e { modules::CallInput::forPath( record_path ) };
 	if ( !input_e )
 		co_return http::Response::error( 500, std::format( "Record file could not be opened: {}", input_e.error() ) );
@@ -246,6 +273,10 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 	if ( !cached )
 		co_return http::Response::error( 500, std::format( "Thumbnail cache write failed: {}", cached.error() ) );
 
+	{
+		std::lock_guard lock { thumbnail_stats_mutex };
+		++thumbnail_stats.insertions;
+	}
 	co_return co_await serveCachedThumbnail( context, path, hex );
 }
 

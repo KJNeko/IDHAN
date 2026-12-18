@@ -14,11 +14,15 @@
 
 #include "IDHANTypes.hpp"
 #include "MimeIDs.hpp"
+#include "caching/recordCaches.hpp"
+#include "db/LookupCaches.hpp"
+#include "db/fileInfo.hpp"
 #include "filesystem/ThumbnailCache.hpp"
 #include "filesystem/clusters/ClusterManager.hpp"
 #include "idhan/db/DBContext.hpp"
-#include "idhan/http/routing/ReflectedRoutes.hpp"
+#include "idhan/formatBytes.hpp"
 #include "idhan/http/request/TemporaryUpload.hpp"
+#include "idhan/http/routing/ReflectedRoutes.hpp"
 #include "ipc/UniqueFd.hpp"
 #include "logging/log.hpp"
 #include "metadata/ArchiveEntries.hpp"
@@ -28,9 +32,135 @@
 #include "modules/ModuleLoader.hpp"
 #include "modules/RemoteModule.hpp"
 #include "paths.hpp"
+#include "tagHelpers.hpp"
+#include "thumbnail.hpp"
 
 namespace idhan::httpapi
 {
+
+static LookupCacheStats lookupStats( std::string display_name, const caching::CacheStats& stats )
+{
+	const auto& counters { stats.counters };
+	return {
+		.display_name = std::move( display_name ),
+		.enabled = stats.capacity != 0,
+		.entries = stats.entries,
+		.used_bytes = stats.used,
+		.capacity_bytes = stats.capacity,
+		.allocated_bytes = stats.allocated_bytes,
+		.hits = counters.hits,
+		.misses = counters.misses,
+		.hit_rate = counters.hitRate(),
+		.insertions = counters.insertions,
+		.evictions = counters.evictions,
+	};
+}
+
+static runtime::Task< http::JsonResult< CacheStatsResponse > > collectCacheStats( const bool include_thumbnail_size )
+{
+	http::JsonResponse< CacheStatsResponse > response {};
+	response.headers.set( "Cache-Control", "no-store" );
+
+	response.value.caches = {
+		{ "record_exists", lookupStats( "record_id", caching::recordExistsCache().stats() ) },
+		{ "mime", lookupStats( "(mime_id) -> (name, best_extension)", db::cache::mimes().stats() ) },
+		{ "record_hashes", lookupStats( "(record_id) -> (sha256)", db::cache::recordHashes().stats() ) },
+		{ "record_ids", lookupStats( "(sha256) -> (record_id)", db::cache::recordIdStats() ) },
+		{ "tag_exists", lookupStats( "tag_id", tag_cache::existenceStats() ) },
+		{ "tag_ids", lookupStats( "(tag_key) -> (tag_id)", db::cache::tagIds().stats() ) },
+		{ "tag_names", lookupStats( "(tag_id) -> (tag_text)", db::cache::tagNames().stats() ) },
+		{ "tag_metadata",
+		  lookupStats( "(tag_id) -> (namespace_id, namespace_text, subtag_text)", tag_cache::metadataStats() ) },
+		{ "namespace_names", lookupStats( "(namespace_id) -> (namespace_text)", db::cache::namespaceNames().stats() ) },
+		{ "namespaces",
+		  lookupStats( "(input_text) -> (namespace_id, namespace_text)", db::cache::namespaces().stats() ) },
+		{ "tag_domains", lookupStats( "(tag_domain_id) -> (domain_name)", db::cache::tagDomains().stats() ) },
+	};
+
+	const auto counters { thumbnailCacheCounters() };
+	auto& thumbnails { response.value.thumbnails };
+	thumbnails.writes_enabled = getThumbnailCachingEnabled();
+	thumbnails.hits = counters.hits;
+	thumbnails.misses = counters.misses;
+	thumbnails.hit_rate = counters.hitRate();
+	thumbnails.writes = counters.insertions;
+	if ( include_thumbnail_size )
+	{
+		const auto usage { co_await filesystem::measureThumbnailCache( getThumbnailsPath() ) };
+		if ( !usage ) co_return http::Response::error( 500, usage.error() );
+		thumbnails.entries = usage->entries;
+		thumbnails.used_bytes = usage->used_bytes;
+	}
+
+	co_return response;
+}
+
+http::HTTPTask< http::JsonResult< CacheStatsResponse > > cacheStats( http::Query< CacheStatsQuery > query )
+{
+	// Cold cache budgets can read configuration files, even without a thumbnail scan.
+	co_return co_await folly::coro::co_withExecutor(
+		folly::getGlobalCPUExecutor(), collectCacheStats( query.value.include_thumbnail_size.value_or( false ) ) );
+}
+
+static std::string hitRateBar( const std::optional< double > rate )
+{
+	if ( !rate ) return "—";
+	return std::format( R"(<progress aria-label="Hit rate" value="{}"></progress>{:.1f}%)", *rate, *rate * 100 );
+}
+
+http::HTTPTask< http::EncodedResult< std::string, "text/html" > > cacheStatsPage( http::Query< CacheStatsQuery > query )
+{
+	auto result { co_await cacheStats( std::move( query ) ) };
+	if ( auto* error = std::get_if< http::Response >( &result ) ) co_return std::move( *error );
+	const auto& stats { std::get< http::JsonResponse< CacheStatsResponse > >( result ).value };
+
+	std::string html { R"html(<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cache stats · IDHAN</title>
+<style>
+:root{color-scheme:light dark}
+body{max-width:48rem;margin:4vh auto;padding:0 1rem;font:14px system-ui;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;text-align:right}
+caption{text-align:left;font-size:1.3rem;font-weight:600;margin-bottom:1rem}
+th,td{padding:.65rem .25rem;border-bottom:1px solid #8884}
+th:first-child{text-align:left}
+tbody th{font:13px monospace;overflow-wrap:anywhere}
+progress{display:block;width:100%;height:.6rem;margin-bottom:.25rem;accent-color:#218579}
+td:last-child progress{accent-color:#558ad1}
+@media(max-width:32rem){tr>:nth-child(2){display:none}body{padding:0 .4rem;font-size:12px}}
+</style></head><body>
+<table><caption>Cache stats</caption>
+<thead><tr><th>Cache</th><th>Entries</th><th>Used / budget</th><th>Hit rate</th></tr></thead>
+<tbody>)html" };
+
+	// Names are fixed server identifiers. No request values or cached keys are rendered.
+	for ( const auto& [ _, cache ] : stats.caches )
+	{
+		html += std::format( "<tr><th scope=\"row\">{}</th><td>{}</td><td>", cache.display_name, cache.entries );
+		if ( cache.enabled )
+			html += std::format(
+				R"(<progress aria-label="Usage" value="{}" max="{}"></progress>{} / {})",
+				cache.used_bytes,
+				cache.capacity_bytes,
+				formatBytes( cache.used_bytes ),
+				formatBytes( cache.capacity_bytes ) );
+		else
+			html += "Disabled";
+		html += std::format( "</td><td>{}</td></tr>", hitRateBar( cache.hit_rate ) );
+	}
+
+	const auto& disk { stats.thumbnails };
+	html += std::format(
+		R"(<tr><th scope="row">thumbnails</th><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table></body></html>)",
+		disk.entries ? std::to_string( *disk.entries ) : "—",
+		disk.used_bytes ? formatBytes( *disk.used_bytes ) : "—",
+		hitRateBar( disk.hit_rate ) );
+
+	auto response { http::Response::bytes( 200, folly::IOBuf::copyBuffer( html ), "text/html; charset=utf-8" ) };
+	response.message.getHeaders().set( "Cache-Control", "no-store" );
+	response.message.getHeaders().set( "Referrer-Policy", "no-referrer" );
+	co_return http::encodedResponse< std::string, "text/html" >( std::move( response ) );
+}
 
 [[nodiscard]] static std::string toCompactJson( const Json::Value& value )
 {
@@ -149,11 +279,24 @@ http::HTTPTask< http::JsonResult< MimeListResponse > > listMimes(
 	db::DBContext& db,
 	[[maybe_unused]] http::RequestContext context )
 {
+	const auto ids { db::preloadedMimeIds() };
+	if ( !ids.empty() && db::cache::mimes().stats().entries == ids.size() )
+	{
+		MimeListResponse cached;
+		for ( const auto id : ids )
+		{
+			const auto mime { db::cache::mimes().lookup( id ) };
+			if ( !mime ) break;
+			cached.emplace( std::to_string( id ), mime->name );
+		}
+		if ( cached.size() == ids.size() ) co_return http::JsonResponse< MimeListResponse > { std::move( cached ) };
+	}
+
 	const auto rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					SELECT
 					    mime_id,
 					    name
@@ -161,7 +304,7 @@ http::HTTPTask< http::JsonResult< MimeListResponse > > listMimes(
 					ORDER BY
 					    mime_id
 				)SQL" )
-				 .rows< MimeID, std::string >()
+			.rows< MimeID, std::string >()
 	};
 
 	MimeListResponse response;

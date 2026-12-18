@@ -1,4 +1,5 @@
 #include <folly/File.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -48,35 +49,36 @@ static bool isThumbnailFilename( const std::string_view bucket, const std::strin
 	return error == std::errc {} && ptr == end && size >= 1 && size <= 4096;
 }
 
-using PurgeResult = std::expected< std::size_t, std::string >;
+using VisitResult = std::expected< std::size_t, std::string >;
 
-static std::unexpected< std::string > purgeError( const int error, const char* operation )
+static std::unexpected< std::string > thumbnailError( const int error, const char* operation )
 {
 	return std::unexpected< std::string > { std::system_error( error, std::generic_category(), operation ).what() };
 }
 
-static runtime::Task< PurgeResult > removeThumbnail( const int fd, std::filesystem::path name )
+static runtime::Task< VisitResult > removeThumbnail( const int fd, std::filesystem::path name )
 {
 	auto& io { IOUring::getInstance() };
 	const auto status { co_await io.fileStatusAt( fd, name, AT_SYMLINK_NOFOLLOW ) };
 	if ( !status )
 	{
 		if ( status.error() == -ENOENT ) co_return 0;
-		co_return purgeError( -status.error(), "Checking thumbnail" );
+		co_return thumbnailError( -status.error(), "Checking thumbnail" );
 	}
 	if ( !std::filesystem::is_regular_file( *status ) ) co_return 0;
 
 	const int result { co_await io.removeFileAt( fd, std::move( name ) ) };
 	if ( result == -ENOENT ) co_return 0;
-	if ( result < 0 ) co_return purgeError( -result, "Removing thumbnail" );
+	if ( result < 0 ) co_return thumbnailError( -result, "Removing thumbnail" );
 	co_return 1;
 }
 
-static runtime::Task< PurgeResult > purgeThumbnailBucket( const int root, std::string bucket )
+template < typename Visitor >
+static runtime::Task< VisitResult > visitThumbnailBucket( const int root, std::string bucket, Visitor& visit )
 {
 	const int fd { co_await IOUring::getInstance().openFileAt( root, bucket, DIRECTORY_FLAGS, 0 ) };
 	if ( fd == -ENOENT || fd == -ENOTDIR || fd == -ELOOP ) co_return 0;
-	if ( fd < 0 ) co_return purgeError( -fd, "Opening thumbnail bucket" );
+	if ( fd < 0 ) co_return thumbnailError( -fd, "Opening thumbnail bucket" );
 
 	// fdopendir takes ownership on success. closedir also closes the descriptor.
 	std::unique_ptr< DIR, CloseThumbnailDirectory > directory { ::fdopendir( fd ) };
@@ -84,55 +86,85 @@ static runtime::Task< PurgeResult > purgeThumbnailBucket( const int root, std::s
 	{
 		const int error { errno };
 		co_await IOUring::getInstance().closeFile( static_cast< IOUring::NativeHandle >( fd ) );
-		co_return purgeError( error, "Opening thumbnail directory stream" );
+		co_return thumbnailError( error, "Opening thumbnail directory stream" );
 	}
 
-	std::size_t deleted {};
+	std::size_t count {};
 	while ( true )
 	{
 		errno = 0;
 		const auto* entry { ::readdir( directory.get() ) };
 		if ( !entry )
 		{
-			if ( errno != 0 ) co_return purgeError( errno, "Reading thumbnail directory" );
-			co_return deleted;
+			if ( errno != 0 ) co_return thumbnailError( errno, "Reading thumbnail directory" );
+			co_return count;
 		}
 
 		if ( !isThumbnailFilename( bucket, entry->d_name ) ) continue;
 
-		auto result { co_await removeThumbnail( fd, entry->d_name ) };
+		auto result { co_await visit( fd, entry->d_name ) };
 		if ( !result ) co_return result;
-		deleted += *result;
+		count += *result;
 	}
 }
 
-static runtime::Task< PurgeResult > purgeThumbnailBuckets( const int root )
+template < typename Visitor >
+static runtime::Task< VisitResult > visitThumbnailBuckets( const int root, Visitor& visit )
 {
-	std::size_t deleted {};
+	std::size_t count {};
 	for ( const char high : HEX_DIGITS )
 	{
 		for ( const char low : HEX_DIGITS )
 		{
-			auto result { co_await purgeThumbnailBucket( root, std::string { 't', high, low } ) };
+			auto result { co_await visitThumbnailBucket( root, std::string { 't', high, low }, visit ) };
 			if ( !result ) co_return result;
-			deleted += *result;
+			count += *result;
 		}
 	}
-	co_return deleted;
+	co_return count;
 }
 
-runtime::Task< PurgeResult > clearThumbnailCache( std::filesystem::path path )
+template < typename Visitor >
+static runtime::Task< VisitResult > visitThumbnails( std::filesystem::path path, Visitor visit )
 {
 	auto& io { IOUring::getInstance() };
 	const int root { co_await io.openFile( std::move( path ), DIRECTORY_FLAGS, 0 ) };
 	if ( root == -ENOENT ) co_return 0;
-	if ( root < 0 ) co_return purgeError( -root, "Opening thumbnail directory" );
+	if ( root < 0 ) co_return thumbnailError( -root, "Opening thumbnail directory" );
 
 	folly::File directory { root, true };
-	auto result { co_await purgeThumbnailBuckets( directory.fd() ) };
+	auto result { co_await visitThumbnailBuckets( directory.fd(), visit ) };
 	const int closed { co_await io.closeFile( static_cast< IOUring::NativeHandle >( directory.release() ) ) };
-	if ( result && closed < 0 ) co_return purgeError( -closed, "Closing thumbnail directory" );
+	if ( result && closed < 0 ) co_return thumbnailError( -closed, "Closing thumbnail directory" );
 	co_return result;
+}
+
+runtime::Task< VisitResult > clearThumbnailCache( std::filesystem::path path )
+{
+	return visitThumbnails( std::move( path ), removeThumbnail );
+}
+
+runtime::Task< std::expected< ThumbnailCacheUsage, std::string > > measureThumbnailCache( std::filesystem::path path )
+{
+	ThumbnailCacheUsage usage;
+	auto measure = [ &usage ]( int fd, const char* name ) -> runtime::Task< VisitResult >
+	{
+		struct stat status {};
+		if ( ::fstatat( fd, name, &status, AT_SYMLINK_NOFOLLOW ) < 0 )
+		{
+			if ( errno == ENOENT ) co_return 0;
+			co_return thumbnailError( errno, "Measuring thumbnail" );
+		}
+		if ( !S_ISREG( status.st_mode ) ) co_return 0;
+
+		usage.used_bytes += static_cast< std::uint64_t >( status.st_size );
+		co_return 1;
+	};
+
+	const auto count { co_await visitThumbnails( std::move( path ), measure ) };
+	if ( !count ) co_return std::unexpected( count.error() );
+	usage.entries = *count;
+	co_return usage;
 }
 
 } // namespace idhan::filesystem
