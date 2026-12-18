@@ -13,6 +13,7 @@
 #include <unordered_set>
 
 #include "apiAuth.hpp"
+#include "caching/recordCaches.hpp"
 #include "db/records.hpp"
 #include "db/urlTypes.hpp"
 #include "filesystem/recordFilePath.hpp"
@@ -122,6 +123,7 @@ static runtime::Task< std::vector< RecordID > > massCreateRecord(
 		record_ids.push_back( it->second );
 	}
 
+	caching::recordExistsCache().insertAll( record_ids );
 	co_return record_ids;
 }
 

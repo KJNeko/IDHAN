@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "LookupCaches.hpp"
+#include "caching/recordCaches.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/db/DBTransaction.hpp"
@@ -74,6 +75,11 @@ static auto& recordIds()
 	return ids;
 }
 
+caching::CacheStats cache::recordIdStats()
+{
+	return recordIds().stats();
+}
+
 runtime::Task< std::optional< std::vector< RecordID > > > recordsForHashes(
 	const std::vector< SHA256 >& hashes,
 	DBContext& db )
@@ -94,7 +100,11 @@ runtime::Task< std::optional< std::vector< RecordID > > > recordsForHashes(
 		raw.emplace_back( bytes.begin(), bytes.end() );
 	}
 
-	if ( missing.empty() ) co_return ids;
+	if ( missing.empty() )
+	{
+		caching::recordExistsCache().insertAll( ids );
+		co_return ids;
+	}
 
 	DBBindings bindings;
 	bindings.bind( raw );
@@ -117,25 +127,44 @@ runtime::Task< std::optional< std::vector< RecordID > > > recordsForHashes(
 		const auto index { missing[ static_cast< std::size_t >( ord ) - 1 ] };
 		ids[ index ] = id;
 		recordIds().insert( hashes[ index ], id );
+		cache::recordHashes().insert( id, hashes[ index ] );
 	}
+	caching::recordExistsCache().insertAll( ids );
 	co_return ids;
 }
 
 runtime::Task< std::optional< RecordID > > recordForHash( const SHA256& sha256, db::DBContext& db )
 {
-	if ( const auto id { recordIds().lookup( sha256 ) } ) co_return id;
+	auto id { recordIds().lookup( sha256 ) };
+	if ( !id )
+	{
+		id = co_await findRecordWith( sha256, db );
+		if ( id )
+		{
+			recordIds().insert( sha256, *id );
+			cache::recordHashes().insert( *id, sha256 );
+		}
+	}
 
-	auto id { co_await findRecordWith( sha256, db ) };
-	if ( id ) recordIds().insert( sha256, *id );
+	if ( id ) caching::recordExistsCache().insert( *id );
 	co_return id;
 }
 
 runtime::Task< std::expected< RecordID, std::string > > ensureRecord( const SHA256& sha256, db::DBContext& db )
 {
-	if ( const auto id { recordIds().lookup( sha256 ) } ) co_return *id;
+	if ( const auto id { recordIds().lookup( sha256 ) } )
+	{
+		caching::recordExistsCache().insert( *id );
+		co_return *id;
+	}
 
 	auto result { co_await createRecordWith( sha256, db ) };
-	if ( result ) recordIds().insert( sha256, *result );
+	if ( result )
+	{
+		recordIds().insert( sha256, *result );
+		cache::recordHashes().insert( *result, sha256 );
+		caching::recordExistsCache().insert( *result );
+	}
 	co_return result;
 }
 

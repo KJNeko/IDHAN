@@ -3,6 +3,7 @@
 #include <span>
 #include <utility>
 
+#include "LookupCaches.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/db/DBTransaction.hpp"
 #include "notifications/MissingFiles.hpp"
@@ -168,26 +169,59 @@ runtime::Task< std::optional< RecordFileState > > findRecordFileState( DBContext
 	co_return RecordFileState { record_id, cluster_id, mime_id, extension, best, size, mtime, btime, stored, metadata };
 }
 
-runtime::Task< std::optional< std::string > > bestMimeExtension( DBContext& db, const MimeID mime_id )
+// Written once during startup, before requests are accepted.
+static std::vector< MimeID > mime_ids_at_startup;
+
+std::span< const MimeID > preloadedMimeIds()
 {
+	return mime_ids_at_startup;
+}
+
+runtime::Task<> preloadMimes( DBContext& db )
+{
+	auto& mimes { cache::mimes() };
+	if ( !mimes.stats().capacity ) co_return;
+
+	const auto rows {
+		co_await db.query( "SELECT mime_id, name, best_extension FROM mime" ).rows< MimeID, std::string, std::string >()
+	};
+	for ( const auto& [ id, name, extension ] : rows )
+	{
+		mimes.insert( id, { name, extension } );
+		mime_ids_at_startup.push_back( id );
+	}
+}
+
+static runtime::Task< std::optional< cache::Mime > > findMime( DBContext& db, const MimeID mime_id )
+{
+	auto& mimes { cache::mimes() };
+	if ( auto mime { mimes.lookup( mime_id ) } ) co_return mime;
+
 	DBBindings bindings {};
 	bindings.bind( mime_id );
-	const auto rows{
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    best_extension
-					FROM mime
-					WHERE mime_id = $1
-				)SQL",
-					 std::move( bindings ) )
-				 .rows< std::optional< std::string > >()
+	const auto rows {
+		co_await db.query( "SELECT name, best_extension FROM mime WHERE mime_id = $1", std::move( bindings ) )
+			.rows< std::string, std::string >()
 	};
 	if ( rows.empty() ) co_return std::nullopt;
 
-	co_return std::get< 0 >( rows.row( 0 ) );
+	const auto& [ name, extension ] { rows.row( 0 ) };
+	mimes.insert( mime_id, { name, extension } );
+	co_return cache::Mime { name, extension };
+}
+
+runtime::Task< std::optional< std::string > > mimeName( DBContext& db, const MimeID mime_id )
+{
+	auto mime { co_await findMime( db, mime_id ) };
+	if ( !mime ) co_return std::nullopt;
+	co_return std::move( mime->name );
+}
+
+runtime::Task< std::optional< std::string > > bestMimeExtension( DBContext& db, const MimeID mime_id )
+{
+	auto mime { co_await findMime( db, mime_id ) };
+	if ( !mime ) co_return std::nullopt;
+	co_return std::move( mime->best_extension );
 }
 
 runtime::Task< void > storeRecordFileInfo(

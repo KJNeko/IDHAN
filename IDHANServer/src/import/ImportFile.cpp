@@ -158,33 +158,6 @@ struct ImportTarget
 	co_return std::unexpected( ImportError { 503, "No writable cluster has a verified identity" } );
 }
 
-[[nodiscard]] static runtime::Task< std::expected< std::string, ImportError > > recordBestExtension(
-	db::DBContext& db,
-	const RecordID record_id )
-{
-	db::DBBindings bindings {};
-	bindings.bind( record_id );
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT
-					    best_extension
-					FROM mime
-					    JOIN file_info USING (mime_id)
-					WHERE file_info.record_id = $1
-				)SQL",
-				std::move( bindings ) )
-			.rows< std::optional< std::string > >()
-	};
-
-	if ( rows.empty() )
-		co_return std::unexpected( ImportError { 500, std::format( "No file info for record {}", record_id ) } );
-
-	co_return std::get< 0 >( rows.row( 0 ) ).value_or( std::string {} );
-}
-
 [[nodiscard]] static std::array< timespec, 2 > fileMtimeOnly( const std::chrono::system_clock::time_point file_mtime )
 {
 	const auto since_epoch { file_mtime.time_since_epoch() };
@@ -278,19 +251,19 @@ struct ImportTarget
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    cluster_id
+					    cluster_id, mime_id
 					FROM file_info
 					WHERE file_info.record_id = $1
 				)SQL",
 				std::move( current_bindings ) )
-			.rows< std::optional< ClusterID > >()
+			.rows< std::optional< ClusterID >, std::optional< MimeID > >()
 	};
+	if ( current.empty() )
+		co_return std::unexpected( ImportError { 500, std::format( "No file info for record {}", record_id ) } );
+
+	const auto [ cluster_id, mime_id ] { current.row( 0 ) };
 	std::optional< filesystem::ClusterInfo > current_cluster;
-	if ( !current.empty() )
-	{
-		const auto id { std::get< 0 >( current.row( 0 ) ) };
-		if ( id ) current_cluster = filesystem::ClusterManager::getInstance().find( *id );
-	}
+	if ( cluster_id ) current_cluster = filesystem::ClusterManager::getInstance().find( *cluster_id );
 	if ( current_cluster && current_cluster->read_only )
 	{
 		auto valid { co_await storedFileIsValid( db, record_id, sha256 ) };
@@ -303,14 +276,16 @@ struct ImportTarget
 			record_id );
 	}
 
-	auto extension_e { co_await recordBestExtension( db, record_id ) };
-	if ( !extension_e ) co_return std::unexpected( std::move( extension_e.error() ) );
+	std::optional< std::string > extension;
+	if ( mime_id ) extension = co_await db::bestMimeExtension( db, *mime_id );
+	if ( !extension )
+		co_return std::unexpected( ImportError { 500, std::format( "No MIME definition for record {}", record_id ) } );
 
 	const auto valid_before_write { target.access.verifySync() };
 	if ( !valid_before_write ) co_return std::unexpected( ImportError { 503, valid_before_write.error() } );
 
 	auto written { co_await writeFileToCluster(
-		target.access.root(), target.access.readonly(), sha256, data, *extension_e, remote_mtime ) };
+		target.access.root(), target.access.readonly(), sha256, data, *extension, remote_mtime ) };
 	if ( !written ) co_return std::unexpected( std::move( written.error() ) );
 
 	db::DBBindings update_bindings {};

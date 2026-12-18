@@ -26,6 +26,7 @@
 #include "auth/authKeys.hpp"
 #include "idhan/SHA256.hpp"
 #include "db/ManagementConnection.hpp"
+#include "db/fileInfo.hpp"
 #include "downloader/ServerDownloadSessions.hpp"
 #include "events/ServerEvents.hpp"
 #include "embeddings/embeddings.hpp"
@@ -232,6 +233,7 @@ void ServerContext::startReplacementStack()
 		db_executor,
 		[ this, recreate_markers = *marker_recovery ]() -> runtime::Task<>
 		{
+			co_await db::preloadMimes( *m_db_context );
 			co_await m_clusters->reloadClusters( *m_db_context, recreate_markers );
 			co_await embeddings::registerEmbeddingModels( *m_db_context );
 
