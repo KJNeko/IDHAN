@@ -92,6 +92,14 @@ void readTagDictionary(
 	std::uint64_t expected_count,
 	const std::function< bool( const std::vector< TagDefinition >& ) >& consume );
 
+//! Decode the sequential dictionary into a fresh definition store for random access.
+//! Returning false from progress cancels indexing and leaves the store incomplete.
+void indexTagDictionary(
+	const std::filesystem::path& path,
+	std::uint64_t expected_count,
+	DefinitionWriter& writer,
+	const std::function< bool( std::size_t ) >& progress );
+
 //! Mapping and relationship records reference the same original PTR tag IDs.
 struct ChunkRecord
 {

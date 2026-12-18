@@ -119,6 +119,8 @@ void PTRImportWidget::resetRun()
 	ui->overallTitle->setText( tr( "Overall" ) );
 	ui->statusLabel->setText( tr( "Ready to import" ) );
 	ui->fileCountLabel->setText( "—" );
+	ui->batchTitle->setText( tr( "Current step" ) );
+	ui->requestLabel->hide();
 	ui->batchCountLabel->setText( "—" );
 	for ( auto* bar : { ui->progressBar, ui->subProgressBar } )
 	{
@@ -147,10 +149,11 @@ void PTRImportWidget::updateCorpusNote()
 		m_compact = true;
 		m_relationships_pending = !manifest.relations_file.empty();
 		ui->corpusNoteLabel->setText(
-			tr( "Flattened   ·   %1 chunks%2   ·   %3 mappings   ·   %4" )
+			tr( "Flattened   ·   %1 chunks%2   ·   %3 tags   ·   %4 mappings   ·   %5" )
 				.arg(
 					QLocale().toString( static_cast< qulonglong >( manifest.chunks.size() ) ),
 					m_relationships_pending ? tr( " + relationships" ) : QString {},
+					number( manifest.stats.used_tags ),
 					QLocale().toString( static_cast< qulonglong >( manifest.stats.mappings_after_collapse ) ),
 					manifest.discard_terminal_deletes ? tr( "Tag additions only" ) : tr( "Includes tag removals" ) ) );
 		ui->overallTitle->setText( tr( "Overall" ) );
@@ -200,6 +203,20 @@ void PTRImportWidget::onImport()
 		} );
 	connect( worker, &PTRImportWorker::progress, this, &PTRImportWidget::onProgress );
 	connect( worker, &PTRImportWorker::subProgress, this, &PTRImportWidget::onSubProgress );
+	connect(
+		worker,
+		&PTRImportWorker::indexProgress,
+		this,
+		[ this ]( int current, int total )
+		{
+			showStep(
+				current,
+				total,
+				tr( "Indexing tag dictionary locally" ),
+				tr( "Tags indexed" ),
+				tr( "Preparing local lookups. Only tags needed by each step will be requested." ) );
+		} );
+	connect( worker, &PTRImportWorker::tagProgress, this, &PTRImportWidget::onTagProgress );
 	connect( worker, &PTRImportWorker::compactPlan, this, &PTRImportWidget::showPlan );
 	connect(
 		worker,
@@ -222,10 +239,13 @@ void PTRImportWidget::showPlan( int chunks, bool hasRelationships, int resumed, 
 	m_resumed = resumed;
 	m_relationships_pending = hasRelationships && !relationshipsDone;
 	m_relationships_done = relationshipsDone;
-	ui->overallTitle->setText( tr( "Overall" ) );
-	ui->corpusNoteLabel->setToolTip(
-		hasRelationships ? tr( "Parents and aliases are applied after all %1 chunks." ).arg( number( chunks ) ) :
-						   tr( "This import contains only record mappings." ) );
+	if ( !hasRelationships )
+		ui->corpusNoteLabel->setToolTip( tr( "This import contains only record mappings." ) );
+	else if ( !chunks )
+		ui->corpusNoteLabel->setToolTip( tr( "This import contains only parents and aliases." ) );
+	else
+		ui->corpusNoteLabel->setToolTip( tr( "Parents and aliases are applied before record mappings." ) );
+
 	if ( resumed )
 		ui->corpusNoteLabel->setText(
 			ui->corpusNoteLabel->text() + tr( "   ·   %1 steps already imported" ).arg( number( resumed ) ) );
@@ -245,15 +265,48 @@ void PTRImportWidget::onProgress( const QString& status )
 {
 	if ( m_cancelled ) return;
 	ui->statusLabel->setText( status );
+	ui->batchTitle->setText( tr( "Current step" ) );
+	ui->requestLabel->hide();
 	ui->batchCountLabel->setText( "—" );
 	ui->subProgressBar->setRange( 0, 100 );
 	ui->subProgressBar->setValue( 0 );
 }
 
-void PTRImportWidget::onSubProgress( int current, int total, const QString& status )
+void PTRImportWidget::onSubProgress( int current, int total, const QString& status, const QString& path )
+{
+	showStep( current, total, status, tr( "Batches completed" ), QStringLiteral( "POST " ) + path );
+}
+
+void PTRImportWidget::onTagProgress(
+	int resolved,
+	int total,
+	const QString& status,
+	qint64 requests,
+	qint64 submitted,
+	qint64 cached,
+	qint64 last_size )
+{
+	auto details = tr( "POST /tags/create   ·   %1 requests submitted   ·   %2 tags sent   ·   %3 cache hits" )
+	                   .arg( number( requests ), number( submitted ), number( cached ) );
+	if ( requests )
+		details += tr( "   ·   Tags in last request: %1" ).arg( number( last_size ) );
+	else if ( resolved == total )
+		details = tr( "%1 cache hits   ·   No request needed" ).arg( number( cached ) );
+	showStep( resolved, total, status, tr( "Tags resolved" ), details );
+}
+
+void PTRImportWidget::showStep(
+	int current,
+	int total,
+	const QString& status,
+	const QString& unit,
+	const QString& details )
 {
 	if ( m_cancelled ) return;
 	ui->statusLabel->setText( status );
+	ui->batchTitle->setText( unit );
+	ui->requestLabel->setText( details );
+	ui->requestLabel->show();
 	ui->batchCountLabel->setText( progressText( current, total ) );
 	ui->subProgressBar->setRange( 0, total );
 	ui->subProgressBar->setValue( current );
@@ -261,7 +314,7 @@ void PTRImportWidget::onSubProgress( int current, int total, const QString& stat
 
 void PTRImportWidget::onFileProcessed( int current, int total )
 {
-	ui->overallTitle->setText( m_compact ? tr( "Overall steps" ) : tr( "Overall files" ) );
+	ui->overallTitle->setText( m_compact ? tr( "Chunks and relationships" ) : tr( "Overall files" ) );
 	ui->fileCountLabel->setText( progressText( current, total ) );
 	ui->progressBar->setRange( 0, std::max( 1, total ) );
 	ui->progressBar->setValue( current );
@@ -295,7 +348,7 @@ void PTRImportWidget::updateTotals()
 		ui->aliasesValue->setText( tr( "Imported" ) );
 		return;
 	}
-	const auto pending = m_importing ? tr( "Queued" ) : tr( "Final step" );
+	const auto pending = m_importing ? tr( "Queued" ) : tr( "Pending" );
 	ui->parentsValue->setText( m_relationships_pending ? pending : number( m_parents ) );
 	ui->aliasesValue->setText( m_relationships_pending ? pending : number( m_aliases ) );
 }
@@ -348,5 +401,7 @@ void PTRImportWidget::onImportFinished( bool success, const QString& message )
 	}
 	ui->subProgressBar->setRange( 0, 100 );
 	ui->subProgressBar->setValue( success ? 100 : 0 );
+	ui->requestLabel->hide();
+	ui->batchTitle->setText( tr( "Current step" ) );
 	ui->batchCountLabel->setText( success ? tr( "Complete" ) : tr( "Stopped" ) );
 }

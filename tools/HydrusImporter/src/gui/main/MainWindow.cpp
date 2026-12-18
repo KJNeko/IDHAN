@@ -3,6 +3,8 @@
 #include <moc_MainWindow.cpp>
 
 #include <QCoreApplication>
+#include <QLabel>
+#include <QLocale>
 #include <QTimer>
 #include <QUrl>
 
@@ -10,6 +12,7 @@
 
 #include "NET_CONSTANTS.hpp"
 #include "SettingsDialog.hpp"
+#include "TagIdCache.hpp"
 #include "gui/hydrus/HydrusImporterWidget.hpp"
 #include "gui/hydrus/tag_management/TagManagementWidget.hpp"
 #include "gui/recordtag/RecordTagWidget.hpp"
@@ -48,6 +51,31 @@ MainWindow::MainWindow( QWidget* parent ) : QMainWindow( parent ), ui( new Ui::M
 		*QCoreApplication::instance(), "Importer", hostname, port, settings.value( "key", "" ).toString(), use_tls );
 
 	ui->setupUi( this );
+
+	auto* tag_label = new QLabel( this );
+	auto* hash_label = new QLabel( this );
+	ui->statusbar->addPermanentWidget( tag_label );
+	ui->statusbar->addPermanentWidget( hash_label );
+
+	const auto update_cache_labels = [ tag_label, hash_label ]()
+	{
+		const QLocale locale;
+		const auto update = [ &locale ]( QLabel* label, const auto& stats, const QString& count )
+		{
+			label->setText( tr( "%1 · %2" ).arg( count, locale.formattedDataSize( stats.estimated_bytes ) ) );
+			label->setToolTip( tr( "Estimated cache size: %1 bytes" ).arg( locale.toString( stats.estimated_bytes ) ) );
+		};
+
+		if ( const auto tags = idhan::hydrus::tryTagCacheStats() )
+			update( tag_label, *tags, tr( "Cached tags: %L1" ).arg( tags->entries ) );
+		if ( const auto hashes = idhan::hydrus::tryHashCacheStats() )
+			update( hash_label, *hashes, tr( "Cached hashes: %L1" ).arg( hashes->entries ) );
+	};
+
+	auto* cache_timer = new QTimer( this );
+	connect( cache_timer, &QTimer::timeout, this, update_cache_labels );
+	update_cache_labels();
+	cache_timer->start( 1000 );
 
 	connect( ui->actionOptions, &QAction::triggered, this, &MainWindow::openSettings );
 	connect( &heartbeat_timer, &QTimer::timeout, this, &MainWindow::checkHeartbeat );

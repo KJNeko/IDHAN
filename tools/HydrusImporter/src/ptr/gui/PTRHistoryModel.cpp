@@ -40,7 +40,7 @@ QVariant PTRHistoryModel::data( const QModelIndex& index, int role ) const
 	switch ( index.column() )
 	{
 		case Step:
-			if ( entry.step == ImportStep::Dictionary ) return tr( "Tag dictionary" );
+			if ( entry.step == ImportStep::Dictionary ) return tr( "Dictionary index" );
 			if ( entry.step == ImportStep::Relationships ) return tr( "Relationships" );
 			return ( entry.step == ImportStep::Chunk ? tr( "Chunk %1" ) : tr( "Update %1" ) )
 			    .arg( number( entry.update_index ) );
@@ -49,7 +49,12 @@ QVariant PTRHistoryModel::data( const QModelIndex& index, int role ) const
 		case Records:
 			return stats.records_created ? number( stats.records_created ) : QStringLiteral( "—" );
 		case Tags:
-			return stats.tags_created ? number( stats.tags_created ) : QStringLiteral( "—" );
+			if ( role == Qt::ToolTipRole && entry.step == ImportStep::Dictionary )
+				return tr( "Tag definitions indexed locally" );
+			if ( role == Qt::ToolTipRole && entry.step != ImportStep::Update )
+				return tr( "%1 distinct tags, %2 reused from cache" )
+				    .arg( number( stats.tag_count ), number( stats.tags_reused ) );
+			return stats.tag_count ? number( stats.tag_count ) : QStringLiteral( "—" );
 		case Mappings:
 			return changes( stats.mappings_added, stats.mappings_removed );
 		case Parents:
@@ -67,7 +72,7 @@ QVariant PTRHistoryModel::headerData( int section, Qt::Orientation orientation, 
 	if ( role == Qt::TextAlignmentRole )
 		return int( Qt::AlignVCenter | ( section == Step ? Qt::AlignLeft : Qt::AlignRight ) );
 	if ( role == Qt::ToolTipRole && section == Tags )
-		return tr( "Distinct tags referenced in this step, including cached tags" );
+		return tr( "Tags indexed or referenced in this step, including cached tags" );
 	if ( role != Qt::DisplayRole ) return {};
 	switch ( section )
 	{

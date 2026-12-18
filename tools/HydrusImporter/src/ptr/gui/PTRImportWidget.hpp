@@ -35,7 +35,15 @@ class PTRImportWidget final : public QWidget
 	void onImport();
 	void onCancel();
 	void onProgress( const QString& status );
-	void onSubProgress( int current, int total, const QString& status );
+	void onSubProgress( int current, int total, const QString& status, const QString& path );
+	void onTagProgress(
+		int resolved,
+		int total,
+		const QString& status,
+		qint64 requests,
+		qint64 submitted,
+		qint64 cached,
+		qint64 last_size );
 	void onFileProcessed( int current, int total );
 	void onUpdateCompleted( const idhan::hydrus::ptr::PTRHistoryEntry& entry );
 	void onImportFinished( bool success, const QString& message );
@@ -43,6 +51,7 @@ class PTRImportWidget final : public QWidget
   private:
 
 	void resetRun();
+	void showStep( int current, int total, const QString& status, const QString& unit, const QString& details );
 	void updateTiming();
 	void showPlan( int chunks, bool hasRelationships, int resumed, bool relationshipsDone );
 	void updateTotals();

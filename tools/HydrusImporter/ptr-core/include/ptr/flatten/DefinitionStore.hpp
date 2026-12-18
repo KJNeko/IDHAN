@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace idhan::hydrus::ptr
 {
@@ -46,6 +47,7 @@ class DefinitionWriter
 
 	~DefinitionWriter();
 	void writeUpdate( const DefinitionsUpdate& update );
+	void writeTags( std::span< const std::pair< std::uint32_t, std::string_view > > tags );
 
 	//! \param sha256_hex Must be exactly 64 hex characters.
 	//! \return true if written.

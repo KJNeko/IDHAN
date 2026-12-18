@@ -38,7 +38,8 @@ struct TranslationTables
 struct ContentStats
 {
 	int records_created = 0;
-	int tags_created = 0;
+	int tag_count = 0;
+	int tags_reused = 0;
 	int mappings_added = 0;
 	int mappings_removed = 0;
 	int parents_added = 0;
@@ -97,7 +98,16 @@ class PTRImportWorker : public QObject, public QRunnable
 	void warningsUpdated( qint64 count, const QString& latest );
 	void compactPlan( int chunks, bool has_relationships, int resumed, bool relationships_done );
 	void relationshipsStarted();
-	void subProgress( int current, int total, const QString& status );
+	void subProgress( int current, int total, const QString& status, const QString& path );
+	void indexProgress( int current, int total );
+	void tagProgress(
+		int resolved,
+		int total,
+		const QString& status,
+		qint64 requests,
+		qint64 submitted,
+		qint64 cached,
+		qint64 last_size );
 	void fileProcessed( int current, int total );
 	void updateCompleted( const PTRHistoryEntry& entry );
 	void finished( bool success, const QString& message );
@@ -129,7 +139,7 @@ class PTRImportWorker : public QObject, public QRunnable
 	bool waitForFile( const std::filesystem::path& file_path );
 
 	std::size_t m_skipped_aliases {};
-	int addAliases( TagDomainID domain, const std::vector< std::pair< TagID, TagID > >& pairs, const QString& label );
+	int addAliases( TagDomainID domain, std::vector< std::pair< TagID, TagID > > pairs, const QString& label );
 
 	ContentStats processSingleContentFile(
 		const std::string& hash_hex,
@@ -145,10 +155,19 @@ class PTRImportWorker : public QObject, public QRunnable
 	//! Imports every chunk the manifest lists. Returns true if cancelled mid-run.
 	bool processCompacted( idhan::TagDomainID domain_id );
 
-	void resolveDictionary();
+	struct StepTags;
+	void resolveStepTags(
+		const DefinitionReader& dictionary,
+		StepTags& tags,
+		const QString& prefix,
+		ContentStats& stats );
 	idhan::TagID resolvedTag( std::uint32_t ptr_id ) const;
 
-	ContentStats importChunk( const Chunk& chunk, idhan::TagDomainID domain_id, const QString& progress_prefix );
+	void importChunk(
+		const Chunk& chunk,
+		idhan::TagDomainID domain_id,
+		const QString& progress_prefix,
+		ContentStats& stats );
 
 	void loadImportedChunks();
 	QByteArray m_manifest_digest {};

@@ -232,7 +232,7 @@ void TagServiceWorker::processPairs( const std::vector< MappingPair >& pairs )
 	{
 		auto& client = idhan::IDHANClient::instance();
 		emit statusMessage( QString( "Waiting for server to create or find %L1 records" ).arg( hashes.size() ) );
-		auto record_future = client.createRecords( hashes );
+		auto record_future = idhan::hydrus::resolveRecords( client, hashes );
 
 		record_future.waitForFinished();
 		auto records = record_future.result();

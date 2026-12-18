@@ -189,7 +189,12 @@ void DefinitionWriter::writeUpdate( const DefinitionsUpdate& update )
 	}
 	flush();
 
-	const auto tags = sorted( update.tag_ids_to_tags );
+	writeTags( sorted( update.tag_ids_to_tags ) );
+}
+
+void DefinitionWriter::writeTags( std::span< const std::pair< std::uint32_t, std::string_view > > tags )
+{
+	std::uint64_t first {};
 	std::string blob;
 	for ( const auto& [ id, text ] : tags ) blob.append( text );
 	if ( blob.empty() ) return;

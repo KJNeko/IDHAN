@@ -373,6 +373,41 @@ TEST_CASE( "PTR dictionary streams sparse IDs across blocks and rejects truncati
 	REQUIRE_THROWS( readTagDictionary( file, usage.count(), consume ) );
 }
 
+TEST_CASE( "PTR compact tag index supports sparse lookups across dictionary blocks", "[ptr][storage]" )
+{
+	StorageDirectory dir;
+	const auto file = dir.path / TAGS_FILENAME;
+	TagUsageSet usage { 70001 };
+	for ( std::uint32_t id = 0; id < 65536; ++id ) usage.mark( id );
+	usage.mark( 70000 );
+	const TagLookup lookup = []( std::uint32_t id ) -> std::optional< std::string_view >
+	{ return id == 70000 ? "artist:last" : "tag"; };
+	REQUIRE( writeTagDictionary( file, usage, lookup ) );
+
+	const auto index = dir.path / "index";
+	std::vector< std::size_t > progress;
+	{
+		DefinitionWriter writer( index );
+		indexTagDictionary(
+			file,
+			usage.count(),
+			writer,
+			[ & ]( std::size_t count )
+			{
+				progress.push_back( count );
+				return true;
+			} );
+	}
+
+	REQUIRE( progress == std::vector< std::size_t > { 65536, 65537 } );
+	const DefinitionReader reader( index );
+	REQUIRE( reader.definedTagCount() == usage.count() );
+	REQUIRE( reader.tag( 70000 ) == "artist:last" );
+	REQUIRE_FALSE( reader.tag( 65536 ) );
+	REQUIRE( reader.tag( 0 ) == "tag" );
+	REQUIRE( reader.tag( 65535 ) == "tag" );
+}
+
 TEST_CASE( "PTR rejects truncated relationships", "[ptr][storage]" )
 {
 	StorageDirectory dir;

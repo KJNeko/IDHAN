@@ -165,6 +165,28 @@ void readTagDictionary(
 	if ( file.peek() != EOF ) throw std::runtime_error( "Trailing dictionary data" );
 }
 
+void indexTagDictionary(
+	const std::filesystem::path& path,
+	std::uint64_t expected_count,
+	DefinitionWriter& writer,
+	const std::function< bool( std::size_t ) >& progress )
+{
+	std::size_t indexed {};
+	std::vector< std::pair< std::uint32_t, std::string_view > > tags;
+	readTagDictionary(
+		path,
+		expected_count,
+		[ & ]( const auto& entries )
+		{
+			tags.clear();
+			tags.reserve( entries.size() );
+			for ( const auto& [ id, text ] : entries ) tags.emplace_back( id, text );
+			writer.writeTags( tags );
+			indexed += entries.size();
+			return progress( indexed );
+		} );
+}
+
 ChunkStats writeChunk(
 	const std::filesystem::path& path,
 	const RecordBatch& batch,

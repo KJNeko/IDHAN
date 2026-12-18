@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -36,13 +37,18 @@ consteval std::meta::info networkBits( std::meta::info scalar )
 } // namespace detail
 
 template < typename T >
-std::vector< std::byte > encodeNetwork( T value )
+constexpr auto networkBytes( T value )
 {
 	using Bits = [:detail::networkBits( ^^T ):];
 	const auto bits { networkOrder< std::endian::native >( std::bit_cast< Bits >( value ) ) };
-	std::vector< std::byte > result( sizeof( T ) );
-	std::memcpy( result.data(), &bits, sizeof( bits ) );
-	return result;
+	return std::bit_cast< std::array< std::byte, sizeof( T ) > >( bits );
+}
+
+template < typename T >
+std::vector< std::byte > encodeNetwork( T value )
+{
+	const auto bytes = networkBytes( value );
+	return { bytes.begin(), bytes.end() };
 }
 
 template < typename T >

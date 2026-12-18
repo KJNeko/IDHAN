@@ -166,7 +166,7 @@
                                                 <item>
                                                     <widget class="QLabel" name="batchTitle">
                                                         <property name="text">
-                                                            <string>Request batches</string>
+                                                            <string>Current step</string>
                                                         </property>
                                                     </widget>
                                                 </item>
@@ -195,6 +195,16 @@
                                     </layout>
                                 </item>
                             </layout>
+                        </item>
+                        <item>
+                            <widget class="QLabel" name="requestLabel">
+                                <property name="textFormat">
+                                    <enum>Qt::PlainText</enum>
+                                </property>
+                                <property name="wordWrap">
+                                    <bool>true</bool>
+                                </property>
+                            </widget>
                         </item>
                     </layout>
                 </widget>
