@@ -8,6 +8,7 @@
 #include "Config.hpp"
 #include "IDHANTypes.hpp"
 #include "idhan/LRUCache.hpp"
+#include "idhan/SHA256.hpp"
 
 namespace idhan::db::cache
 {
@@ -28,11 +29,19 @@ struct Namespace
 	std::string name;
 };
 
+struct Mime
+{
+	std::string name;
+	std::string best_extension;
+};
+
 struct EstimatedBytes
 {
 	static std::size_t extra( const auto& ) { return 0; }
 
 	static std::size_t extra( const std::string& text ) { return text.capacity() + 1; }
+
+	static std::size_t extra( const Mime& mime ) { return extra( mime.name ) + extra( mime.best_extension ); }
 
 	static std::size_t extra( const Namespace& ns ) { return extra( ns.name ); }
 
@@ -47,9 +56,29 @@ struct EstimatedBytes
 template < typename Key, typename Value >
 using Cache = LRUCache< Key, Value, EstimatedBytes >;
 
+[[nodiscard]] caching::CacheStats recordIdStats();
+
+inline auto& recordHashes()
+{
+	static Cache< RecordID, SHA256 > cache { budget( "record_hashes_kb", 65536 ) };
+	return cache;
+}
+
+inline auto& namespaceNames()
+{
+	static Cache< NamespaceID, std::string > cache { budget( "namespace_names_kb", 1024 ) };
+	return cache;
+}
+
+inline auto& mimes()
+{
+	static Cache< MimeID, Mime > cache { budget( "mime_kb", 64 ) };
+	return cache;
+}
+
 inline auto& tagIds()
 {
-	static Cache< std::string, TagID > cache { budget( "tag_ids_kb", 262144 ) };
+	static Cache< std::string, TagID > cache { budget( "tag_ids_kb", 65536 ) };
 	return cache;
 }
 

@@ -30,9 +30,15 @@ path = "./log"
 
 [cache]
 # Estimated memory limits in KB (1024 bytes). Set a limit to 0 to disable that cache.
-#tag_ids_kb = 262144
+#tag_ids_kb = 65536
 #record_ids_kb = 131072
+#record_hashes_kb = 65536
+#mime_kb = 64
+#record_exists_kb = 65536
+#tag_exists_kb = 16384
+#tag_metadata_kb = 8192
 #namespaces_kb = 4096
+#namespace_names_kb = 1024
 #tag_names_kb = 65536
 #tag_domains_kb = 1024
 

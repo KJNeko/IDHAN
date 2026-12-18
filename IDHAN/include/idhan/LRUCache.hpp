@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "idhan/CacheStats.hpp"
+
 namespace idhan
 {
 
@@ -33,12 +35,13 @@ class LRUCache
 	using Recency = std::list< Entry >;
 	using Index = std::unordered_map< Key, typename Recency::iterator, Hash >;
 
-	std::mutex m_mutex;
-	Index m_index;
-	Recency m_entries;
+	std::mutex m_mutex {};
+	Index m_index {};
+	Recency m_entries {};
 	const std::size_t m_capacity;
 	std::size_t m_used {};
 	std::size_t m_generation {};
+	caching::CacheCounters m_counters {};
 	[[no_unique_address]] Cost m_cost;
 
   public:
@@ -48,11 +51,23 @@ class LRUCache
 	  m_cost( std::move( cost ) )
 	{}
 
+	[[nodiscard]] caching::CacheStats stats()
+	{
+		std::lock_guard lock { m_mutex };
+		return { m_index.size(), m_used, m_capacity, m_counters };
+	}
+
 	[[nodiscard]] std::optional< Value > lookup( const Key& key )
 	{
 		std::lock_guard lock { m_mutex };
 		const auto it { m_index.find( key ) };
-		if ( it == m_index.end() ) return std::nullopt;
+		if ( it == m_index.end() )
+		{
+			++m_counters.misses;
+			return std::nullopt;
+		}
+
+		++m_counters.hits;
 
 		m_entries.splice( m_entries.begin(), m_entries, it->second );
 		return it->second->value;
@@ -112,6 +127,8 @@ class LRUCache
 			m_used -= it->second->cost;
 			m_entries.erase( it->second );
 		}
+		else
+			++m_counters.insertions;
 		it->second = m_entries.begin();
 
 		const auto cost { m_entries.front().cost };
@@ -121,6 +138,7 @@ class LRUCache
 			m_index.erase( *oldest.key );
 			m_used -= oldest.cost;
 			m_entries.pop_back();
+			++m_counters.evictions;
 		}
 		m_used += cost;
 	}
