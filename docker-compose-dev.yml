@@ -1,9 +1,4 @@
 services:
-  idhan-postgres-upgrade:
-    extends:
-      file: docker/postgres/compose.yml
-      service: idhan-postgres-upgrade
-
   idhan-postgres:
     extends:
       file: docker/postgres/compose.yml
@@ -56,8 +51,6 @@ services:
       - "3000:3000"
 
 volumes:
-  idhan_pg18:
-    name: ${IDHAN_SOURCE_POSTGRES_VOLUME:-${IDHAN_PG18_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_SOURCE_POSTGRES_MAJOR:-18}}}
-  idhan_pg19:
-    name: ${IDHAN_POSTGRES_VOLUME:-${IDHAN_PG19_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_POSTGRES_MAJOR:-19}}}
+  idhan_postgres:
+    name: ${IDHAN_POSTGRES_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_POSTGRES_MAJOR:-18}_data}
   idhan_thumbnails:

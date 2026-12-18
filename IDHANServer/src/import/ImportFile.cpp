@@ -397,7 +397,7 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 					), saved AS (
 					    INSERT INTO file_info (record_id, mime_id, size, cluster_id, file_mtime)
 					    SELECT $1, $2, $3, $4, now() WHERE NOT EXISTS (SELECT 1 FROM existing)
-					    ON CONFLICT (record_id) DO SELECT
+					    ON CONFLICT (record_id) DO UPDATE SET record_id = file_info.record_id
 					    RETURNING cluster_delete_time, cluster_store_time
 					)
 					SELECT

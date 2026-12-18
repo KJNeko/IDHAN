@@ -8,73 +8,16 @@
 namespace idhan
 {
 
-void checkPgVersion( const std::string& pg_version )
-{
-	if ( pg_version.empty() )
-	{
-		log::critical( "Postgres version string was missing" );
-		std::abort();
-	}
-
-	const auto pre_version { pg_version.find_first_of( ' ' ) };
-	if ( pre_version == std::string::npos )
-	{
-		log::critical( "Failed to parse pg version string" );
-		std::abort();
-	}
-
-	const auto post_version { pg_version.find_first_of( ' ', pre_version + 1 ) };
-
-	if ( post_version == std::string::npos )
-	{
-		log::critical( "Failed to parse postgres version string" );
-		std::abort();
-	}
-
-	const auto divider { pg_version.find_first_of( '.', pre_version + 1 ) };
-
-	if ( divider == std::string::npos )
-	{
-		log::critical( "Failed to parse postgres version string" );
-		std::abort();
-	}
-
-	const auto major_str { pg_version.substr( pre_version, divider ) };
-
-	std::istringstream ss { major_str };
-	std::size_t major { 0 };
-	ss >> major;
-	if ( ss.fail() )
-	{
-		log::critical( "Failed to parse postgres version string" );
-		std::abort();
-	}
-
-	if ( major < 19 )
-	{
-		log::critical( "Minimum of postgres 19 required for IDHAN" );
-		std::abort();
-	}
-}
-
 ManagementConnection::ManagementConnection( const ConnectionArguments& arguments ) : connection( arguments.format() )
 {
 	log::info( "Postgres management connection made" );
 
-	log::info( "Interrogating postgres version" );
+	const auto version { connection.server_version() };
+	log::info( "PostgreSQL version: {}.{}", version / 10000, version % 10000 );
+	if ( version < 180000 ) throw std::runtime_error( "IDHAN requires PostgreSQL 18 or newer" );
+
 	{
 		pqxx::work tx { connection };
-		const auto version{
-			tx.exec(
-				//language=postgresql
-				R"SQL(
-				SELECT
-				    version()
-			)SQL" )
-		};
-		const auto version_string { version[ 0 ][ 0 ].as< std::string >() };
-		log::info( "Postgres version: {}", version_string );
-		checkPgVersion( version_string );
 		db::initializeDatabase( tx, arguments.schema, arguments.extension_schema );
 		tx.commit();
 	}

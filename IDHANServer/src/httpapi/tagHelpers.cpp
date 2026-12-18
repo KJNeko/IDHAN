@@ -97,7 +97,7 @@ runtime::Task< std::optional< TagDomainCreation > > ensureTagDomain( std::string
 					), saved AS (
 					    INSERT INTO tag_domains (domain_name)
 					    SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM existing)
-					    ON CONFLICT (domain_name) DO SELECT
+					    ON CONFLICT (domain_name) DO UPDATE SET tag_domain_id = tag_domains.tag_domain_id
 					    RETURNING tag_domain_id, domain_name, OLD.tag_domain_id IS NULL AS created
 					)
 					SELECT tag_domain_id, domain_name, false FROM existing
@@ -305,7 +305,7 @@ runtime::Task< std::expected< TagID, http::Response > > createTag(
 					), saved AS (
 					    INSERT INTO tags (namespace_id, subtag_text)
 					    SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM existing)
-					    ON CONFLICT (namespace_id, subtag_text) DO SELECT
+					    ON CONFLICT (namespace_id, subtag_text) DO UPDATE SET tag_id = tags.tag_id
 					    RETURNING tag_id
 					)
 					SELECT tag_id FROM existing

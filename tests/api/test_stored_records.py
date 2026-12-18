@@ -1,7 +1,27 @@
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
 from api_test_helpers import json_response
+
+
+def test_concurrent_record_creation_preserves_batch_order(api_client):
+    first, second = [hashlib.sha256(uuid4().bytes).hexdigest() for _ in range(2)]
+    barrier = Barrier(4)
+
+    def create(hashes):
+        barrier.wait(timeout=10)
+        return json_response(api_client.post("/records/create", json={"sha256": hashes}))
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        a, b, forward, reverse = executor.map(create, [
+            first, second, [first, second, first], [second, first],
+        ])
+
+    assert a["record_id"] != b["record_id"]
+    assert forward == [a["record_id"], b["record_id"], a["record_id"]]
+    assert reverse == [b["record_id"], a["record_id"]]
 
 
 def test_stored_records_preserves_positions_without_creating_records(api_client, record, imported_record):

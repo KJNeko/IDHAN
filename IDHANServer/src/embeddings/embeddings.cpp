@@ -189,7 +189,7 @@ runtime::Task< void > registerEmbeddingModels( db::DBContext& db )
 							), saved AS (
 							    INSERT INTO embedding_models (model_name, model_dimensions)
 							    SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM existing)
-							    ON CONFLICT (model_name) DO SELECT
+							    ON CONFLICT (model_name) DO UPDATE SET model_id = embedding_models.model_id
 							    RETURNING model_id, model_dimensions
 							)
 							SELECT model_id, model_dimensions FROM existing

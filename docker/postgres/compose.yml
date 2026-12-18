@@ -1,23 +1,6 @@
 services:
-  idhan-postgres-upgrade:
-    build:
-      context: .
-      args:
-        POSTGRES_MAJOR: ${IDHAN_POSTGRES_MAJOR:-19}
-        SOURCE_POSTGRES_MAJOR: ${IDHAN_SOURCE_POSTGRES_MAJOR:-18}
-    environment:
-      POSTGRES_USER: idhan
-      POSTGRES_PASSWORD: idhan
-      POSTGRES_DB: idhan-db
-    network_mode: none
-    restart: "no"
-    shm_size: 1gb
-    volumes:
-      - ${IDHAN_POSTGRES_STORAGE:-idhan_pg19}:/var/lib/postgresql
-      - idhan_pg18:/mnt/idhan-postgres-source:ro
-
   idhan-postgres:
-    image: pgvector/pgvector:pg${IDHAN_POSTGRES_MAJOR:-19}-trixie
+    image: pgvector/pgvector:pg${IDHAN_POSTGRES_MAJOR:-18}-trixie
     container_name: idhan-postgres
     # 8 GB total guest RAM, including roughly 2 GB for IDHAN. See README.md.
     shm_size: 1gb
@@ -55,10 +38,7 @@ services:
       POSTGRES_DB: idhan-db
       POSTGRES_INITDB_ARGS: --locale=C.UTF-8
     volumes:
-      - ${IDHAN_POSTGRES_STORAGE:-idhan_pg19}:/var/lib/postgresql
-    depends_on:
-      idhan-postgres-upgrade:
-        condition: service_completed_successfully
+      - ${IDHAN_POSTGRES_STORAGE:-idhan_postgres}:/var/lib/postgresql
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U idhan -d idhan-db" ]
       interval: 10s

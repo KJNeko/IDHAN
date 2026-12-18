@@ -539,7 +539,7 @@ static runtime::Task< std::optional< UrlID > > saveCanonicalUrl(
 				), saved AS (
 				    INSERT INTO url_domains (url_domain)
 				    SELECT $3 WHERE NOT EXISTS (SELECT 1 FROM existing)
-				    ON CONFLICT (url_domain) DO SELECT
+				    ON CONFLICT (url_domain) DO UPDATE SET url_domain_id = url_domains.url_domain_id
 				    RETURNING url_domain_id
 				), domain AS (
 				    SELECT url_domain_id FROM existing

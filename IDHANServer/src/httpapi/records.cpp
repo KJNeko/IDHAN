@@ -99,7 +99,7 @@ static runtime::Task< std::vector< RecordID > > massCreateRecord(
 					    SELECT sha256 FROM requested
 					    WHERE NOT EXISTS (SELECT 1 FROM existing WHERE existing.sha256 = requested.sha256)
 					    ORDER BY sha256
-					    ON CONFLICT (sha256) DO SELECT
+					    ON CONFLICT (sha256) DO UPDATE SET record_id = records.record_id
 					    RETURNING record_id, sha256
 					)
 					SELECT record_id, sha256 FROM existing
@@ -379,7 +379,7 @@ static runtime::Task< std::expected< NoteID, http::Response > > findOrCreateNote
 					), saved AS (
 					    INSERT INTO notes (note)
 					    SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM existing)
-					    ON CONFLICT (note) DO SELECT
+					    ON CONFLICT (note) DO UPDATE SET note_id = notes.note_id
 					    RETURNING note_id
 					)
 					SELECT note_id FROM existing
@@ -572,7 +572,7 @@ runtime::Task<> mapRecordUrls(
 				             FROM requested_domains
 				             WHERE NOT EXISTS (SELECT 1 FROM existing_domains e WHERE e.url_domain = requested_domains.url_domain)
 				             ORDER BY url_domain
-				             ON CONFLICT (url_domain) DO SELECT
+				             ON CONFLICT (url_domain) DO UPDATE SET url_domain_id = url_domains.url_domain_id
 				             RETURNING url_domain_id, url_domain),
 				     domains AS (SELECT url_domain_id, url_domain
 				                 FROM existing_domains
@@ -589,7 +589,7 @@ runtime::Task<> mapRecordUrls(
 				                      JOIN domains d ON d.url_domain = s.domain
 				             WHERE NOT EXISTS (SELECT 1 FROM existing_urls e WHERE e.url = s.url)
 				             ORDER BY s.url
-				             ON CONFLICT (url) DO SELECT
+				             ON CONFLICT (url) DO UPDATE SET url_id = urls.url_id
 				             RETURNING url_id),
 				     resolved AS (SELECT url_id
 				                  FROM existing_urls

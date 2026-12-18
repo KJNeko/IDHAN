@@ -1,3 +1,15 @@
+# PostgreSQL storage
+
+Both Compose deployments default to PostgreSQL 18 with pgvector. The default volume
+is `<project>_idhan_pg18_data`. This deliberately leaves the old upgrade source
+and PG19 volumes untouched. A new volume starts empty.
+
+To reuse an existing PG18 cluster, set `IDHAN_POSTGRES_VOLUME` to its Docker
+volume name. For a bind mount, set `IDHAN_POSTGRES_STORAGE` to the absolute path
+containing `18/docker`. Changing `IDHAN_POSTGRES_MAJOR` selects a different
+image and default volume. Compose does not convert database files across majors.
+Use a logical dump and restore for a downgrade.
+
 # PostgreSQL memory settings
 
 Both Compose deployments assume a minimum of **8 GB total RAM** inside the VM or

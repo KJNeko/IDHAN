@@ -47,13 +47,13 @@ static runtime::Task< std::expected< RecordID, std::string > > createRecordWith(
 			.query(
 				//language=postgresql
 				R"SQL(
-					-- Only allocate a serial ID on a miss. DO SELECT handles concurrent inserts.
+					-- Only allocate a serial ID on a miss. Return the winning ID if concurrent inserts race.
 					WITH existing AS (
 					    SELECT record_id FROM records WHERE sha256 = $1
 					), saved AS (
 					    INSERT INTO records (sha256)
 					    SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM existing)
-					    ON CONFLICT (sha256) DO SELECT
+					    ON CONFLICT (sha256) DO UPDATE SET record_id = records.record_id
 					    RETURNING record_id
 					)
 					SELECT record_id FROM existing
