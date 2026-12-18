@@ -48,7 +48,8 @@ static void runBatches(
 	Launch launch,
 	Progress report,
 	Assign assign = nullptr,
-	Recover recover = nullptr )
+	Recover recover = nullptr,
+	bool skip_missing = false )
 {
 	if ( !size || cancelled ) return;
 	const auto total = ( size + batch - 1 ) / batch;
@@ -110,6 +111,7 @@ static void runBatches(
 					throw std::runtime_error( "Incomplete ID batch" );
 				for ( std::size_t i = 0; i < values.size(); ++i )
 				{
+					if ( skip_missing && values[ i ] == 0 ) continue;
 					if ( values[ i ] == 0 ) throw std::runtime_error( "Server returned an unresolved ID" );
 					assign( start + i, values[ i ] );
 				}
@@ -134,7 +136,6 @@ using AliasPairs = std::vector< std::pair< TagID, TagID > >;
 
 int PTRImportWorker::addAliases( TagDomainID domain, AliasPairs pairs, const QString& label )
 {
-	auto& client = IDHANClient::instance();
 	// Distinct PTR tags can resolve to the same ID. One self-alias rejects the entire request.
 	m_skipped_aliases += std::erase_if(
 		pairs,
@@ -165,7 +166,7 @@ int PTRImportWorker::addAliases( TagDomainID domain, AliasPairs pairs, const QSt
 		const auto retry = [ & ]( AliasPairs remaining )
 		{
 			if ( remaining.empty() || m_cancelled ) return;
-			auto request = client.createAliasRelationship( domain, remaining );
+			auto request = IDHANClient::instance().createAliasRelationship( domain, remaining );
 			try
 			{
 				request.waitForFinished();
@@ -212,7 +213,7 @@ int PTRImportWorker::addAliases( TagDomainID domain, AliasPairs pairs, const QSt
 		pairs.size(),
 		m_cancelled,
 		[ & ]( std::size_t start, std::size_t end )
-		{ return client.createAliasRelationship( domain, slice( start, end ) ); },
+		{ return IDHANClient::instance().createAliasRelationship( domain, slice( start, end ) ); },
 		[ & ]( std::size_t done, std::size_t total )
 		{ emit subProgress( static_cast< int >( done ), static_cast< int >( total ), label, "/tags/alias/create" ); },
 		nullptr,
@@ -221,10 +222,14 @@ int PTRImportWorker::addAliases( TagDomainID domain, AliasPairs pairs, const QSt
 	return static_cast< int >( pairs.size() - ( m_skipped_aliases - skipped_before ) );
 }
 
-PTRImportWorker::PTRImportWorker( const std::filesystem::path& ptr_directory, QObject* parent ) :
+PTRImportWorker::PTRImportWorker(
+	const std::filesystem::path& ptr_directory,
+	bool stored_files_only,
+	QObject* parent ) :
   QObject( parent ),
   QRunnable(),
-  m_ptr_directory( ptr_directory )
+  m_ptr_directory( ptr_directory ),
+  m_stored_files_only( stored_files_only )
 {
 	setAutoDelete( false );
 	qRegisterMetaType< PTRHistoryEntry >( "PTRHistoryEntry" );
@@ -252,6 +257,7 @@ void PTRImportWorker::reportWarning( const QString& message )
 
 void PTRImportWorker::finishRun( bool success, const QString& message )
 {
+	m_stored_run.reset();
 	if ( !m_pending_warning.isEmpty() ) emit warningsUpdated( m_warning_count, m_pending_warning );
 	emit finished( success, message );
 }
@@ -262,6 +268,14 @@ void PTRImportWorker::run()
 
 	try
 	{
+		if ( m_stored_files_only )
+		{
+			static std::atomic< std::uint32_t > next_run { 1 };
+			auto id = next_run.fetch_add( 1, std::memory_order_relaxed );
+			if ( !id ) id = next_run.fetch_add( 1, std::memory_order_relaxed );
+			m_stored_run = startStoredRecordRun( id );
+		}
+
 		QLockFile lock( QString::fromStdString( ( m_ptr_directory / COMPACT_LOCK_FILENAME ).string() ) );
 
 		emit progress( "Loading metadata..." );
@@ -571,6 +585,12 @@ bool PTRImportWorker::processInOrder()
 	return false;
 }
 
+QFuture< std::vector< RecordID > > PTRImportWorker::resolveMappingRecords( const std::vector< std::string >& hashes )
+	const
+{
+	return resolveRecords( IDHANClient::instance(), hashes, m_stored_run );
+}
+
 ContentStats PTRImportWorker::processSingleContentFile(
 	const std::string& hash_hex,
 	const ContentUpdate& content,
@@ -579,38 +599,15 @@ ContentStats PTRImportWorker::processSingleContentFile(
 	std::unordered_set< int >& unique_tag_ids )
 {
 	ContentStats stats;
-	auto& client = IDHANClient::instance();
 
 	emit progress( progress_prefix + " - Analyzing..." );
 	spdlog::trace( "Processing content file: {}", hash_hex );
 
-	std::unordered_map< int /*hash_id*/, std::vector< int > > hash_to_tags;
-	std::unordered_map< int /*hash_id*/, std::vector< int > > hash_to_tags_delete;
 	std::unordered_set< int > all_hash_ids;
+	for ( const auto& mapping : content.mappings_add ) all_hash_ids.insert_range( mapping.hash_ids );
+	for ( const auto& mapping : content.mappings_delete ) all_hash_ids.insert_range( mapping.hash_ids );
+
 	std::unordered_set< int > all_tag_ids;
-
-	for ( const auto& mapping : content.mappings_add )
-	{
-		all_tag_ids.insert( mapping.tag_id );
-		stats.mappings_added += static_cast< int >( mapping.hash_ids.size() );
-		for ( const auto& hid : mapping.hash_ids )
-		{
-			all_hash_ids.insert( hid );
-			hash_to_tags[ hid ].push_back( mapping.tag_id );
-		}
-	}
-
-	for ( const auto& mapping : content.mappings_delete )
-	{
-		all_tag_ids.insert( mapping.tag_id );
-		stats.mappings_removed += static_cast< int >( mapping.hash_ids.size() );
-		for ( const auto& hid : mapping.hash_ids )
-		{
-			all_hash_ids.insert( hid );
-			hash_to_tags_delete[ hid ].push_back( mapping.tag_id );
-		}
-	}
-
 	for ( const auto& [ child_id, parent_id ] : content.tag_parents_add )
 	{
 		all_tag_ids.insert( child_id );
@@ -636,14 +633,10 @@ ContentStats PTRImportWorker::processSingleContentFile(
 	stats.parents_removed = static_cast< int >( content.tag_parents_delete.size() );
 	stats.aliases_removed = static_cast< int >( content.tag_siblings_delete.size() );
 
-	unique_tag_ids.insert( all_tag_ids.begin(), all_tag_ids.end() );
-
-	spdlog::trace( "Phase 1: {} unique hash_ids, {} unique tag_ids", all_hash_ids.size(), all_tag_ids.size() );
-
 	std::vector< std::string > hash_hexes;
-	std::unordered_map< int, std::string > hash_id_to_hex;
+	std::vector< int > hash_ids;
 	hash_hexes.reserve( all_hash_ids.size() );
-	hash_id_to_hex.reserve( all_hash_ids.size() );
+	hash_ids.reserve( all_hash_ids.size() );
 	for ( const auto& hid : all_hash_ids )
 	{
 		const auto it = m_tables.hash_id_to_sha256.find( hid );
@@ -658,9 +651,62 @@ ContentStats PTRImportWorker::processSingleContentFile(
 				tr( "Skipped invalid hash %1 (%2 characters, expected 64)." ).arg( hid ).arg( it->second.size() ) );
 			continue;
 		}
-		hash_id_to_hex.emplace( hid, it->second );
+		hash_ids.push_back( hid );
 		hash_hexes.push_back( it->second );
 	}
+
+	if ( m_cancelled ) return stats;
+
+	std::unordered_map< int, RecordID > record_ids;
+	record_ids.reserve( hash_hexes.size() );
+
+	{
+		runBatches(
+			hash_hexes.size(),
+			m_cancelled,
+			[ & ]( const std::size_t s, const std::size_t e )
+			{
+				return resolveMappingRecords(
+					std::vector< std::string >(
+						hash_hexes.begin() + static_cast< std::ptrdiff_t >( s ),
+						hash_hexes.begin() + static_cast< std::ptrdiff_t >( e ) ) );
+			},
+			[ & ]( const std::size_t done, const std::size_t total )
+			{
+				emit subProgress(
+					static_cast< int >( done ),
+					static_cast< int >( total ),
+					progress_prefix + " - resolving records",
+					m_stored_files_only ? "/records/stored" : "/records/create" );
+			},
+			[ & ]( const std::size_t i, const RecordID rid )
+			{
+				record_ids.emplace( hash_ids[ i ], rid );
+				++stats.records_created;
+			},
+			nullptr,
+			m_stored_files_only );
+	}
+	if ( m_cancelled ) return stats;
+
+	const auto collectMappings = [ & ]( const auto& mappings, int& count )
+	{
+		std::unordered_map< int, std::vector< int > > by_hash;
+		for ( const auto& mapping : mappings )
+		{
+			for ( const auto hid : mapping.hash_ids )
+			{
+				if ( m_stored_files_only && !record_ids.contains( hid ) ) continue;
+				by_hash[ hid ].push_back( mapping.tag_id );
+				all_tag_ids.insert( mapping.tag_id );
+				++count;
+			}
+		}
+		return by_hash;
+	};
+	auto hash_to_tags = collectMappings( content.mappings_add, stats.mappings_added );
+	auto hash_to_tags_delete = collectMappings( content.mappings_delete, stats.mappings_removed );
+	unique_tag_ids.insert_range( all_tag_ids );
 
 	std::vector< std::pair< std::string, std::string > > tag_pairs;
 	std::vector< int > translated_tag_ids; // parallel to tag_pairs: same index, same position
@@ -678,43 +724,11 @@ ContentStats PTRImportWorker::processSingleContentFile(
 		translated_tag_ids.push_back( tid );
 	}
 
-	spdlog::trace( "Phase 2/3: {} hashes, {} tags translated", hash_hexes.size(), tag_pairs.size() );
+	spdlog::trace( "{} hashes, {} tags translated", hash_hexes.size(), tag_pairs.size() );
 
-	if ( m_cancelled ) return stats;
-
-	std::unordered_map< std::string, RecordID > hex_to_record_id;
 	std::unordered_map< int, TagID > tag_id_to_idhan_id;
-	hex_to_record_id.reserve( hash_hexes.size() );
 	tag_id_to_idhan_id.reserve( tag_pairs.size() );
-
 	{
-		runBatches(
-			hash_hexes.size(),
-			m_cancelled,
-			[ & ]( const std::size_t s, const std::size_t e )
-			{
-				return resolveRecords(
-					client,
-					std::vector< std::string >(
-						hash_hexes.begin() + static_cast< std::ptrdiff_t >( s ),
-						hash_hexes.begin() + static_cast< std::ptrdiff_t >( e ) ) );
-			},
-			[ & ]( const std::size_t done, const std::size_t total )
-			{
-				emit subProgress(
-					static_cast< int >( done ),
-					static_cast< int >( total ),
-					progress_prefix + " - creating records",
-					"/records/create" );
-			},
-			[ & ]( const std::size_t i, const RecordID rid )
-			{
-				if ( i < hash_hexes.size() )
-				{
-					hex_to_record_id[ hash_hexes[ i ] ] = rid;
-					++stats.records_created;
-				}
-			} );
 		TagRequestStats tag_stats;
 		int resolved = 0;
 		runBatches(
@@ -723,7 +737,7 @@ ContentStats PTRImportWorker::processSingleContentFile(
 			[ & ]( const std::size_t s, const std::size_t e )
 			{
 				return resolveTags(
-					client,
+					IDHANClient::instance(),
 					std::vector< std::pair< std::string, std::string > >(
 						tag_pairs.begin() + static_cast< std::ptrdiff_t >( s ),
 						tag_pairs.begin() + static_cast< std::ptrdiff_t >( e ) ),
@@ -760,10 +774,8 @@ ContentStats PTRImportWorker::processSingleContentFile(
 		{
 			std::ranges::sort( tid_set );
 			tid_set.erase( std::ranges::unique( tid_set ).begin(), tid_set.end() );
-			const auto hex_it = hash_id_to_hex.find( hid );
-			if ( hex_it == hash_id_to_hex.end() ) continue;
-			const auto rec_it = hex_to_record_id.find( hex_it->second );
-			if ( rec_it == hex_to_record_id.end() ) continue;
+			const auto rec_it = record_ids.find( hid );
+			if ( rec_it == record_ids.end() ) continue;
 
 			std::vector< TagID > ids;
 			ids.reserve( tid_set.size() );
@@ -820,7 +832,7 @@ ContentStats PTRImportWorker::processSingleContentFile(
 		m_cancelled,
 		[ & ]( const std::size_t s, const std::size_t e )
 		{
-			return client.createParentRelationship(
+			return IDHANClient::instance().createParentRelationship(
 				domain_id,
 				std::vector< std::pair< TagID, TagID > >(
 					parent_add.begin() + static_cast< std::ptrdiff_t >( s ),
@@ -833,7 +845,7 @@ ContentStats PTRImportWorker::processSingleContentFile(
 		m_cancelled,
 		[ & ]( const std::size_t s, const std::size_t e )
 		{
-			return client.removeParentRelationship(
+			return IDHANClient::instance().removeParentRelationship(
 				domain_id,
 				std::vector< std::pair< TagID, TagID > >(
 					parent_del.begin() + static_cast< std::ptrdiff_t >( s ),
@@ -845,7 +857,7 @@ ContentStats PTRImportWorker::processSingleContentFile(
 		m_cancelled,
 		[ & ]( const std::size_t s, const std::size_t e )
 		{
-			return client.removeAliasRelationship(
+			return IDHANClient::instance().removeAliasRelationship(
 				domain_id,
 				std::vector< std::pair< TagID, TagID > >(
 					alias_del.begin() + static_cast< std::ptrdiff_t >( s ),
@@ -864,7 +876,7 @@ ContentStats PTRImportWorker::processSingleContentFile(
 			std::vector< std::vector< TagID > >
 				bs( std::make_move_iterator( add_sets.begin() + static_cast< std::ptrdiff_t >( s ) ),
 				    std::make_move_iterator( add_sets.begin() + static_cast< std::ptrdiff_t >( e ) ) );
-			return client.addTags( std::move( br ), domain_id, std::move( bs ) );
+			return IDHANClient::instance().addTags( std::move( br ), domain_id, std::move( bs ) );
 		},
 		report( "adding mappings", "/records/tags/add" ) );
 	runBatches(
@@ -878,7 +890,7 @@ ContentStats PTRImportWorker::processSingleContentFile(
 			std::vector< std::vector< TagID > >
 				bs( std::make_move_iterator( del_sets.begin() + static_cast< std::ptrdiff_t >( s ) ),
 				    std::make_move_iterator( del_sets.begin() + static_cast< std::ptrdiff_t >( e ) ) );
-			return client.removeTags( std::move( br ), domain_id, std::move( bs ) );
+			return IDHANClient::instance().removeTags( std::move( br ), domain_id, std::move( bs ) );
 		},
 		report( "removing mappings", "/records/tags/remove" ) );
 	emit progress( progress_prefix + " - Done" );
@@ -978,7 +990,6 @@ void PTRImportWorker::resolveStepTags(
 	const QString& prefix,
 	ContentStats& stats )
 {
-	auto& client = IDHANClient::instance();
 	auto& missing = tags.missing;
 	// Read nearby index slots and tag strings together, regardless of record order.
 	std::ranges::sort( missing );
@@ -1011,7 +1022,7 @@ void PTRImportWorker::resolveStepTags(
 				if ( !text ) throw std::runtime_error( "Unknown PTR tag ID in compact file" );
 				batch.push_back( splitTag( *text ) );
 			}
-			return resolveTags( client, batch, &tag_stats );
+			return resolveTags( IDHANClient::instance(), batch, &tag_stats );
 		},
 		report,
 		[ & ]( std::size_t i, TagID id )
@@ -1030,13 +1041,12 @@ TagID PTRImportWorker::resolvedTag( const std::uint32_t ptr_id ) const
 }
 
 void PTRImportWorker::importChunk(
+	const DefinitionReader& dictionary,
 	const Chunk& chunk,
 	const TagDomainID domain_id,
 	const QString& progress_prefix,
 	ContentStats& stats )
 {
-	auto& client = IDHANClient::instance();
-
 	// Encode only the current request, avoiding a second copy of every hash.
 	std::vector< RecordID > record_ids( chunk.records.size(), RecordID( 0 ) );
 
@@ -1049,7 +1059,7 @@ void PTRImportWorker::importChunk(
 				std::vector< std::string > hashes;
 				hashes.reserve( e - s );
 				for ( auto i = s; i < e; ++i ) hashes.push_back( toHex( chunk.records[ i ].sha256 ) );
-				return resolveRecords( client, hashes );
+				return resolveMappingRecords( hashes );
 			},
 			[ & ]( const std::size_t done, const std::size_t total )
 			{
@@ -1057,16 +1067,30 @@ void PTRImportWorker::importChunk(
 					static_cast< int >( done ),
 					static_cast< int >( total ),
 					progress_prefix + " · Resolving records",
-					"/records/create" );
+					m_stored_files_only ? "/records/stored" : "/records/create" );
 			},
 			[ & ]( const std::size_t i, const RecordID record_id )
 			{
 				if ( i >= record_ids.size() ) return;
 				record_ids[ i ] = record_id;
 				++stats.records_created;
-			} );
+			},
+			nullptr,
+			m_stored_files_only );
 	}
 
+	if ( m_cancelled ) return;
+
+	{
+		StepTags tags( m_ptr_tag_to_idhan );
+		for ( std::size_t i = 0; i < chunk.records.size(); ++i )
+		{
+			if ( record_ids[ i ] == 0 ) continue;
+			for ( const auto id : chunk.records[ i ].add_tag_ids ) tags.add( id );
+			for ( const auto id : chunk.records[ i ].del_tag_ids ) tags.add( id );
+		}
+		resolveStepTags( dictionary, tags, progress_prefix, stats );
+	}
 	if ( m_cancelled ) return;
 
 	// Keep only row indices between requests. Translating all tag sets up front
@@ -1079,7 +1103,7 @@ void PTRImportWorker::importChunk(
 		rows.clear();
 		const auto indices = remove ? &ChunkRecord::del_tag_ids : &ChunkRecord::add_tag_ids;
 		for ( std::size_t i = 0; i < chunk.records.size(); ++i )
-			if ( !( chunk.records[ i ].*indices ).empty() ) rows.push_back( i );
+			if ( record_ids[ i ] != 0 && !( chunk.records[ i ].*indices ).empty() ) rows.push_back( i );
 
 		auto& count = remove ? stats.mappings_removed : stats.mappings_added;
 		const auto label = progress_prefix + ( remove ? " · Removing mappings" : " · Adding mappings" );
@@ -1102,6 +1126,8 @@ void PTRImportWorker::importChunk(
 					for ( const auto index : source ) tags.push_back( resolvedTag( index ) );
 					count += static_cast< int >( tags.size() );
 				}
+
+				auto& client = IDHANClient::instance();
 				if ( remove ) return client.removeTags( std::move( records ), domain_id, std::move( sets ) );
 				return client.addTags( std::move( records ), domain_id, std::move( sets ) );
 			},
@@ -1120,17 +1146,23 @@ void PTRImportWorker::importChunk(
 
 bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 {
-	auto& client = IDHANClient::instance();
 	// Generation-qualified entry names distinguish repeated flattens. Include
 	// the manifest digest for older compact directories with flat filenames.
 	QCryptographicHash key( QCryptographicHash::Sha256 );
-	key.addData( client.getBaseUrl().toEncoded() );
+	key.addData( IDHANClient::instance().getBaseUrl().toEncoded() );
 	key.addData( QByteArrayLiteral( "/" ) );
 	key.addData( QByteArray::number( domain_id ) );
 	key.addData( m_manifest_digest );
+	if ( m_stored_files_only ) key.addData( QByteArrayLiteral( "/stored" ) );
 	m_checkpoint = m_ptr_directory / ( "imported-" + key.result().toHex().toStdString() + ".json" );
 	loadImportedChunks();
 	const auto& file = m_manifest.relations_file;
+	// Resume partial runs. Once complete, recheck all hashes on the next filtered import.
+	if ( m_stored_files_only && m_imported_chunks.size() == m_manifest.chunks.size() + !file.empty() )
+	{
+		m_imported_chunks.clear();
+		if ( !file.empty() ) m_imported_chunks.insert( file );
+	}
 	const bool relationships_done = !file.empty() && m_imported_chunks.contains( file );
 	const auto resumed = std::ranges::count_if(
 		m_manifest.chunks, [ & ]( const auto& chunk ) { return m_imported_chunks.contains( chunk.file ); } );
@@ -1218,6 +1250,8 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 					std::vector< std::pair< TagID, TagID > > batch(
 						pairs.begin() + static_cast< std::ptrdiff_t >( start ),
 						pairs.begin() + static_cast< std::ptrdiff_t >( end ) );
+
+					auto& client = IDHANClient::instance();
 					if ( parents )
 						return op == EventOp::Add ?
 						           client.createParentRelationship( domain_id, std::move( batch ) ) :
@@ -1263,17 +1297,7 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 		if ( chunk.records.size() != entry.records )
 			throw std::runtime_error( "Chunk record count differs from manifest" );
 		ContentStats stats;
-		{
-			StepTags tags( m_ptr_tag_to_idhan );
-			for ( const auto& record : chunk.records )
-			{
-				for ( const auto id : record.add_tag_ids ) tags.add( id );
-				for ( const auto id : record.del_tag_ids ) tags.add( id );
-			}
-			resolveStepTags( dictionary, tags, prefix, stats );
-		}
-		if ( m_cancelled ) return true;
-		importChunk( chunk, domain_id, prefix, stats );
+		importChunk( dictionary, chunk, domain_id, prefix, stats );
 
 		if ( m_cancelled ) return true;
 

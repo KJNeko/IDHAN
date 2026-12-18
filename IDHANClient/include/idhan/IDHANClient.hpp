@@ -101,6 +101,9 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	QFuture< std::vector< RecordID > > createRecords( const std::vector< std::string >& hashes );
 
+	//! One ID per hash in input order. Zero means no file on disk.
+	QFuture< std::vector< RecordID > > storedRecords( const std::vector< std::string >& hashes );
+
 	QFuture< RecordID > getRandomActiveRecord();
 
 	QFuture< std::int64_t > setImportTimes( const std::vector< std::pair< std::string, std::int64_t > >& import_times );
@@ -269,6 +272,10 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	QFuture< void > setDownloaderSecrets( const QJsonObject& updates );
 
   private:
+
+	QFuture< std::vector< RecordID > > requestRecordIds(
+		const std::vector< std::string >& hashes,
+		const QString& path );
 
 	QFuture< std::vector< TagID > > fetchRecordTagIds( const std::string& path, TagDomainID tag_domain_id );
 

@@ -54,10 +54,13 @@ MainWindow::MainWindow( QWidget* parent ) : QMainWindow( parent ), ui( new Ui::M
 
 	auto* tag_label = new QLabel( this );
 	auto* hash_label = new QLabel( this );
+	auto* missing_label = new QLabel( this );
 	ui->statusbar->addPermanentWidget( tag_label );
 	ui->statusbar->addPermanentWidget( hash_label );
+	ui->statusbar->addPermanentWidget( missing_label );
+	missing_label->hide();
 
-	const auto update_cache_labels = [ tag_label, hash_label ]()
+	const auto update_cache_labels = [ tag_label, hash_label, missing_label ]()
 	{
 		const QLocale locale;
 		const auto update = [ &locale ]( QLabel* label, const auto& stats, const QString& count )
@@ -69,7 +72,12 @@ MainWindow::MainWindow( QWidget* parent ) : QMainWindow( parent ), ui( new Ui::M
 		if ( const auto tags = idhan::hydrus::tryTagCacheStats() )
 			update( tag_label, *tags, tr( "Cached tags: %L1" ).arg( tags->entries ) );
 		if ( const auto hashes = idhan::hydrus::tryHashCacheStats() )
-			update( hash_label, *hashes, tr( "Cached hashes: %L1" ).arg( hashes->entries ) );
+		{
+			update( hash_label, hashes->records, tr( "Cached hashes: %L1" ).arg( hashes->records.entries ) );
+			if ( const auto& missing = hashes->missing )
+				update( missing_label, *missing, tr( "Cached missing hashes: %L1" ).arg( missing->entries ) );
+			missing_label->setVisible( hashes->missing.has_value() );
+		}
 	};
 
 	auto* cache_timer = new QTimer( this );

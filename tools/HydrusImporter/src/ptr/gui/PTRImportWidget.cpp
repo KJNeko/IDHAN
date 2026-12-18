@@ -94,6 +94,7 @@ void PTRImportWidget::setRunning( bool running )
 	ui->directoryPath->setReadOnly( running );
 	ui->directoryPath->setClearButtonEnabled( !running );
 	ui->selectDirectory->setEnabled( !running );
+	ui->storedFilesOnly->setEnabled( !running );
 	ui->importButton->setVisible( !running );
 	ui->importButton->setEnabled( !running && !ui->directoryPath->text().isEmpty() );
 	ui->cancelButton->setVisible( running );
@@ -190,7 +191,7 @@ void PTRImportWidget::onImport()
 	m_timer.start();
 	ui->emptyHistory->setText( tr( "Waiting for the first completed step…" ) );
 	onProgress( tr( "Loading metadata…" ) );
-	m_worker = std::make_unique< PTRImportWorker >( dir.toStdString() );
+	m_worker = std::make_unique< PTRImportWorker >( dir.toStdString(), ui->storedFilesOnly->isChecked() );
 	auto* worker = m_worker.get();
 	connect(
 		worker,

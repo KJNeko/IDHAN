@@ -1098,6 +1098,53 @@ http::HTTPTask< http::JsonResult< CreatedRecordResponse > > createRecord(
 	co_return http::Response::error( 400, "Invalid json: 'sha256' must be a hex string or an array of hex strings" );
 }
 
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > storedRecords(
+	db::DBContext& db,
+	http::JsonBody< StoredRecordsBody > body )
+{
+	std::vector< std::vector< std::byte > > hashes;
+	hashes.reserve( body.value.sha256.size() );
+	for ( const auto& text : body.value.sha256 )
+	{
+		auto hash = parseSha256Hex( text );
+		if ( !hash ) co_return std::move( hash.error() );
+		const auto& bytes = hash->data();
+		hashes.emplace_back( bytes.begin(), bytes.end() );
+	}
+
+	std::vector< RecordID > ids( hashes.size(), 0 );
+	if ( hashes.empty() ) co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
+
+	// Avoid filesystem lookups for unknown hashes and metadata-only records.
+	db::DBBindings bindings;
+	bindings.bind( hashes );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					SELECT r.record_id, input.ord
+					FROM unnest($1::bytea[]) WITH ORDINALITY AS input(sha256, ord)
+					JOIN records r USING (sha256)
+					JOIN file_info fi ON fi.record_id = r.record_id
+					WHERE fi.cluster_id IS NOT NULL
+				)SQL",
+				std::move( bindings ) )
+			.rows< RecordID, std::int64_t >()
+	};
+
+	for ( const auto& [ id, ord ] : rows )
+	{
+		auto file = co_await filesystem::findPresentRecordFilePath( db, id, filesystem::MissingRecordPolicy::keep );
+		if ( !file ) co_return http::Response::error( 503, file.error() );
+		if ( !*file ) continue;
+
+		(void)co_await ( **file ).close();
+		ids[ static_cast< std::size_t >( ord ) - 1 ] = id;
+	}
+	co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
+}
+
 http::HTTPTask< http::JsonResult< RecordHashSearchResponse > > searchHash(
 	db::DBContext& db,
 	http::Query< SearchHashQuery > query )

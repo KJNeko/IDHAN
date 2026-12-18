@@ -121,6 +121,11 @@ struct CreateRecordBody
 	http::JsonDocument sha256;
 };
 
+struct StoredRecordsBody
+{
+	std::vector< std::string > sha256;
+};
+
 struct SearchHashQuery
 {
 	std::string sha256;
@@ -246,6 +251,15 @@ http::HTTPTask< http::JsonResult< TagUpdateStatusResponse > > removeMultipleTags
 [[= http::Group{"Records"}]]
 [[= http::Input< CreateRecordBody > {}]]
 http::HTTPTask< http::JsonResult< CreatedRecordResponse > > createRecord( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/stored"}]]
+[[= http::Group{"Records"}]]
+[[= http::Description{"Return record IDs in SHA-256 input order, with zero for unknown hashes or files absent from disk. No records are created."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > storedRecords( db::DBContext& db, http::JsonBody< StoredRecordsBody > body );
 // clang-format on
 
 // clang-format off

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QFuture>
 #include <QLockFile>
 #include <QMetaType>
 #include <QObject>
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -69,6 +71,12 @@ struct PTRHistoryEntry
 
 Q_DECLARE_METATYPE( idhan::hydrus::ptr::PTRHistoryEntry )
 
+namespace idhan::hydrus
+{
+template < typename Key >
+struct LookupRun;
+} // namespace idhan::hydrus
+
 namespace idhan::hydrus::ptr
 {
 
@@ -84,7 +92,10 @@ class PTRImportWorker : public QObject, public QRunnable
 	static constexpr std::chrono::seconds FILE_WAIT_POLL_INTERVAL { 3 };
 	static constexpr std::chrono::seconds FILE_WAIT_STALL_TIMEOUT { 180 };
 
-	explicit PTRImportWorker( const std::filesystem::path& ptr_directory, QObject* parent = nullptr );
+	explicit PTRImportWorker(
+		const std::filesystem::path& ptr_directory,
+		bool stored_files_only,
+		QObject* parent = nullptr );
 
 	Q_DISABLE_COPY_MOVE( PTRImportWorker )
 	~PTRImportWorker() override;
@@ -123,6 +134,7 @@ class PTRImportWorker : public QObject, public QRunnable
 	};
 
 	void loadMetadata( QLockFile& lock );
+	QFuture< std::vector< RecordID > > resolveMappingRecords( const std::vector< std::string >& hashes ) const;
 
 	//! Returns true when cancelled before all updates are imported.
 	bool processInOrder();
@@ -164,6 +176,7 @@ class PTRImportWorker : public QObject, public QRunnable
 	idhan::TagID resolvedTag( std::uint32_t ptr_id ) const;
 
 	void importChunk(
+		const DefinitionReader& dictionary,
 		const Chunk& chunk,
 		idhan::TagDomainID domain_id,
 		const QString& progress_prefix,
@@ -175,6 +188,8 @@ class PTRImportWorker : public QObject, public QRunnable
 	void saveImportedChunks() const;
 
 	std::filesystem::path m_ptr_directory;
+	const bool m_stored_files_only;
+	std::shared_ptr< LookupRun< QByteArray > > m_stored_run;
 	TranslationTables m_tables;
 
 	MetadataUpdate m_metadata;

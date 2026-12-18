@@ -2,7 +2,7 @@
 <ui version="4.0">
     <class>PTRImportWidget</class>
     <widget class="QWidget" name="PTRImportWidget">
-        <layout class="QVBoxLayout" name="rootLayout" stretch="0,0,0,0,0,0,1">
+        <layout class="QVBoxLayout" name="rootLayout" stretch="0,0,0,0,0,0,0,1">
             <property name="spacing">
                 <number>10</number>
             </property>
@@ -50,6 +50,16 @@
                         </widget>
                     </item>
                 </layout>
+            </item>
+            <item>
+                <widget class="QCheckBox" name="storedFilesOnly">
+                    <property name="text">
+                        <string>Only import mappings for files stored on the IDHAN server</string>
+                    </property>
+                    <property name="toolTip">
+                        <string>Skip mapping additions and removals for missing files. Tag relationships still import. Run again after adding files to IDHAN.</string>
+                    </property>
+                </widget>
             </item>
             <item>
                 <widget class="QLabel" name="corpusNoteLabel">

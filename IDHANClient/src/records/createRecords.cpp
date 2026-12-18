@@ -3,6 +3,7 @@
 #include <QJsonObject>
 
 #include <cstddef>
+#include <limits>
 
 #include "IDHANClient.hpp"
 #include "fgl/defines.hpp"
@@ -78,6 +79,18 @@ QFuture< std::vector< RecordID > > IDHANClient::createRecords(
 
 QFuture< std::vector< RecordID > > IDHANClient::createRecords( const std::vector< std::string >& hashes )
 {
+	return requestRecordIds( hashes, QStringLiteral( "/records/create" ) );
+}
+
+QFuture< std::vector< RecordID > > IDHANClient::storedRecords( const std::vector< std::string >& hashes )
+{
+	return requestRecordIds( hashes, QStringLiteral( "/records/stored" ) );
+}
+
+QFuture< std::vector< RecordID > > IDHANClient::requestRecordIds(
+	const std::vector< std::string >& hashes,
+	const QString& path )
+{
 #ifndef NDEBUG
 	for ( const auto& hash : hashes )
 	{
@@ -91,7 +104,7 @@ QFuture< std::vector< RecordID > > IDHANClient::createRecords( const std::vector
 	if ( hashes.empty() )
 	{
 		logging::warn(
-			"IDHANClient::createRecords, No hashes to create. This is likely not intentional. Must have at least 1 hash!" );
+			"IDHANClient::requestRecordIds, No hashes to resolve. This is likely not intentional. Must have at least 1 hash!" );
 		promise->addResult( std::vector< RecordID > {} );
 		promise->finish();
 		return promise->future();
@@ -117,7 +130,14 @@ QFuture< std::vector< RecordID > > IDHANClient::createRecords( const std::vector
 
 		for ( const auto& row : rows )
 		{
-			const auto record_id { row.toInteger() };
+			const auto record_id { row.toInteger( -1 ) };
+			if ( record_id < 0 || record_id > std::numeric_limits< RecordID >::max() )
+			{
+				promise->setException( std::make_exception_ptr( std::runtime_error( "Invalid record ID" ) ) );
+				promise->finish();
+				response->deleteLater();
+				return;
+			}
 			record_ids.emplace_back( record_id );
 		}
 
@@ -144,7 +164,7 @@ QFuture< std::vector< RecordID > > IDHANClient::createRecords( const std::vector
 	QJsonDocument doc {};
 	doc.setObject( std::move( object ) );
 
-	sendClientPost( std::move( doc ), "/records/create", handleResponse, defaultErrorHandler( promise ) );
+	sendClientPost( std::move( doc ), path, handleResponse, defaultErrorHandler( promise ) );
 
 	return promise->future();
 }
