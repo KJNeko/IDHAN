@@ -1,1 +1,0 @@
-DROP FUNCTION IF EXISTS tag_survives_suppression(INTEGER, SMALLINT, INTEGER);

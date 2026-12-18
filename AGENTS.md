@@ -19,7 +19,7 @@ Update the source or generator for build outputs such as Hydrus headers and gene
 | Shared types and runtime                      | `IDHAN/`                                   |
 | API handlers, jobs, and file storage          | `IDHANServer/src/`                         |
 | HTTP routing, request validation, and OpenAPI | `IDHANHttp/`                               |
-| PostgreSQL access and schema history          | `IDHANDb/` and `IDHANMigration/src/`       |
+| PostgreSQL access and schema history          | `IDHANDb/` and `IDHANMigration/migrations/` |
 | Downloader runtime and bundled parsers        | `IDHANDownloader/`                         |
 | Module interfaces and runners                 | `IDHANModules/`                            |
 | Qt client library and importer                | `IDHANClient/` and `tools/HydrusImporter/` |
@@ -48,7 +48,7 @@ Update the source or generator for build outputs such as Hydrus headers and gene
   the established storage helpers. Resolve stored records with `findRecordFilePath` or `findPresentRecordFilePath`, and
   start writes with `ClusterManager::beginWrite`.
 - Look in `IDHANDb` for a typed query helper before adding SQL. Bind runtime parameters through `DBBindings`. For a
-  schema change, add a migration with the next global number in the relevant object directory.
+  schema change, add the next development migration (e.g. `0002.0001.sql`) in `IDHANMigration/migrations/`.
   See [the migration guide](IDHANMigration/src/README.md).
 - Follow the existing CMake target and dependency conventions. Put public build options in `cmake/Options.cmake` and
   target properties in the component's `CMakeLists.txt`. See [the CMake guide](cmake/README.md).

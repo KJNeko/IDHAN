@@ -1,3 +1,0 @@
-DROP TRIGGER IF EXISTS refresh_relationships_insert ON tag_relationship_parents;
-DROP TRIGGER IF EXISTS refresh_relationships_update ON tag_relationship_parents;
-DROP TRIGGER IF EXISTS refresh_relationships_delete ON tag_relationship_parents;

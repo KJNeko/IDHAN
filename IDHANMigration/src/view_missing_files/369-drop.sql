@@ -1,1 +1,0 @@
-DROP VIEW missing_files;

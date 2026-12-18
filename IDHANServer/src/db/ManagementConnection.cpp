@@ -3,7 +3,6 @@
 #include "ConnectionArguments.hpp"
 #include "initialize.hpp"
 #include "logging/log.hpp"
-#include "management.hpp"
 #include "migrations.hpp"
 
 namespace idhan
@@ -80,8 +79,7 @@ ManagementConnection::ManagementConnection( const ConnectionArguments& arguments
 		tx.commit();
 	}
 
-	pqxx::nontransaction tx { connection };
-	db::updateMigrations( tx, arguments.schema );
+	db::updateMigrations( connection, arguments.schema );
 
 	log::info( "Database loading finished" );
 }

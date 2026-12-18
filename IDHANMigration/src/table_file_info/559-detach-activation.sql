@@ -1,1 +1,0 @@
-DROP TRIGGER trg_tag_mappings_after_active_insert ON file_info;

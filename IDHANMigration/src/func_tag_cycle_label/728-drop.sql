@@ -1,1 +1,0 @@
-DROP FUNCTION IF EXISTS tag_cycle_label(INTEGER);

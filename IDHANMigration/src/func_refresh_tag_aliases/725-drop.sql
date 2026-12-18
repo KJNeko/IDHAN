@@ -1,1 +1,0 @@
-DROP FUNCTION IF EXISTS refresh_tag_aliases(SMALLINT, INTEGER[]);

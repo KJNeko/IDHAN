@@ -52,7 +52,8 @@ should set these options explicitly when required.
 Hydrus headers are generated into `<build>/IDHAN/generated/hydrus` and propagated
 through the IDHAN target. Configure never clones Hydrus into the source tree.
 The migration source remains in `<build>/IDHANMigration` and regenerates when
-its SQL, templates, or generator change. Generation does not apply migrations.
+its SQL or Python generator changes. Python 3.9 or newer embeds the ordered SQL
+files and their checksums. Only server startup applies migrations.
 The OpenAPI snapshot and parser staging retain their existing behavior.
 
 Executables remain in `<build>/bin`, and loadable modules in `bin/modules`.

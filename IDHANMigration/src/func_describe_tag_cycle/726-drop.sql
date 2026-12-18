@@ -1,1 +1,0 @@
-DROP FUNCTION IF EXISTS describe_tag_cycle(SMALLINT, INTEGER);

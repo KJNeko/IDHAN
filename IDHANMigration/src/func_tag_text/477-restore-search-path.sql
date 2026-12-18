@@ -1,1 +1,0 @@
-ALTER FUNCTION tag_text(INTEGER, TEXT) SET search_path FROM CURRENT;
