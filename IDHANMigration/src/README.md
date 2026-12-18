@@ -4,6 +4,23 @@
 Each component keeps its tables, functions, indexes, seed rows and constraints
 together. Files run in filename order, so use zero-padded prefixes.
 
+## Upgrading from idhan_info
+
+Stop the old server and back up the database before switching versions.
+For a database below migration 734, first let the pre-squash server finish
+its migrations. Select the schema containing `idhan_info` as the application
+schema. Startup will not move tables from `public` into another schema.
+
+On first startup the runner checks the final migration 734 marker and a few
+key tables. It records the embedded checksum for `0001` without running its
+SQL, renames `idhan_info` to `idhan_info_legacy`, and applies pending migrations.
+These changes commit together. Application rows and sequence positions stay
+in place. This check does not detect arbitrary manual schema changes.
+
+Startup stops if both history tables are active or the legacy version is
+unsupported. Resolve the conflicting history before retrying. After conversion,
+use the new server. The old runner expects the original history table.
+
 ## Development
 
 Add changes under [migrations](../migrations) using the next release number
@@ -28,4 +45,3 @@ one transaction. Use only SQL that can run inside a transaction.
 A consolidated release has a NULL minor version in `schema_migrations`.
 It replaces its development steps. A database that ran those steps needs
 a fresh install or a manual transfer before switching to the release.
-The same applies to databases using the former `idhan_info` system.

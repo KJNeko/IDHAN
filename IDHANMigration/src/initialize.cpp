@@ -108,9 +108,10 @@ void initializeDatabase(
 	const std::string_view extension_schema )
 {
 	const auto search_path{ makeSearchPath( schema, extension_schema ) };
-	if ( tableExists( tx, "idhan_info", schema ) || tableExists( tx, "idhan_info", "public" ) )
+	if ( schema != "public" && tableExists( tx, "idhan_info", "public" ) )
 		throw std::runtime_error(
-			"Legacy IDHAN database detected. Transfer the data manually to a fresh database before startup." );
+			"Found public.idhan_info outside the configured application schema. "
+			"Select the legacy schema before starting IDHAN." );
 
 	pqxx::subtransaction bootstrap{ tx };
 	if ( !bootstrap.query_value< bool >(

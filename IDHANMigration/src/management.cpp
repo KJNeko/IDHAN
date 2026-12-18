@@ -19,11 +19,10 @@ bool tableExists( pqxx::transaction_base& tx, const std::string_view name, const
 	const pqxx::result table_result { tx.exec(
 		//language=postgresql
 		R"SQL(
-			SELECT
-			    table_name
-			FROM information_schema.tables
-			WHERE table_name = $1
-			    AND table_schema = $2
+			SELECT 1
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relname = $1 AND n.nspname = $2 AND c.relkind IN ('r', 'p')
 		)SQL",
 		params ) };
 
