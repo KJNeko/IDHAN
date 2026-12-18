@@ -184,7 +184,7 @@ void IDHANClient::sendClientJson(
 
 	const QJsonDocument doc { std::move( object ) };
 
-	const QByteArray body { doc.toJson() };
+	const QByteArray body { doc.toJson( QJsonDocument::Compact ) };
 
 	QNetworkReply* response { network.send( method, request, body ) };
 
