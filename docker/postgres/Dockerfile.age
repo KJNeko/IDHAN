@@ -1,0 +1,18 @@
+ARG POSTGRES_MAJOR=18
+FROM pgvector/pgvector:pg${POSTGRES_MAJOR}-trixie AS postgres
+
+FROM postgres AS age-build
+ARG POSTGRES_MAJOR
+WORKDIR /build
+RUN test "$POSTGRES_MAJOR" = 18 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl flex bison postgresql-server-dev-18 \
+    && curl -fsSL --retry 3 https://archive.apache.org/dist/age/PG18/1.7.0/apache-age-1.7.0-src.tar.gz -o age.tar.gz \
+    && echo "129e64d70ec82e0fb47202145af45915b335048472c9a869129c31e4cb59f15a271a929a36a7abb2822272591e6476786c36908cb35a10cd73f2ecd0a617d3bb  age.tar.gz" | sha512sum -c - \
+    && tar -xzf age.tar.gz --strip-components=1 \
+    && make -j4 PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+    && make install PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no DESTDIR=/stage
+
+FROM postgres
+COPY --from=age-build /stage/ /

@@ -1,13 +1,20 @@
 name: idhan-tests
 services:
   postgres:
-    image: pgvector/pgvector:pg18-trixie
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile.age
     environment:
       POSTGRES_USER: idhan
       POSTGRES_PASSWORD: idhan
       POSTGRES_DB: idhan-test
       POSTGRES_INITDB_ARGS: "--locale=C.UTF-8"
-    command: [ "postgres", "-c", "shared_preload_libraries=pg_stat_statements" ]
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - session_preload_libraries=age
     shm_size: 256mb
     tmpfs:
       - /var/lib/postgresql

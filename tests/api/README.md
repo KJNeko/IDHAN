@@ -165,3 +165,12 @@ Both scripts roll back their rows. PostgreSQL sequences still advance for new ro
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_projections.sql
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_sequences.sql
 ```
+
+## Apache AGE
+
+After server startup, verify that a second PostgreSQL session can query a
+relationship created by the first session without manually loading AGE.
+
+```sh
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/age.sql
+```

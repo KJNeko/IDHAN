@@ -1,6 +1,10 @@
 services:
   idhan-postgres:
-    image: pgvector/pgvector:pg${IDHAN_POSTGRES_MAJOR:-18}-trixie
+    build:
+      context: .
+      dockerfile: Dockerfile.age
+      args:
+        POSTGRES_MAJOR: ${IDHAN_POSTGRES_MAJOR:-18}
     container_name: idhan-postgres
     # 8 GB total guest RAM, including roughly 2 GB for IDHAN. See README.md.
     shm_size: 1gb
@@ -8,6 +12,8 @@ services:
       - postgres
       - -c
       - shared_preload_libraries=pg_stat_statements
+      - -c
+      - session_preload_libraries=age
       - -c
       - shared_buffers=${IDHAN_PG_SHARED_BUFFERS:-1536MB}
       - -c
