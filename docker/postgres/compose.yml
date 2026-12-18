@@ -19,6 +19,7 @@ services:
   idhan-postgres:
     image: pgvector/pgvector:pg${IDHAN_POSTGRES_MAJOR:-19}-trixie
     container_name: idhan-postgres
+    command: [ "postgres", "-c", "shared_preload_libraries=pg_stat_statements" ]
     environment:
       POSTGRES_USER: idhan
       POSTGRES_PASSWORD: idhan
