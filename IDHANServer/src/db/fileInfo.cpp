@@ -122,16 +122,32 @@ runtime::Task< bool > isRecordFileMissing( DBContext& db, const RecordID record_
 
 runtime::Task< std::optional< RecordFileState > > findRecordFileState( DBContext& db, const SHA256& hash )
 {
-	static constexpr char find_record_file_state_sql[] {
-#embed "sql/find_record_file_state.sql" suffix(, )
-
-		'\0'
-	};
-
 	DBBindings bindings {};
 	bindings.bind( std::vector< std::byte > { hash.data().begin(), hash.data().end() } );
 	const auto rows {
-		co_await db.query( find_record_file_state_sql, std::move( bindings ) )
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					-- $1: SHA-256. Column order matches RecordFileState decoding in fileInfo.cpp.
+					SELECT r.record_id,
+					       fi.cluster_id,
+					       fi.mime_id,
+					       fi.extension,
+					       m.best_extension,
+					       fi.size,
+					       (extract(epoch FROM fi.file_mtime) * 1000000)::bigint,
+					       (extract(epoch FROM fi.file_ctime) * 1000000)::bigint,
+					       fi.cluster_store_time IS NOT NULL,
+					       EXISTS (SELECT 1
+					               FROM metadata md
+					               WHERE md.record_id = r.record_id)
+					FROM records r
+					         LEFT JOIN file_info fi USING (record_id)
+					         LEFT JOIN mime m USING (mime_id)
+					WHERE r.sha256 = $1;
+				)SQL",
+				std::move( bindings ) )
 			.rows<
 				RecordID,
 				std::optional< ClusterID >,
@@ -184,12 +200,6 @@ runtime::Task< void > storeRecordFileInfo(
 	const filesystem::FileTimes times )
 {
 	const bool was_missing { co_await isRecordFileMissing( db, record_id ) };
-	static constexpr char query[] {
-#embed "sql/store_record_file_info.sql" suffix(, )
-
-		'\0'
-	};
-
 	DBBindings bindings {};
 	bindings.bind( record_id );
 	bindings.bind( cluster_id );
@@ -198,7 +208,26 @@ runtime::Task< void > storeRecordFileInfo(
 	bindings.bind( std::move( extension ) );
 	bindings.bind( filesystem::toMicroseconds( times.mtime ) );
 	bindings.bind( filesystem::toMicroseconds( times.btime ) );
-	co_await db.query( query, std::move( bindings ) ).result();
+	co_await db
+		.query(
+			//language=postgresql
+			R"SQL(
+				-- $1: RecordID; $2: ClusterID; $3: size; $4: optional MimeID; $5: extension.
+				-- $6: modification time in epoch microseconds; $7: optional birth time in epoch microseconds.
+				INSERT INTO file_info (record_id, cluster_id, size, mime_id, extension, file_mtime, file_ctime, cluster_store_time)
+				VALUES ($1, $2, $3, $4, $5, TIMESTAMP 'epoch' + $6::bigint * INTERVAL '1 microsecond',
+				        TIMESTAMP 'epoch' + $7::bigint * INTERVAL '1 microsecond', now())
+				ON CONFLICT (record_id)
+				    DO UPDATE SET cluster_id         = $2,
+				                  size               = $3,
+				                  mime_id            = $4,
+				                  extension          = $5,
+				                  file_mtime         = EXCLUDED.file_mtime,
+				                  file_ctime         = EXCLUDED.file_ctime,
+				                  cluster_store_time = COALESCE(file_info.cluster_store_time, now());
+			)SQL",
+			std::move( bindings ) )
+		.result();
 	if ( was_missing ) notifications::onFileFound( record_id );
 }
 
@@ -231,18 +260,29 @@ runtime::Task< std::vector< ClusterRecordFile > > clusterRecordFiles(
 	const RecordID after_record_id,
 	const std::int32_t limit )
 {
-	static constexpr char query[] {
-#embed "sql/cluster_record_files.sql" suffix(, )
-
-		'\0'
-	};
-
 	DBBindings bindings {};
 	bindings.bind( cluster_id );
 	bindings.bind( after_record_id );
 	bindings.bind( limit );
 	const auto rows {
-		co_await db.query( query, std::move( bindings ) ).rows< RecordID, std::span< const std::byte >, std::string >()
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					-- $1: ClusterID; $2: exclusive RecordID cursor; $3: page size.
+					SELECT fi.record_id,
+					       r.sha256,
+					       COALESCE(fi.extension, m.best_extension, '')
+					FROM file_info fi
+					         JOIN records r USING (record_id)
+					         LEFT JOIN mime m USING (mime_id)
+					WHERE fi.cluster_id = $1
+					  AND fi.record_id > $2
+					ORDER BY fi.record_id
+					LIMIT $3;
+				)SQL",
+				std::move( bindings ) )
+			.rows< RecordID, std::span< const std::byte >, std::string >()
 	};
 	std::vector< ClusterRecordFile > files {};
 	files.reserve( rows.size() );

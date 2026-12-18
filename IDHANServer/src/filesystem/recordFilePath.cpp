@@ -20,15 +20,25 @@ runtime::Task< std::expected< std::optional< VerifiedRecordPath >, std::string >
 	db::DBContext& db,
 	const RecordID record_id )
 {
-	static constexpr char query[] {
-#embed "sql/find_record_file_path.sql" suffix(, )
-		'\0'
-	};
-
 	db::DBBindings bindings {};
 	bindings.bind( record_id );
 	const auto rows {
-		co_await db.query( query, std::move( bindings ) ).rows< ClusterID, std::span< const std::byte >, std::string >()
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					-- $1: RecordID. Returns the assigned cluster, hash, and resolved extension.
+					SELECT fi.cluster_id,
+					       r.sha256,
+					       COALESCE(fi.extension, m.best_extension, '')
+					FROM records r
+					         JOIN file_info fi USING (record_id)
+					         LEFT JOIN mime m USING (mime_id)
+					WHERE r.record_id = $1
+					  AND fi.cluster_id IS NOT NULL;
+				)SQL",
+				std::move( bindings ) )
+			.rows< ClusterID, std::span< const std::byte >, std::string >()
 	};
 	if ( rows.empty() ) co_return std::optional< VerifiedRecordPath > {};
 

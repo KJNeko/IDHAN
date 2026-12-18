@@ -71,15 +71,22 @@ struct ImportTarget
 	db::DBContext& db,
 	const RecordID record_id )
 {
-	static constexpr char query[] {
-#embed "sql/current_import_cluster.sql" suffix(, )
-		'\0'
-	};
-
 	db::DBBindings current_bindings {};
 	current_bindings.bind( record_id );
 	const auto current {
-		co_await db.query( query, std::move( current_bindings ) ).rows< std::optional< ClusterID >, bool >()
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					-- $1: RecordID. Configuration comes from ClusterManager; assignments remain live.
+					SELECT cluster_id,
+					       cluster_delete_time IS NULL
+					FROM file_info
+					WHERE record_id = $1
+					LIMIT 1;
+				)SQL",
+				std::move( current_bindings ) )
+			.rows< std::optional< ClusterID >, bool >()
 	};
 
 	if ( !current.empty() )
@@ -410,14 +417,23 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 			.query(
 				//language=postgresql
 				R"SQL(
-					INSERT INTO file_info (record_id, mime_id, size, cluster_id, file_mtime)
-					    VALUES ($1, $2, $3, $4, now())
-					ON CONFLICT (record_id)
-					    DO SELECT
-					RETURNING
+					WITH existing AS (
+					    SELECT cluster_delete_time, cluster_store_time FROM file_info WHERE record_id = $1
+					), saved AS (
+					    INSERT INTO file_info (record_id, mime_id, size, cluster_id, file_mtime)
+					    SELECT $1, $2, $3, $4, now() WHERE NOT EXISTS (SELECT 1 FROM existing)
+					    ON CONFLICT (record_id) DO SELECT
+					    RETURNING cluster_delete_time, cluster_store_time
+					)
+					SELECT
 					    cluster_delete_time IS NULL,
 					    cluster_store_time IS NULL,
 					    extract(epoch FROM cluster_delete_time)::bigint
+					FROM (
+					    SELECT * FROM existing
+					    UNION ALL
+					    SELECT * FROM saved
+					) AS resolved
 				)SQL",
 				std::move( bindings ) )
 			.rows< bool, bool, std::optional< std::int64_t > >()

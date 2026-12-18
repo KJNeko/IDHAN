@@ -524,17 +524,62 @@ runtime::Task<> mapRecordUrls(
 		domains.push_back( idhan::helpers::extractDomain( url ) );
 	}
 
-	static constexpr char query[] {
-#embed "sql/insert_record_urls.sql" suffix(, )
-
-		'\0'
-	};
-
 	db::DBBindings bindings {};
 	bindings.bind( urls );
 	bindings.bind( domains );
 	bindings.bind( record_ids );
-	co_await db.query( query, std::move( bindings ) ).result();
+	co_await db
+		.query(
+			//language=postgresql
+			R"SQL(
+				-- $1: URLs; $2: matching domains; $3: records to map the URLs to.
+				-- Filter existing keys before each insert so repeated imports do not consume serial IDs.
+				WITH submitted AS (SELECT DISTINCT url, domain
+				                   FROM unnest($1, $2) AS pairs(url, domain)),
+				     requested_domains AS (SELECT DISTINCT domain AS url_domain
+				                           FROM submitted),
+				     existing_domains AS (SELECT url_domain_id, url_domain
+				                          FROM url_domains
+				                                   JOIN requested_domains USING (url_domain)),
+				     saved_domains AS (
+				         INSERT INTO url_domains (url_domain)
+				             SELECT url_domain
+				             FROM requested_domains
+				             WHERE NOT EXISTS (SELECT 1 FROM existing_domains e WHERE e.url_domain = requested_domains.url_domain)
+				             ORDER BY url_domain
+				             ON CONFLICT (url_domain) DO SELECT
+				             RETURNING url_domain_id, url_domain),
+				     domains AS (SELECT url_domain_id, url_domain
+				                 FROM existing_domains
+				                 UNION ALL
+				                 SELECT url_domain_id, url_domain
+				                 FROM saved_domains),
+				     existing_urls AS (SELECT url_id, url
+				                       FROM urls
+				                                JOIN submitted USING (url)),
+				     saved_urls AS (
+				         INSERT INTO urls (url, url_domain_id)
+				             SELECT s.url, d.url_domain_id
+				             FROM submitted s
+				                      JOIN domains d ON d.url_domain = s.domain
+				             WHERE NOT EXISTS (SELECT 1 FROM existing_urls e WHERE e.url = s.url)
+				             ORDER BY s.url
+				             ON CONFLICT (url) DO SELECT
+				             RETURNING url_id),
+				     resolved AS (SELECT url_id
+				                  FROM existing_urls
+				                  UNION ALL
+				                  SELECT url_id
+				                  FROM saved_urls)
+				INSERT
+				INTO url_mappings (url_id, record_id)
+				SELECT url_id, records.record_id
+				FROM resolved
+				         CROSS JOIN unnest($3::integer[]) AS records(record_id)
+				ON CONFLICT DO NOTHING;
+			)SQL",
+			std::move( bindings ) )
+		.result();
 
 	co_await db::applyUrlTypes( db, identified );
 }
@@ -705,14 +750,27 @@ http::HTTPTask< http::JsonResult< std::vector< RecordTagProvenanceResponse > > >
 	db::DBBindings bindings {};
 	bindings.bind( record_id );
 
-	static constexpr char query[] {
-#embed "sql/active_record_tag_provenance.sql" suffix(, )
-
-		'\0'
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					-- Report only visible tags and their surviving sources.
+					WITH visible AS (SELECT tag_id, tag_domain_id FROM active_tag_mappings_final WHERE record_id = $1)
+					SELECT m.effective_tag_id, m.tag_domain_id, m.tag_id AS original_tag_id, NULL::INTEGER AS origin_id
+					FROM active_tag_mappings m
+					         JOIN visible v ON v.tag_domain_id = m.tag_domain_id AND v.tag_id = m.effective_tag_id
+					WHERE m.record_id = $1
+					UNION ALL
+					SELECT p.tag_id, p.tag_domain_id, NULL::INTEGER, p.origin_id
+					FROM active_tag_mappings_parents p
+					         JOIN visible v USING (tag_domain_id, tag_id)
+					         JOIN visible o ON o.tag_domain_id = p.tag_domain_id AND o.tag_id = p.origin_id
+					WHERE p.record_id = $1;
+				)SQL",
+				std::move( bindings ) )
+			.rows< TagID, TagDomainID, std::optional< TagID >, std::optional< TagID > >()
 	};
-
-	const auto rows { co_await db.query( query, std::move( bindings ) )
-	                      .rows< TagID, TagDomainID, std::optional< TagID >, std::optional< TagID > >() };
 
 	struct TagProvenance
 	{

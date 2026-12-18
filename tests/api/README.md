@@ -149,8 +149,10 @@ stack, not a development or production server exposed locally.
 
 After starting the disposable stack, run the following from the repository root
 to cover direct partition imports, shared subscriptions, record reassignment and
-file removal. The script rolls back its rows. PostgreSQL sequences still advance.
+file removal. The second script checks that repeated tags preserve tag and namespace IDs.
+Both scripts roll back their rows. PostgreSQL sequences still advance for new rows.
 
 ```sh
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_projections.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_sequences.sql
 ```

@@ -38,6 +38,7 @@ push-nas.sh
 # Environment
 .env
 .env.remote
+.env.age
 
 # Submodule git histories (multi-GB). The top-level .git IS shipped so the build can derive the
 # /version metadata (branch/commit/tag) itself — `git describe` on the parent repo never consults

@@ -80,11 +80,6 @@ namespace idhan::metadata
 	{
 		case SimpleMimeType::IMAGE_PROJECT:
 			{
-				static constexpr char query[] {
-#embed "sql/store_image_project_metadata.sql" suffix(, )
-					'\0'
-				};
-
 				const auto& project_metadata { std::get< MetadataInfoImageProject >( metadata.m_metadata ) };
 				db::DBBindings bindings {};
 				bindings.bind( record_id );
@@ -92,16 +87,25 @@ namespace idhan::metadata
 				bindings.bind( static_cast< std::int32_t >( project_metadata.image_info.height ) );
 				bindings.bind( static_cast< SmallInt >( project_metadata.image_info.channels ) );
 				bindings.bind( static_cast< SmallInt >( project_metadata.layers ) );
-				co_await db.query( query, std::move( bindings ) ).result();
+				co_await db
+					.query(
+						//language=postgresql
+						R"SQL(
+							-- $1: RecordID; $2: width; $3: height; $4: channels; $5: layers.
+							INSERT INTO image_project_metadata (record_id, width, height, channels, layers)
+							VALUES ($1, $2, $3, $4, $5)
+							ON CONFLICT (record_id)
+							    DO UPDATE SET width    = $2,
+							                  height   = $3,
+							                  channels = $4,
+							                  layers   = $5;
+						)SQL",
+						std::move( bindings ) )
+					.result();
 				break;
 			}
 		case SimpleMimeType::IMAGE_TYPE:
 			{
-				static constexpr char query[] {
-#embed "sql/store_image_metadata.sql" suffix(, )
-					'\0'
-				};
-
 				const auto& image_metadata { std::get< MetadataInfoImage >( metadata.m_metadata ) };
 
 				std::optional< std::bitset< 64 > > phash {};
@@ -140,16 +144,38 @@ namespace idhan::metadata
 				bindings.bind( progressive );
 				bindings.bind( image_metadata.comment );
 
-				co_await db.query( query, std::move( bindings ) ).result();
+				co_await db
+					.query(
+						//language=postgresql
+						R"SQL(
+							-- $1: RecordID; $2: width; $3: height; $4: channels; $5: optional perceptual hash.
+							-- $6..$10: EXIF, GPS, XMP, IPTC, and ICC-profile flags.
+							-- $11: lossless; $12: quality; $13: subsampling; $14: progressive; $15: comment.
+							INSERT INTO image_metadata (record_id, width, height, channels, phash, has_exif, has_gps, has_xmp, has_iptc,
+							                            has_icc_profile, lossless, quality, subsampling, progressive, comment)
+							VALUES ($1, $2, $3, $4, $5::bit(64), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+							ON CONFLICT (record_id)
+							    DO UPDATE SET width           = $2,
+							                  height          = $3,
+							                  channels        = $4,
+							                  phash           = $5::bit(64),
+							                  has_exif        = $6,
+							                  has_gps         = $7,
+							                  has_xmp         = $8,
+							                  has_iptc        = $9,
+							                  has_icc_profile = $10,
+							                  lossless        = $11,
+							                  quality         = $12,
+							                  subsampling     = $13,
+							                  progressive     = $14,
+							                  comment         = $15;
+						)SQL",
+						std::move( bindings ) )
+					.result();
 				break;
 			}
 		case SimpleMimeType::VIDEO:
 			{
-				static constexpr char query[] {
-#embed "sql/store_video_metadata.sql" suffix(, )
-					'\0'
-				};
-
 				const auto& video_metadata { std::get< MetadataInfoVideo >( metadata.m_metadata ) };
 				db::DBBindings bindings {};
 				bindings.bind( record_id );
@@ -159,7 +185,23 @@ namespace idhan::metadata
 				bindings.bind( video_metadata.duration_s );
 				bindings.bind( video_metadata.fps );
 				bindings.bind( video_metadata.has_audio );
-				co_await db.query( query, std::move( bindings ) ).result();
+				co_await db
+					.query(
+						//language=postgresql
+						R"SQL(
+							-- $1: RecordID; $2: width; $3: height; $4: bitrate; $5: duration; $6: frame rate; $7: has audio.
+							INSERT INTO video_metadata (record_id, width, height, bitrate, duration, framerate, has_audio)
+							VALUES ($1, $2, $3, $4, $5, $6, $7)
+							ON CONFLICT (record_id)
+							    DO UPDATE SET width     = $2,
+							                  height    = $3,
+							                  bitrate   = $4,
+							                  duration  = $5,
+							                  framerate = $6,
+							                  has_audio = $7;
+						)SQL",
+						std::move( bindings ) )
+					.result();
 				break;
 			}
 		case SimpleMimeType::ARCHIVE:
@@ -234,16 +276,28 @@ namespace idhan::metadata
 
 				if ( !records.empty() )
 				{
-					static constexpr char query[] {
-#embed "sql/store_archive_entries.sql" suffix(, )
-						'\0'
-					};
-
 					db::DBBindings map_bindings {};
 					map_bindings.bind( archive_id );
 					map_bindings.bind( records );
 					map_bindings.bind( paths );
-					co_await db.query( query, std::move( map_bindings ) ).result();
+					co_await db
+						.query(
+							//language=postgresql
+							R"SQL(
+								-- $1: ArchiveID; $2: RecordID[]; $3: matching entry paths.
+								-- DBBindings supplies the PostgreSQL type of the record-ID array, so no C++ type-name substitution is needed.
+								INSERT INTO archive_map (archive_id, record_id, path)
+								SELECT $1,
+								       entry.record_id,
+								       entry.path
+								FROM UNNEST($2, $3::text[]) AS entry (record_id,
+								                                      path)
+								ON CONFLICT (archive_id,
+								    path)
+								    DO UPDATE SET record_id = EXCLUDED.record_id;
+							)SQL",
+							std::move( map_bindings ) )
+						.result();
 				}
 
 				db::DBBindings archive_metadata_bindings {};
@@ -267,11 +321,6 @@ namespace idhan::metadata
 			}
 		case SimpleMimeType::ANIMATION:
 			{
-				static constexpr char query[] {
-#embed "sql/store_animation_metadata.sql" suffix(, )
-					'\0'
-				};
-
 				const auto& animation_metadata { std::get< MetadataInfoAnimation >( metadata.m_metadata ) };
 				db::DBBindings bindings {};
 				bindings.bind( record_id );
@@ -280,16 +329,26 @@ namespace idhan::metadata
 				bindings.bind( static_cast< std::int32_t >( animation_metadata.frame_count ) );
 				bindings.bind( animation_metadata.duration_s );
 				bindings.bind( animation_metadata.loops );
-				co_await db.query( query, std::move( bindings ) ).result();
+				co_await db
+					.query(
+						//language=postgresql
+						R"SQL(
+							-- $1: RecordID; $2: width; $3: height; $4: frame count; $5: duration; $6: loops.
+							INSERT INTO animation_metadata (record_id, width, height, frame_count, duration, loops)
+							VALUES ($1, $2, $3, $4, $5, $6)
+							ON CONFLICT (record_id)
+							    DO UPDATE SET width       = $2,
+							                  height      = $3,
+							                  frame_count = $4,
+							                  duration    = $5,
+							                  loops       = $6;
+						)SQL",
+						std::move( bindings ) )
+					.result();
 				break;
 			}
 		case SimpleMimeType::AUDIO:
 			{
-				static constexpr char query[] {
-#embed "sql/store_audio_metadata.sql" suffix(, )
-					'\0'
-				};
-
 				const auto& audio_metadata { std::get< MetadataInfoAudio >( metadata.m_metadata ) };
 				db::DBBindings bindings {};
 				bindings.bind( record_id );
@@ -297,7 +356,21 @@ namespace idhan::metadata
 				bindings.bind( static_cast< std::int32_t >( audio_metadata.bitrate_bps ) );
 				bindings.bind( static_cast< SmallInt >( audio_metadata.channels ) );
 				bindings.bind( static_cast< std::int32_t >( audio_metadata.sample_rate ) );
-				co_await db.query( query, std::move( bindings ) ).result();
+				co_await db
+					.query(
+						//language=postgresql
+						R"SQL(
+							-- $1: RecordID; $2: duration; $3: bitrate; $4: channels; $5: sample rate.
+							INSERT INTO audio_metadata (record_id, duration, bitrate, channels, sample_rate)
+							VALUES ($1, $2, $3, $4, $5)
+							ON CONFLICT (record_id)
+							    DO UPDATE SET duration    = $2,
+							                  bitrate     = $3,
+							                  channels    = $4,
+							                  sample_rate = $5;
+						)SQL",
+						std::move( bindings ) )
+					.result();
 				break;
 			}
 		case SimpleMimeType::NONE:
