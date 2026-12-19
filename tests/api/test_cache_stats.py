@@ -27,6 +27,7 @@ def test_cache_stats(api_client, record):
         assert 0 <= cache["evictions"] <= cache["insertions"]
         assert_hit_rate(cache)
 
+    assert 256 in stats["thumbnails"]["cacheable_sizes"]
     assert stats["thumbnails"]["entries"] is None
     assert stats["thumbnails"]["used_bytes"] is None
     assert_hit_rate(stats["thumbnails"])
@@ -106,3 +107,47 @@ def test_namespace_name_reuse(api_client, record, isolated_tag_domain):
     assert after[counter] > before[counter]
     groups = json_response(api_client.get(f"/records/{record['id']}/tags"))
     assert any(group["tag_domain_id"] == isolated_tag_domain and tag_id in group["tag_ids"] for group in groups)
+
+
+@pytest.mark.parametrize("size", [0, 4097])
+def test_thumbnail_job_rejects_invalid_size(api_client, size):
+    response = api_client.post("/jobs/thumbnails/generate", params={"size": size})
+    assert response.status_code == 400, response.text
+
+
+def test_thumbnail_job_fills_missing_cache_entries(api_client, imported_record):
+    import time
+
+    def generate(**params):
+        job = json_response(api_client.post("/jobs/thumbnails/generate", params=params))
+        deadline = time.monotonic() + 60
+        while True:
+            status = json_response(api_client.get(f"/jobs/{job['job_id']}/status"))
+            if status["completed"]:
+                break
+            assert time.monotonic() < deadline, status
+            time.sleep(0.1)
+
+        assert status["status"] == "completed", status
+        counts = status["response"]
+        assert counts == status["progress"]
+        assert counts["size"] == 256
+        assert counts["processed_count"] == sum(
+            counts[key] for key in ("generated_count", "cached_count", "skipped_count", "failed_count")
+        )
+        return counts
+
+    first = generate()
+    assert first["generated_count"] >= 1, first
+
+    before = json_response(api_client.get("/stats/cache"))["thumbnails"]
+    response = api_client.get(f"/records/{imported_record['id']}/thumbnail", params={"size": 256})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].split(";", 1)[0] == "image/webp"
+    after = json_response(api_client.get("/stats/cache"))["thumbnails"]
+    assert after["hits"] > before["hits"]
+    assert after["writes"] == before["writes"]
+
+    second = generate(size=256)
+    assert second["cached_count"] >= first["cached_count"] + first["generated_count"]
+    assert second["generated_count"] == 0, second

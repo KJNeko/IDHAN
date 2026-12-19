@@ -1,22 +1,27 @@
 #include "thumbnail.hpp"
 
 #include <folly/FileUtil.h>
+#include <folly/executors/GlobalExecutor.h>
 #include <json/reader.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <expected>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <ranges>
 #include <span>
 #include <sstream>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include "IDHANTypes.hpp"
@@ -24,12 +29,14 @@
 #include "db/LookupCaches.hpp"
 #include "filesystem/PathHelpers.hpp"
 #include "filesystem/clusters/clusterIdentity.hpp"
-#include "idhan/io/IOUring.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBBindings.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/http/response/FileResponse.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
+#include "idhan/io/IOUring.hpp"
+#include "jobs.hpp"
+#include "jobs/JobContext.hpp"
 #include "modules/CallInput.hpp"
 #include "modules/ModuleLoader.hpp"
 #include "paths.hpp"
@@ -154,15 +161,33 @@ static http::HTTPTask< http::Response > serveCachedThumbnail(
 	co_return co_await http::FileResponse::create( context, std::move( file ), std::move( metadata ) );
 }
 
-http::HTTPTask< http::Response > recordThumbnailResponse(
-	db::DBContext& db,
-	http::RequestContext& context,
-	const RecordID record_id,
-	const FetchThumbnailQuery& parameters )
+enum class ThumbnailMode
 {
-	const auto size { parameters.size.value_or( 256 ) };
-	if ( size == 0 || size > 4096 ) co_return http::Response::error( 400, "size must be between 1 and 4096" );
+	Fetch,
+	Regenerate,
+	PreGenerate
+};
 
+struct PreparedThumbnail
+{
+	std::filesystem::path path;
+	std::string hex;
+	bool cache_hit;
+	std::vector< std::byte > uncached_bytes;
+};
+
+struct ThumbnailError
+{
+	std::uint16_t status;
+	std::string message;
+};
+
+static runtime::Task< std::expected< PreparedThumbnail, ThumbnailError > > prepareThumbnail(
+	db::DBContext& db,
+	const RecordID record_id,
+	const std::size_t size,
+	const ThumbnailMode mode )
+{
 	auto sha256 { db::cache::recordHashes().lookup( record_id ) };
 	db::DBBindings bindings {};
 	bindings.bind( record_id );
@@ -187,7 +212,7 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 				std::move( bindings ) )
 			.rows< MimeID, std::optional< std::span< const std::byte > >, ClusterID, std::string, std::string >()
 	};
-	if ( rows.empty() ) co_return http::Response::error( 404, "Record has no file information" );
+	if ( rows.empty() ) co_return std::unexpected( ThumbnailError { 404, "Record has no file information" } );
 
 	const auto& [ mime_id, sha256_bytes, cluster_id, extension, metadata_document ] { rows.row( 0 ) };
 	if ( !sha256 )
@@ -197,10 +222,10 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 	}
 	const auto hex { sha256->hex() };
 	const auto path { thumbnailPath( hex, size ) };
-	const bool regenerate { parameters.regenerate.value_or( false ) };
-	if ( !regenerate )
+	if ( mode != ThumbnailMode::Regenerate )
 	{
 		const bool hit { isCachedThumbnail( path ) };
+		if ( mode == ThumbnailMode::Fetch )
 		{
 			std::lock_guard lock { thumbnail_stats_mutex };
 			if ( hit )
@@ -208,23 +233,24 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 			else
 				++thumbnail_stats.misses;
 		}
-		if ( hit ) co_return co_await serveCachedThumbnail( context, path, hex );
+		if ( hit ) co_return PreparedThumbnail { path, hex, true, {} };
 	}
 
 	const auto thumbnailers { modules::ModuleLoader::instance().getThumbnailerFor( mime_id ) };
 	if ( thumbnailers.empty() )
-		co_return http::Response::error( 400, "No thumbnailer is available for this file type" );
+		co_return std::unexpected( ThumbnailError { 400, "No thumbnailer is available for this file type" } );
 
 	auto cluster { co_await filesystem::openCluster( db, cluster_id ) };
-	if ( !cluster ) co_return http::Response::error( 503, cluster.error() );
+	if ( !cluster ) co_return std::unexpected( ThumbnailError { 503, cluster.error() } );
 
 	const auto record_path { cluster->root() / filesystem::getClusterRelativePath( *sha256, extension ) };
 	auto input_e { modules::CallInput::forPath( record_path ) };
 	if ( !input_e )
-		co_return http::Response::error( 500, std::format( "Record file could not be opened: {}", input_e.error() ) );
+		co_return std::unexpected(
+			ThumbnailError { 500, std::format( "Record file could not be opened: {}", input_e.error() ) } );
 
 	auto extra_e { parseExtra( metadata_document ) };
-	if ( !extra_e ) co_return http::Response::error( 500, extra_e.error() );
+	if ( !extra_e ) co_return std::unexpected( ThumbnailError { 500, extra_e.error() } );
 
 	db::DBBindings archive_bindings {};
 	archive_bindings.bind( record_id );
@@ -253,31 +279,49 @@ http::HTTPTask< http::Response > recordThumbnailResponse(
 
 	auto input { std::make_shared< const modules::CallInput >( std::move( *input_e ) ) };
 	modules::RemoteCallData call { .input = std::move( input ), .mime_id = mime_id, .extra = std::move( *extra_e ) };
-	const auto thumbnail { co_await thumbnailers.front()->createThumbnailFile( std::move( call ), size, size ) };
+	auto thumbnail { co_await thumbnailers.front()->createThumbnailFile( std::move( call ), size, size ) };
 	if ( !thumbnail )
-		co_return http::Response::error( 500, std::format( "Thumbnail generation failed: {}", thumbnail.error() ) );
+		co_return std::unexpected(
+			ThumbnailError { 500, std::format( "Thumbnail generation failed: {}", thumbnail.error() ) } );
 
 	const auto bytes { std::span { thumbnail->m_pixel_data } };
+	if ( bytes.empty() ) co_return std::unexpected( ThumbnailError { 500, "Thumbnailer returned no data" } );
 	const bool cacheable { getThumbnailCachingEnabled() && thumbnail->cache_thumbnail
 		                   && std::ranges::contains( getCacheableThumbnailSizes(), size ) };
-	if ( !cacheable )
-	{
-		auto response {
-			http::Response::bytes( 200, folly::IOBuf::copyBuffer( bytes.data(), bytes.size() ), "image/webp" )
-		};
-		response.message.getHeaders().set( "Cache-Control", "no-store" );
-		co_return response;
-	}
+	if ( !cacheable ) co_return PreparedThumbnail { {}, hex, false, std::move( thumbnail->m_pixel_data ) };
 
 	const auto cached { co_await cacheThumbnail( path, bytes ) };
 	if ( !cached )
-		co_return http::Response::error( 500, std::format( "Thumbnail cache write failed: {}", cached.error() ) );
+		co_return std::unexpected(
+			ThumbnailError { 500, std::format( "Thumbnail cache write failed: {}", cached.error() ) } );
 
 	{
 		std::lock_guard lock { thumbnail_stats_mutex };
 		++thumbnail_stats.insertions;
 	}
-	co_return co_await serveCachedThumbnail( context, path, hex );
+	co_return PreparedThumbnail { path, hex, false, {} };
+}
+
+http::HTTPTask< http::Response > recordThumbnailResponse(
+	db::DBContext& db,
+	http::RequestContext& context,
+	const RecordID record_id,
+	const FetchThumbnailQuery& parameters )
+{
+	const auto size { parameters.size.value_or( 256 ) };
+	if ( size == 0 || size > 4096 ) co_return http::Response::error( 400, "size must be between 1 and 4096" );
+
+	const auto mode { parameters.regenerate.value_or( false ) ? ThumbnailMode::Regenerate : ThumbnailMode::Fetch };
+	auto prepared { co_await prepareThumbnail( db, record_id, size, mode ) };
+	if ( !prepared ) co_return http::Response::error( prepared.error().status, std::move( prepared.error().message ) );
+	if ( !prepared->path.empty() ) co_return co_await serveCachedThumbnail( context, prepared->path, prepared->hex );
+
+	const auto& bytes { prepared->uncached_bytes };
+	auto response {
+		http::Response::bytes( 200, folly::IOBuf::copyBuffer( bytes.data(), bytes.size() ), "image/webp" )
+	};
+	response.message.getHeaders().set( "Cache-Control", "no-store" );
+	co_return response;
 }
 
 http::HTTPTask< http::EncodedResult< http::RequestBody, "image/webp" > > fetchThumbnail(
@@ -289,6 +333,162 @@ http::HTTPTask< http::EncodedResult< http::RequestBody, "image/webp" > > fetchTh
 
 	co_return http::encodedResponse< http::RequestBody, "image/webp" >(
 		co_await recordThumbnailResponse( db, context, record_id, query.value ) );
+}
+
+class ThumbnailProgress final : public JobProgress
+{
+	mutable std::mutex m_mutex {};
+	Json::Value m_snapshot {};
+
+  public:
+
+	void publish( const Json::Value& counts )
+	{
+		{
+			std::lock_guard lock { m_mutex };
+			m_snapshot = counts;
+		}
+		changed();
+	}
+
+	[[nodiscard]] Json::Value snapshot() const override
+	{
+		std::lock_guard lock { m_mutex };
+		return m_snapshot;
+	}
+};
+
+static runtime::Task< Json::Value > generateMissingThumbnails(
+	db::DBContext& db,
+	const std::size_t size,
+	ThumbnailProgress& progress )
+{
+	Json::UInt64 cached {}, generated {}, skipped {}, failed {};
+	RecordID cursor {};
+	Json::Value counts {};
+	counts[ "kind" ] = "thumbnail_generation";
+	counts[ "size" ] = static_cast< Json::UInt64 >( size );
+
+	auto publish = [ & ]()
+	{
+		counts[ "processed_count" ] = cached + generated + skipped + failed;
+		counts[ "cached_count" ] = cached;
+		counts[ "generated_count" ] = generated;
+		counts[ "skipped_count" ] = skipped;
+		counts[ "failed_count" ] = failed;
+		progress.publish( counts );
+	};
+	publish();
+
+	const auto last { co_await db.query( "SELECT COALESCE(MAX(record_id), 0) FROM file_info" ).rows< RecordID >() };
+	const auto [ last_id ] { last.row( 0 ) };
+	auto updated { std::chrono::steady_clock::now() };
+	while ( cursor < last_id )
+	{
+		db::DBBindings bindings {};
+		bindings.bind( cursor );
+		bindings.bind( last_id );
+		const auto rows {
+			co_await db
+				.query(
+					//language=postgresql
+					R"SQL(
+					SELECT f.record_id, r.sha256
+					FROM file_info f
+					    JOIN records r USING (record_id)
+					WHERE f.cluster_id IS NOT NULL
+					    AND f.record_id > $1 AND f.record_id <= $2
+					ORDER BY f.record_id
+					LIMIT 256
+				)SQL",
+					std::move( bindings ) )
+				.rows< RecordID, std::span< const std::byte > >()
+		};
+		if ( rows.empty() ) break;
+
+		for ( const auto& [ record_id, hash ] : rows )
+		{
+			cursor = record_id;
+			try
+			{
+				// Avoid loading metadata or opening the original for an already warm cache.
+				if ( isCachedThumbnail( thumbnailPath( SHA256::fromBuffer( hash ).hex(), size ) ) )
+					++cached;
+				else
+				{
+					auto result { co_await prepareThumbnail( db, record_id, size, ThumbnailMode::PreGenerate ) };
+					if ( !result )
+					{
+						if ( result.error().status == 400 || result.error().status == 404 )
+							++skipped;
+						else
+						{
+							++failed;
+							counts[ "last_error" ] = std::format( "Record {}: {}", record_id, result.error().message );
+						}
+					}
+					else if ( result->cache_hit )
+						++cached;
+					else if ( result->path.empty() )
+						++skipped;
+					else
+						++generated;
+				}
+			}
+			catch ( const std::exception& error )
+			{
+				++failed;
+				counts[ "last_error" ] = std::format( "Record {}: {}", record_id, error.what() );
+			}
+
+			const auto now { std::chrono::steady_clock::now() };
+			if ( now - updated >= std::chrono::seconds( 1 ) )
+			{
+				publish();
+				updated = now;
+			}
+		}
+	}
+	publish();
+	co_return counts;
+}
+
+static JobTask thumbnailGenerationJob( db::DBContext& db, const std::size_t size )
+{
+	const auto progress { std::make_shared< ThumbnailProgress >() };
+	co_await setJobProgress( progress );
+	auto counts { co_await folly::coro::co_withExecutor(
+		getJobRuntime().executor(), generateMissingThumbnails( db, size, *progress ) ) };
+	co_await setJobResponse( std::move( counts ) );
+}
+
+static runtime::Task< http::JsonResult< QueuedJobResponse > > enqueueThumbnailGeneration(
+	db::DBContext& db,
+	const std::size_t size )
+{
+	if ( size == 0 || size > 4096 || !std::ranges::contains( getCacheableThumbnailSizes(), size ) )
+		co_return http::Response::error( 400, "Choose a configured cacheable thumbnail size between 1 and 4096" );
+	if ( !getThumbnailCachingEnabled() ) co_return http::Response::error( 409, "Thumbnail caching is disabled" );
+
+	static std::mutex mutex;
+	static std::weak_ptr< JobContext > active;
+	std::lock_guard lock { mutex };
+	if ( const auto current { active.lock() }; current && !current->done() )
+		co_return http::Response::error( 409, "Thumbnail generation is already running" );
+
+	const auto job {
+		queueJob( thumbnailGenerationJob( db, size ), std::format( "Generating missing {}px thumbnails", size ) )
+	};
+	active = job;
+	co_return http::JsonResponse< QueuedJobResponse > { { job->id() } };
+}
+
+http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueThumbnailGeneration(
+	db::DBContext& db,
+	http::Query< GenerateThumbnailsQuery > query )
+{
+	co_return co_await folly::coro::co_withExecutor(
+		folly::getGlobalCPUExecutor(), enqueueThumbnailGeneration( db, query.value.size.value_or( 256 ) ) );
 }
 
 } // namespace idhan::httpapi

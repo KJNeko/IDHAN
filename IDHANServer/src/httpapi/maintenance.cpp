@@ -80,6 +80,7 @@ static runtime::Task< http::JsonResult< CacheStatsResponse > > collectCacheStats
 	const auto counters { thumbnailCacheCounters() };
 	auto& thumbnails { response.value.thumbnails };
 	thumbnails.writes_enabled = getThumbnailCachingEnabled();
+	thumbnails.cacheable_sizes = getCacheableThumbnailSizes();
 	thumbnails.hits = counters.hits;
 	thumbnails.misses = counters.misses;
 	thumbnails.hit_rate = counters.hitRate();

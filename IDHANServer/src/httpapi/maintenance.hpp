@@ -45,6 +45,7 @@ struct LookupCacheStats
 struct ThumbnailCacheStats
 {
 	bool writes_enabled;
+	std::vector< std::size_t > cacheable_sizes;
 	std::optional< std::size_t > entries;
 	std::optional< std::uint64_t > used_bytes;
 	std::uint64_t hits;

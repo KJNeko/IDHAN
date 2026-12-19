@@ -47,6 +47,11 @@ struct JobsStatusQuery
 	http::possiblyMissing< bool > cleanup;
 };
 
+struct GenerateThumbnailsQuery
+{
+	http::possiblyMissing< std::size_t > size;
+};
+
 struct RescanMetadataBody
 {
 	http::JsonDocument records;
@@ -63,6 +68,15 @@ http::HTTPTask< http::JsonResult< JobStatusResponse > > jobStatus( [[maybe_unuse
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/jobs/status"}]]
 [[= http::Group{"Jobs"}]]
 http::HTTPTask< http::JsonResult< JobsStatusResponse > > jobsStatus( [[maybe_unused]] db::DBContext& db, http::Query< JobsStatusQuery > query );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/jobs/thumbnails/generate"}]]
+[[= http::Group{"Jobs"}]]
+[[= http::Description{"Queue generation of missing thumbnails for stored files. Size defaults to 256 and must be cacheable. Poll /jobs/{job_id}/status for progress and counts."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueThumbnailGeneration( db::DBContext& db, http::Query< GenerateThumbnailsQuery > query );
 // clang-format on
 
 // clang-format off
