@@ -139,6 +139,9 @@ IDHANTask< std::expected< ipc::Blob, ModuleError > > RemoteModule::generate(
 	if ( !outcome->ok ) co_return std::unexpected( ModuleError { outcome->error } );
 	if ( !outcome->blob.valid() ) co_return std::unexpected( ModuleError { "generate result carried no payload" } );
 
+	if ( idhan::SHA256::hash( outcome->blob.bytes() ).data() != desired_hash )
+		co_return std::unexpected( ModuleError { "generated content does not match the requested hash" } );
+
 	co_return std::move( outcome->blob );
 }
 
