@@ -43,7 +43,6 @@ Json::Value RemoteModule::baseBody( const ipc::CallOp op, const RemoteCallData& 
 	body[ ipc::field::MODULE_INDEX ] = Json::UInt64 { m_module_index };
 	body[ ipc::field::MIME_ID ] = static_cast< Json::Int >( data.mime_id );
 	body[ ipc::field::EXTRA ] = data.extra;
-	body[ ipc::field::DEPTH ] = static_cast< Json::UInt >( data.depth );
 	return body;
 }
 
@@ -53,7 +52,7 @@ IDHANTask< std::expected< MetadataInfo, ModuleError > > RemoteModule::parseFile(
 
 	Json::Value body { baseBody( ipc::CallOp::METADATA, data ) };
 
-	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth != SERVER_ORIGINATED ) };
+	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth ) };
 
 	if ( !outcome->ok ) co_return std::unexpected( ModuleError { outcome->error } );
 
@@ -74,7 +73,7 @@ IDHANTask< std::expected< ThumbnailInfo, ModuleError > > RemoteModule::createThu
 	body[ ipc::field::WIDTH ] = Json::UInt64 { width };
 	body[ ipc::field::HEIGHT ] = Json::UInt64 { height };
 
-	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth != SERVER_ORIGINATED ) };
+	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth ) };
 
 	if ( !outcome->ok ) co_return std::unexpected( ModuleError { outcome->error } );
 	if ( !outcome->blob.valid() ) co_return std::unexpected( ModuleError { "thumbnail result carried no payload" } );
@@ -96,7 +95,7 @@ IDHANTask< std::expected< ThumbnailInfo, ModuleError > > RemoteModule::createThu
 	body[ ipc::field::WIDTH ] = Json::UInt64 { width };
 	body[ ipc::field::HEIGHT ] = Json::UInt64 { height };
 
-	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth != SERVER_ORIGINATED ) };
+	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth ) };
 
 	if ( !outcome->ok ) co_return std::unexpected( ModuleError { outcome->error } );
 	if ( !outcome->blob.valid() ) co_return std::unexpected( ModuleError { "thumbnail result carried no payload" } );
@@ -113,7 +112,7 @@ IDHANTask< std::expected< MimeID, ModuleError > > RemoteModule::parseMime( Remot
 
 	Json::Value body { baseBody( ipc::CallOp::MIME_PARSE, data ) };
 
-	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth != SERVER_ORIGINATED ) };
+	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth ) };
 
 	if ( !outcome->ok ) co_return std::unexpected( ModuleError { outcome->error } );
 
@@ -135,7 +134,7 @@ IDHANTask< std::expected< ipc::Blob, ModuleError > > RemoteModule::generate(
 	Json::Value body { baseBody( ipc::CallOp::GENERATE, data ) };
 	body[ ipc::field::HASH ] = idhan::SHA256::fromBuffer( desired_hash ).hex();
 
-	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth != SERVER_ORIGINATED ) };
+	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth ) };
 
 	if ( !outcome->ok ) co_return std::unexpected( ModuleError { outcome->error } );
 	if ( !outcome->blob.valid() ) co_return std::unexpected( ModuleError { "generate result carried no payload" } );
@@ -149,7 +148,7 @@ IDHANTask< std::expected< EmbeddingInfo, ModuleError > > RemoteModule::embed( Re
 
 	Json::Value body { baseBody( ipc::CallOp::EMBED, data ) };
 
-	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input ) };
+	auto outcome { co_await m_pool->dispatch( std::move( body ), data.input, data.depth ) };
 
 	if ( !outcome->ok ) co_return std::unexpected( ModuleError { outcome->error } );
 

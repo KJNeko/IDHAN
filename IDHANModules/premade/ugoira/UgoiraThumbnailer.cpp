@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -129,7 +130,8 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > UgoiraThumbnailer::cre
 		const auto hash { idhan::SHA256::fromHex( manifest_hash ) };
 		if ( !hash ) return std::unexpected( idhan::ModuleError { hash.error() } );
 
-		const auto manifest_file { this->m_callbacks.generate( data.file, hash->data(), extra, std::string { MANIFEST_NAME } )
+		const auto manifest_file {
+			this->m_callbacks.generate( data.file, hash->data(), extra, std::string { MANIFEST_NAME } )
 		};
 		if ( !manifest_file ) return std::unexpected( manifest_file.error() );
 
@@ -237,11 +239,9 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > UgoiraThumbnailer::cre
 			idhan::ModuleError {
 				format_ns::format( "Failed to encode the Ugoira animation: {}", vips_error_buffer() ) } );
 
+	const std::unique_ptr< std::byte, decltype( &g_free ) > encoded { static_cast< std::byte* >( buffer ), &g_free };
 	idhan::ThumbnailInfo info {};
-	info.m_pixel_data = std::vector< std::byte > {
-		static_cast< std::byte* >( buffer ), static_cast< std::byte* >( buffer ) + buffer_size
-	};
-	g_free( buffer );
+	info.m_pixel_data.assign( encoded.get(), encoded.get() + buffer_size );
 
 	info.width = static_cast< std::size_t >( page_width );
 	info.height = static_cast< std::size_t >( page_height );

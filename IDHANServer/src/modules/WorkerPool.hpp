@@ -1,9 +1,10 @@
 #pragma once
 
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
 
 #include "WorkerProcess.hpp"
 
@@ -20,14 +21,11 @@ class WorkerPool
 	std::chrono::seconds m_idle_timeout { 300 };
 
 	std::mutex m_mutex {};
-	std::shared_ptr< WorkerProcess > m_worker {};
-	//! Weak references also cover single-run workers and isolated callback workers.
-	std::vector< std::weak_ptr< WorkerProcess > > m_workers {};
+	//! A caller can block waiting for its callback. Reuse workers only at the same nesting depth.
+	std::map< std::uint32_t, std::shared_ptr< WorkerProcess > > m_workers {};
 	bool m_shutting_down { false };
 
-	//! Returns a live worker, spawning one if needed. A callback dispatch is isolated from the
-	//! persistent worker: its caller may be blocked waiting for that callback to finish.
-	[[nodiscard]] std::expected< std::shared_ptr< WorkerProcess >, std::string > acquire( bool isolated = false );
+	[[nodiscard]] std::expected< std::shared_ptr< WorkerProcess >, std::string > acquire( std::uint32_t depth );
 
   public:
 
@@ -47,17 +45,16 @@ class WorkerPool
 
 	[[nodiscard]] ModuleResidency residency() const { return m_residency; }
 
-
 	//! Runs one call, retrying once in a fresh process if the worker died mid-flight.
 	[[nodiscard]] IDHANTask< std::shared_ptr< CallOutcome > > dispatch(
 		Json::Value body,
 		std::shared_ptr< const CallInput > input,
-		bool isolated = false );
+		std::uint32_t depth = 0 );
 
 	//! Spawns the persistent worker ahead of the first request. No-op for single-run libraries.
 	void prewarm();
 
-	//! Retires a persistent worker that has grown too large or gone idle. Called periodically.
+	//! Retires each persistent worker that has grown too large or gone idle. Called periodically.
 	void maintain();
 
 	void shutdown();

@@ -1,7 +1,7 @@
 #pragma once
 #include "ThumbnailerModule.hpp"
 
-class ImageVipsThumbnailer : public idhan::ThumbnailerModuleI
+class ImageVipsThumbnailer final : public idhan::ThumbnailerModuleI
 {
   public:
 

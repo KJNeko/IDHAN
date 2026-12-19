@@ -2,6 +2,7 @@
 
 #include <vips/vips.h>
 
+#include <memory>
 #include <stdexcept>
 
 #include "ThumbnailInfo.hpp"
@@ -15,13 +16,12 @@ ThumbnailInfo::ThumbnailInfo( VipsImagePtr&& image, const bool do_cache_thumbnai
   cache_thumbnail( do_cache_thumbnail )
 {
 	std::size_t output_length { 0 };
-	void* image_data { vips_image_write_to_memory( image.get(), &output_length ) };
+	const std::unique_ptr< std::byte, decltype( &g_free ) > image_data {
+		static_cast< std::byte* >( vips_image_write_to_memory( image.get(), &output_length ) ), &g_free
+	};
 	if ( !image_data ) throw std::runtime_error( "vips_image_write_to_memory failed" );
 
-	this->m_pixel_data.resize( output_length );
-	std::memcpy( this->m_pixel_data.data(), image_data, output_length );
-
-	g_free( image_data );
+	m_pixel_data.assign( image_data.get(), image_data.get() + output_length );
 }
 
 ThumbnailerModuleI::~ThumbnailerModuleI() = default;
@@ -39,7 +39,7 @@ std::expected< ThumbnailInfo, ModuleError > ThumbnailerModuleI::createThumbnailF
 
 	const auto& [ thumbnail_rgb, thumbnail_width, thumbnail_height, cache_thumbnail, format ] = thumbnail;
 
-	VipsImage* rgb_image { vips_image_new_from_memory_copy(
+	VipsImagePtr rgb_image { vips_image_new_from_memory_copy(
 		thumbnail_rgb.data(),
 		thumbnail_rgb.size(),
 		static_cast< int >( thumbnail_width ),
@@ -50,18 +50,12 @@ std::expected< ThumbnailInfo, ModuleError > ThumbnailerModuleI::createThumbnailF
 
 	void* buffer { nullptr };
 	std::size_t size { 0 };
-	if ( vips_image_write_to_buffer( rgb_image, ".webp", &buffer, &size, nullptr ) != 0 )
-	{
-		g_object_unref( rgb_image );
+	if ( vips_image_write_to_buffer( rgb_image.get(), ".webp", &buffer, &size, nullptr ) != 0 )
 		return std::unexpected( ModuleError { "Failed to encode thumbnail to WEBP" } );
-	}
-	g_object_unref( rgb_image );
 
-	std::vector< std::byte > output( static_cast< std::byte* >( buffer ), static_cast< std::byte* >( buffer ) + size );
-	g_free( buffer );
-
+	const std::unique_ptr< std::byte, decltype( &g_free ) > encoded { static_cast< std::byte* >( buffer ), &g_free };
 	ThumbnailInfo info {};
-	info.m_pixel_data = std::move( output );
+	info.m_pixel_data.assign( encoded.get(), encoded.get() + size );
 	info.width = thumbnail_width;
 	info.height = thumbnail_height;
 	info.cache_thumbnail = cache_thumbnail;

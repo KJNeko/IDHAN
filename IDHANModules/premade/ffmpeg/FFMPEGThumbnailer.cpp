@@ -15,21 +15,8 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavformat/avio.h>
 #include <libavutil/imgutils.h>
-#include <libavutil/mem.h>
 #include <libswscale/swscale.h>
 }
-
-struct AVFormatContextDeleter
-{
-	void operator()( AVFormatContext* ctx ) const
-	{
-		if ( ctx )
-		{
-			avformat_close_input( &ctx );
-			avformat_free_context( ctx );
-		}
-	}
-};
 
 struct AVCodecContextDeleter
 {
@@ -75,18 +62,6 @@ struct SwsContextDeleter
 	}
 };
 
-struct AVIOContextDeleter
-{
-	void operator()( AVIOContext* ctx ) const
-	{
-		if ( ctx )
-		{
-			av_free( ctx->buffer );
-			av_free( ctx );
-		}
-	}
-};
-
 std::string_view FFMPEGThumbnailer::name()
 {
 	return "FFMPEGThumbnailer";
@@ -109,18 +84,7 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::cre
 {
 	OpaqueInfo opaque_info { .m_file = &data.file, .m_cursor = 0 };
 
-	constexpr auto BUFFER_SIZE { 4096 };
-	auto* buffer_ptr { static_cast< std::byte* >( av_malloc( BUFFER_SIZE ) ) };
-
-	std::unique_ptr< AVIOContext, AVIOContextDeleter > avio_context( avio_alloc_context(
-		reinterpret_cast< unsigned char* >( buffer_ptr ),
-		BUFFER_SIZE,
-		0,
-		&opaque_info,
-		&readFunction,
-		nullptr,
-		seekFunction ) );
-
+	const auto avio_context { makeAVIOContext( opaque_info ) };
 	if ( !avio_context )
 	{
 		return std::unexpected( idhan::ModuleError( "Failed to allocate AVIO context" ) );
@@ -166,7 +130,7 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::cre
 
 	const auto& stream { format_context->streams[ video_stream_index ] };
 	const auto duration { av_rescale_q( format_context->duration, AV_TIME_BASE_Q, stream->time_base ) };
-	const auto target_timestamp{ duration / 10 };
+	const auto target_timestamp { duration / 10 };
 
 	if ( av_seek_frame( format_context.get(), video_stream_index, target_timestamp, AVSEEK_FLAG_BACKWARD ) < 0 )
 	{

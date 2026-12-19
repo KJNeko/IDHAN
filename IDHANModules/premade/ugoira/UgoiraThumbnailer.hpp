@@ -3,7 +3,7 @@
 
 //! Renders a Pixiv Ugoira as an animated WebP. Frames come out of the zip through the host's
 //! generate callback, so this module never opens an archive itself.
-class UgoiraThumbnailer : public idhan::ThumbnailerModuleI
+class UgoiraThumbnailer final : public idhan::ThumbnailerModuleI
 {
   public:
 

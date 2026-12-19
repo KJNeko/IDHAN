@@ -1,7 +1,7 @@
 #pragma once
 #include "MimeModule.hpp"
 
-class ArchiveMimeParser : public idhan::MimeModuleI
+class ArchiveMimeParser final : public idhan::MimeModuleI
 {
   public:
 
@@ -15,6 +15,8 @@ class ArchiveMimeParser : public idhan::MimeModuleI
 
 	//! Each call opens its own libarchive handle, no shared state: safe to run concurrently
 	[[nodiscard]] bool threadSafe() override { return true; }
+
+	[[nodiscard]] idhan::ModuleResidency residency() override { return idhan::ModuleResidency::PERSISTENT; }
 
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 

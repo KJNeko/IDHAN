@@ -6,10 +6,13 @@
 #include "MimeIDs.hpp"
 
 extern "C" {
+#include <libavformat/avformat.h>
 #include <libavformat/avio.h>
+#include <libavutil/mem.h>
 }
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string_view>
 
@@ -98,6 +101,33 @@ inline std::int64_t seekFunction( void* opaque, std::int64_t offset, int whence 
 
 	return state.m_cursor;
 }
+
+struct AVIOContextDeleter
+{
+	void operator()( AVIOContext* ctx ) const
+	{
+		// FFmpeg can replace the original buffer during probing.
+		av_freep( &ctx->buffer );
+		avio_context_free( &ctx );
+	}
+};
+
+inline std::unique_ptr< AVIOContext, AVIOContextDeleter > makeAVIOContext( OpaqueInfo& state )
+{
+	constexpr int BUFFER_SIZE { 4096 };
+	auto* buffer { static_cast< unsigned char* >( av_malloc( BUFFER_SIZE ) ) };
+	if ( !buffer ) return {};
+
+	auto* context { avio_alloc_context( buffer, BUFFER_SIZE, 0, &state, readFunction, nullptr, seekFunction ) };
+	if ( !context ) av_free( buffer );
+
+	return std::unique_ptr< AVIOContext, AVIOContextDeleter > { context };
+}
+
+struct AVFormatContextDeleter
+{
+	void operator()( AVFormatContext* ctx ) const { avformat_close_input( &ctx ); }
+};
 
 inline static std::vector< idhan::MimeID > ffmpeg_handleable_mimes {
 	idhan::mime_ids::VIDEO_MP4,

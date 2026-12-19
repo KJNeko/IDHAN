@@ -1,6 +1,7 @@
 #include "WorkerPool.hpp"
 
 #include <format>
+#include <vector>
 
 #include "logging/log.hpp"
 
@@ -20,24 +21,19 @@ WorkerPool::WorkerPool(
   m_idle_timeout( idle_timeout )
 {}
 
-std::expected< std::shared_ptr< WorkerProcess >, std::string > WorkerPool::acquire( const bool isolated )
+std::expected< std::shared_ptr< WorkerProcess >, std::string > WorkerPool::acquire( const std::uint32_t depth )
 {
-	std::unique_lock< std::mutex > guard { m_mutex };
+	const std::lock_guard< std::mutex > guard { m_mutex };
 
 	if ( m_shutting_down ) return std::unexpected( std::string { "module system is shutting down" } );
 
-	if ( !isolated && m_residency == ModuleResidency::PERSISTENT && m_worker != nullptr && m_worker->alive() )
-		return m_worker;
+	if ( const auto it { m_workers.find( depth ) }; it != m_workers.end() && it->second->alive() ) return it->second;
 
 	auto worker { std::make_shared< WorkerProcess >( m_settings, m_on_callback ) };
 
 	if ( const auto started { worker->start() }; !started ) return std::unexpected( started.error() );
 
-	if ( !isolated && m_residency == ModuleResidency::PERSISTENT ) m_worker = worker;
-
-	std::erase_if( m_workers, []( const auto& entry ) { return entry.expired(); } );
-	m_workers.emplace_back( worker );
-	guard.unlock();
+	if ( m_residency == ModuleResidency::PERSISTENT ) m_workers.insert_or_assign( depth, worker );
 
 	return worker;
 }
@@ -46,18 +42,20 @@ void WorkerPool::prewarm()
 {
 	if ( m_residency != ModuleResidency::PERSISTENT ) return;
 
-	if ( const auto worker { acquire() }; !worker )
+	if ( const auto worker { acquire( 0 ) }; !worker )
 		log::warn( "Could not pre-warm the worker for {}: {}", m_settings.library.string(), worker.error() );
 }
 
 IDHANTask< std::shared_ptr< CallOutcome > > WorkerPool::dispatch(
 	Json::Value body,
 	std::shared_ptr< const CallInput > input,
-	const bool isolated )
+	const std::uint32_t depth )
 {
+	body[ ipc::field::DEPTH ] = static_cast< Json::UInt >( depth );
+
 	for ( int attempt = 0; attempt < 2; ++attempt )
 	{
-		auto worker { acquire( isolated ) };
+		auto worker { acquire( depth ) };
 
 		if ( !worker )
 		{
@@ -84,8 +82,8 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerPool::dispatch(
 
 		auto outcome { co_await ( *worker )->call( body, input ) };
 
-		const bool single_use { isolated || m_residency == ModuleResidency::SINGLE_RUN };
-		if ( single_use ) ( *worker )->terminate( "single-run worker finished its call", Termination::EXPECTED );
+		if ( m_residency == ModuleResidency::SINGLE_RUN )
+			( *worker )->terminate( "single-run worker finished its call", Termination::EXPECTED );
 
 		if ( outcome->ok || !outcome->worker_died ) co_return outcome;
 
@@ -98,7 +96,8 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerPool::dispatch(
 
 			{
 				const std::lock_guard< std::mutex > guard { m_mutex };
-				if ( m_worker == *worker ) m_worker.reset();
+				if ( const auto it { m_workers.find( depth ) }; it != m_workers.end() && it->second == *worker )
+					m_workers.erase( it );
 			}
 
 			continue;
@@ -116,43 +115,56 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerPool::dispatch(
 
 void WorkerPool::maintain()
 {
-	std::shared_ptr< WorkerProcess > retiring {};
-	std::string reason {};
+	std::vector< std::pair< std::shared_ptr< WorkerProcess >, std::string > > retiring {};
 
 	{
 		const std::lock_guard< std::mutex > guard { m_mutex };
 
-		if ( m_worker == nullptr || !m_worker->alive() ) return;
+		for ( auto it = m_workers.begin(); it != m_workers.end(); )
+		{
+			const auto& worker { it->second };
+			// A dispatch holds a reference even before its first heartbeat reports an active call.
+			if ( worker.use_count() > 1 || worker->activeCalls() > 0 )
+			{
+				++it;
+				continue;
+			}
 
-		if ( m_worker->activeCalls() > 0 ) return;
+			std::string reason {};
+			if ( const auto rss { worker->rssKb() }; rss > m_rss_limit_kb )
+				reason = std::format( "resident set {} KiB is over the {} KiB ceiling", rss, m_rss_limit_kb );
+			else if ( std::chrono::steady_clock::now() - worker->lastActivity() > m_idle_timeout )
+				reason = std::format( "idle for more than {}s", m_idle_timeout.count() );
+			else
+			{
+				++it;
+				continue;
+			}
 
-		if ( m_worker->rssKb() > m_rss_limit_kb )
-			reason = std::format( "resident set {} KiB is over the {} KiB ceiling", m_worker->rssKb(), m_rss_limit_kb );
-		else if ( std::chrono::steady_clock::now() - m_worker->lastActivity() > m_idle_timeout )
-			reason = std::format( "idle for more than {}s", m_idle_timeout.count() );
-
-		if ( reason.empty() ) return;
-
-		retiring = std::move( m_worker );
-		m_worker.reset();
+			retiring.emplace_back( worker, std::move( reason ) );
+			it = m_workers.erase( it );
+		}
 	}
 
-	log::info( "Retiring the module worker for {}: {}", m_settings.library.string(), reason );
-	retiring->terminate( reason, Termination::EXPECTED );
+	for ( const auto& [ worker, reason ] : retiring )
+	{
+		log::info( "Retiring the module worker for {}: {}", m_settings.library.string(), reason );
+		worker->terminate( reason, Termination::EXPECTED );
+	}
 }
 
 void WorkerPool::shutdown()
 {
-	std::shared_ptr< WorkerProcess > worker {};
+	decltype( m_workers ) workers {};
 
 	{
 		const std::lock_guard< std::mutex > guard { m_mutex };
 		m_shutting_down = true;
-		worker = std::move( m_worker );
-		m_worker.reset();
+		workers.swap( m_workers );
 	}
 
-	if ( worker != nullptr ) worker->terminate( "server is shutting down", Termination::EXPECTED );
+	for ( const auto& [ depth, worker ] : workers )
+		worker->terminate( "server is shutting down", Termination::EXPECTED );
 }
 
 } // namespace idhan::modules

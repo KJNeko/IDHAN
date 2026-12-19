@@ -3,7 +3,7 @@
 
 //! Thumbnailer for archives: composites thumbnails of contained files into a grid. Re-entrant: it
 //! asks the host to thumbnail members, and the host's callback depth limit bounds the recursion.
-class ArchiveThumbnailer : public idhan::ThumbnailerModuleI
+class ArchiveThumbnailer final : public idhan::ThumbnailerModuleI
 {
   public:
 
@@ -19,6 +19,8 @@ class ArchiveThumbnailer : public idhan::ThumbnailerModuleI
 
 	//! The member grid is composited and encoded through vips
 	[[nodiscard]] bool singleThreaded() override { return false; }
+
+	[[nodiscard]] idhan::ModuleResidency residency() override { return idhan::ModuleResidency::PERSISTENT; }
 
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 
