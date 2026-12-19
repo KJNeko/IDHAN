@@ -7,6 +7,7 @@
 #pragma GCC diagnostic pop
 
 #include <format>
+#include <stdexcept>
 
 #include "renderThreads.hpp"
 
@@ -36,7 +37,7 @@ inline void vipsLogHandler(
 			spdlog::error( std::format( "VIPS: {}", message ) );
 			break;
 		case G_LOG_LEVEL_WARNING:
-			spdlog::warn( std::format( "VIPS: {}", message ) );
+			spdlog::warn( "VIPS: {}", message );
 			break;
 		case G_LOG_LEVEL_INFO:
 			[[fallthrough]];
@@ -48,21 +49,21 @@ inline void vipsLogHandler(
 	}
 }
 
+inline guint vipsLogHandlerId {};
+
 //! Initializes vips with the operation cache disabled: calls rarely repeat an operation, so the
 //! cache would only grow RSS, which the host uses to decide when to retire the worker.
 //! \param name The vips "program name" used in its diagnostics. Pass the library name so a crash
 //!        report names the worker that produced it.
 inline void vipsInit( const char* const name )
 {
-	constexpr auto VIPS_LOG_DOMAIN { "VIPS" };
-	g_log_set_handler( VIPS_LOG_DOMAIN, G_LOG_LEVEL_MASK, &vipsLogHandler, nullptr );
-	g_log( VIPS_LOG_DOMAIN, G_LOG_LEVEL_INFO, "VIPS Logger taken over" );
-
+	vipsLogHandlerId = g_log_set_handler( "VIPS", G_LOG_LEVEL_MASK, &vipsLogHandler, nullptr );
 	if ( vips_init( name ) != 0 )
 	{
-		spdlog::critical( "VIPS: vips_init failed: {}", vips_error_buffer() );
+		const auto error { std::format( "Failed to initialize libvips: {}", vips_error_buffer() ) };
 		vips_error_clear();
-		return;
+		g_log_remove_handler( "VIPS", vipsLogHandlerId );
+		throw std::runtime_error( error );
 	}
 
 	vips_cache_set_max( 0 );
@@ -78,6 +79,7 @@ inline void vipsInit( const char* const name )
 inline void vipsShutdown()
 {
 	vips_shutdown();
+	g_log_remove_handler( "VIPS", vipsLogHandlerId );
 }
 
 } // namespace idhan::premade

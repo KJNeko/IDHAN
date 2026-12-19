@@ -6,7 +6,6 @@
 
 #include "MimeIDs.hpp"
 #include "psd.hpp"
-#include "vips.hpp"
 
 std::vector< idhan::MimeID > PsdThumbnailer::handleableMimes()
 {
@@ -25,10 +24,11 @@ idhan::ModuleVersion PsdThumbnailer::version()
 
 using namespace psd;
 
-std::expected< idhan::ThumbnailInfo, idhan::ModuleError > PsdThumbnailer::createThumbnailRaw(
+std::expected< idhan::ThumbnailInfo, idhan::ModuleError > PsdThumbnailer::render(
 	idhan::ModuleCallData& data,
 	std::size_t width,
-	std::size_t height )
+	std::size_t height,
+	idhan::ThumbnailFormat format )
 {
 	const auto contents { openWholeFile( data.file ) };
 	if ( !contents ) return std::unexpected( contents.error() );
@@ -130,23 +130,5 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > PsdThumbnailer::create
 		VIPS_FORMAT_UCHAR ) };
 	if ( !image ) return std::unexpected( idhan::ModuleError { "Failed to create image from PSD data" } );
 
-	const float source_aspect { static_cast< float >( header->width ) / static_cast< float >( header->height ) };
-	const float target_aspect { static_cast< float >( width ) / static_cast< float >( height ) };
-
-	if ( target_aspect > source_aspect )
-		width = static_cast< std::size_t >( static_cast< float >( height ) * source_aspect );
-	else
-		height = static_cast< std::size_t >( static_cast< float >( width ) / source_aspect );
-
-	VipsImage* resized_raw { nullptr };
-	if ( vips_resize(
-			 image.get(),
-			 &resized_raw,
-			 static_cast< double >( width ) / static_cast< double >( vips_image_get_width( image.get() ) ),
-			 nullptr )
-	     != 0 )
-		return std::unexpected( idhan::ModuleError { "Failed to resize PSD image" } );
-	idhan::VipsImagePtr resized { resized_raw };
-
-	return idhan::ThumbnailInfo { std::move( resized ) };
+	return resizeRgb( image.get(), width, height, format );
 }

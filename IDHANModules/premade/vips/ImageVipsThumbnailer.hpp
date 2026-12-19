@@ -1,20 +1,21 @@
 #pragma once
 #include "ThumbnailerModule.hpp"
 
-class ImageVipsThumbnailer final : public idhan::ThumbnailerModuleI
+class ImageVipsThumbnailer final : public idhan::VipsThumbnailerModule
 {
   public:
 
 	ImageVipsThumbnailer() = delete;
 
-	ImageVipsThumbnailer( idhan::ModuleCallbacks callbacks ) : ThumbnailerModuleI( callbacks ) {}
+	ImageVipsThumbnailer( idhan::ModuleCallbacks callbacks ) : VipsThumbnailerModule( callbacks ) {}
 
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 
-	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > createThumbnailRaw(
+	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > render(
 		idhan::ModuleCallData& data,
 		std::size_t width,
-		std::size_t height ) override;
+		std::size_t height,
+		idhan::ThumbnailFormat format ) override;
 
 	[[nodiscard]] std::string_view name() override { return "JPG Thumbnailer"; }
 

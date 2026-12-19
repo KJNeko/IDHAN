@@ -2,6 +2,7 @@
 #include <vips/vips.h>
 
 #include <cstddef>
+#include <limits>
 #include <mutex>
 #include <span>
 #include <unordered_set>
@@ -9,14 +10,15 @@
 
 #include "MimeIDs.hpp"
 #include "ModuleFile.hpp"
+#include "ThumbnailInfo.hpp"
 
-inline static const std::unordered_set< idhan::MimeID > VIPS_MIMES {
+inline const std::unordered_set< idhan::MimeID > VIPS_MIMES {
 	idhan::mime_ids::IMAGE_PNG,  idhan::mime_ids::IMAGE_JPEG,    idhan::mime_ids::IMAGE_WEBP,
 	idhan::mime_ids::IMAGE_AVIF, idhan::mime_ids::ANIMATION_GIF, idhan::mime_ids::ANIMATION_APNG,
 	idhan::mime_ids::IMAGE_TIFF
 };
 
-inline static const std::unordered_set< idhan::MimeID > VIPS_STATIC_IMAGE_MIMES {
+inline const std::unordered_set< idhan::MimeID > VIPS_STATIC_IMAGE_MIMES {
 	idhan::mime_ids::IMAGE_PNG,
 	idhan::mime_ids::IMAGE_JPEG,
 	idhan::mime_ids::IMAGE_WEBP,
@@ -32,7 +34,7 @@ inline std::vector< idhan::MimeID > vipsHandleable()
 class VipsModuleSource
 {
 	const idhan::ModuleFile* m_file { nullptr };
-	VipsSourceCustom* m_source { nullptr };
+	VipsSource* m_source { nullptr };
 
 	mutable std::mutex m_mutex {};
 	std::size_t m_position { 0 };
@@ -91,8 +93,17 @@ class VipsModuleSource
 
   public:
 
-	explicit VipsModuleSource( const idhan::ModuleFile& file ) : m_file( &file ), m_source( vips_source_custom_new() )
+	explicit VipsModuleSource( const idhan::ModuleFile& file ) : m_file( &file )
 	{
+		// libvips borrows the bytes. Callers finish lazy evaluation before releasing the file.
+		const auto bytes { file.mapped() };
+		if ( !bytes.empty() && bytes.size() == file.size() )
+		{
+			m_source = vips_source_new_from_memory( bytes.data(), bytes.size() );
+			return;
+		}
+
+		m_source = VIPS_SOURCE( vips_source_custom_new() );
 		if ( m_source == nullptr ) return;
 
 		g_signal_connect( m_source, "read", reinterpret_cast< GCallback >( &VipsModuleSource::onRead ), this );
@@ -111,7 +122,50 @@ class VipsModuleSource
 
 	[[nodiscard]] bool valid() const { return m_source != nullptr; }
 
-	//! The source as vips's loaders want it. VipsSourceCustom derives from VipsSource in GObject's
-	//! sense, so the base is the first member and this is what the VIPS_SOURCE macro does.
-	[[nodiscard]] VipsSource* get() const { return reinterpret_cast< VipsSource* >( m_source ); }
+	[[nodiscard]] VipsSource* get() const { return m_source; }
+
+	//! The caller must evaluate the image while the source and its file are alive.
+	[[nodiscard]] std::expected< idhan::VipsImagePtr, idhan::ModuleError > thumbnail(
+		std::size_t width,
+		std::size_t height,
+		bool force_exact = false ) const
+	{
+		using namespace idhan;
+
+		if ( width == 0 || height == 0 || width > std::numeric_limits< int >::max()
+		     || height > std::numeric_limits< int >::max() )
+			return std::unexpected( ModuleError { "Invalid thumbnail dimensions" } );
+
+		VipsImage* thumb_raw { nullptr };
+		if ( vips_thumbnail_source(
+				 get(),
+				 &thumb_raw,
+				 static_cast< int >( width ),
+				 "height",
+				 static_cast< int >( height ),
+				 "size",
+				 force_exact ? VIPS_SIZE_FORCE : VIPS_SIZE_BOTH,
+				 nullptr )
+		     != 0 )
+			return std::unexpected( ModuleError { "Failed to generate thumbnail" } );
+
+		VipsImagePtr thumb { thumb_raw };
+		if ( vips_image_get_interpretation( thumb.get() ) != VIPS_INTERPRETATION_sRGB )
+		{
+			VipsImage* srgb_raw { nullptr };
+			if ( vips_colourspace( thumb.get(), &srgb_raw, VIPS_INTERPRETATION_sRGB, nullptr ) != 0 )
+				return std::unexpected( ModuleError { "Failed to convert to sRGB" } );
+			thumb.reset( srgb_raw );
+		}
+
+		if ( vips_image_hasalpha( thumb.get() ) )
+		{
+			VipsImage* flat_raw { nullptr };
+			if ( vips_flatten( thumb.get(), &flat_raw, nullptr ) != 0 )
+				return std::unexpected( ModuleError { "Failed to flatten alpha channel" } );
+			thumb.reset( flat_raw );
+		}
+
+		return thumb;
+	}
 };

@@ -63,9 +63,10 @@ render_threads = 2
 #max_call_depth = 4
 #describe_timeout_sec = 10
 
-#[modules.IDHANVips]
-#pool_threads = 8
-#render_threads = 2
+# Process one image at a time per worker, using the render threads for that image.
+[modules.libIDHANVips]
+pool_threads = 8
+render_threads = 1
 
 #[modules.IDHANFFmpeg]
 #pool_threads = 2

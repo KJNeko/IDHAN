@@ -2,7 +2,6 @@
 
 #include <vips/vips.h>
 
-#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -77,10 +76,11 @@ std::vector< idhan::MimeID > FFMPEGThumbnailer::handleableMimes()
 	return ffmpeg_handleable_mimes;
 }
 
-std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::createThumbnailRaw(
+std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::render(
 	idhan::ModuleCallData& data,
 	std::size_t width,
-	std::size_t height )
+	std::size_t height,
+	idhan::ThumbnailFormat format )
 {
 	OpaqueInfo opaque_info { .m_file = &data.file, .m_cursor = 0 };
 
@@ -227,7 +227,7 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::cre
 		return std::unexpected( idhan::ModuleError( "Failed to allocate RGB frame buffer" ) );
 	}
 
-	sws_scale(
+	const int rows = sws_scale(
 		sws_context.get(),
 		frame->data,
 		frame->linesize,
@@ -236,39 +236,25 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::cre
 		rgb_frame->data,
 		rgb_frame->linesize );
 
-	const size_t packed_line_size = static_cast< std::size_t >( rgb_frame->width ) * 3;
-	const size_t packed_size = packed_line_size * static_cast< std::size_t >( rgb_frame->height );
-	std::vector< unsigned char > packed_data( packed_size );
+	if ( rows != rgb_frame->height ) return std::unexpected( idhan::ModuleError { "Failed to convert video frame" } );
 
-	for ( int y = 0; y < rgb_frame->height; ++y )
+	const auto row_bytes { static_cast< std::size_t >( rgb_frame->width ) * 3 };
+	const auto size { row_bytes * static_cast< std::size_t >( rgb_frame->height ) };
+	const auto stride { static_cast< std::size_t >( rgb_frame->linesize[ 0 ] ) };
+	const auto* pixels { rgb_frame->data[ 0 ] };
+	std::vector< unsigned char > packed {};
+	if ( stride != row_bytes )
 	{
-		std::memcpy(
-			packed_data.data() + ( static_cast< std::size_t >( y ) * packed_line_size ),
-			rgb_frame->data[ 0 ] + ( y * rgb_frame->linesize[ 0 ] ),
-			packed_line_size );
+		packed.resize( size );
+		for ( std::size_t row = 0; row < static_cast< std::size_t >( rgb_frame->height ); ++row )
+			std::memcpy( packed.data() + row * row_bytes, pixels + row * stride, row_bytes );
+		pixels = packed.data();
 	}
 
-	idhan::VipsImagePtr image { vips_image_new_from_memory(
-		packed_data.data(), packed_size, rgb_frame->width, rgb_frame->height, 3, VIPS_FORMAT_UCHAR ) };
+	idhan::VipsImagePtr image {
+		vips_image_new_from_memory( pixels, size, rgb_frame->width, rgb_frame->height, 3, VIPS_FORMAT_UCHAR )
+	};
 	if ( !image ) return std::unexpected( idhan::ModuleError( "Failed to create image from frame" ) );
 
-	const float source_aspect { static_cast< float >( rgb_frame->width ) / static_cast< float >( rgb_frame->height ) };
-	const float target_aspect { static_cast< float >( width ) / static_cast< float >( height ) };
-
-	if ( target_aspect > source_aspect )
-		width = static_cast< std::size_t >( static_cast< float >( height ) * source_aspect );
-	else
-		height = static_cast< std::size_t >( static_cast< float >( width ) / source_aspect );
-
-	VipsImage* resized_raw { nullptr };
-	if ( vips_resize(
-			 image.get(),
-			 &resized_raw,
-			 static_cast< double >( width ) / static_cast< double >( vips_image_get_width( image.get() ) ),
-			 nullptr )
-	     != 0 )
-		return std::unexpected( idhan::ModuleError( "Failed to resize frame image" ) );
-	idhan::VipsImagePtr resized { resized_raw };
-
-	return idhan::ThumbnailInfo { std::move( resized ) };
+	return resizeRgb( image.get(), width, height, format );
 }

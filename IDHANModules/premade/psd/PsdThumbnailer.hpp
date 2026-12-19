@@ -1,13 +1,13 @@
 #pragma once
 #include "ThumbnailerModule.hpp"
 
-class PsdThumbnailer final : public idhan::ThumbnailerModuleI
+class PsdThumbnailer final : public idhan::VipsThumbnailerModule
 {
   public:
 
 	PsdThumbnailer() = delete;
 
-	PsdThumbnailer( idhan::ModuleCallbacks callbacks ) : ThumbnailerModuleI( callbacks ) {}
+	PsdThumbnailer( idhan::ModuleCallbacks callbacks ) : VipsThumbnailerModule( callbacks ) {}
 
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 
@@ -21,8 +21,9 @@ class PsdThumbnailer final : public idhan::ThumbnailerModuleI
 	//! Composites through vips, so this worker pays VIPS_INIT
 	[[nodiscard]] idhan::ModuleResidency residency() override { return idhan::ModuleResidency::PERSISTENT; }
 
-	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > createThumbnailRaw(
+	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > render(
 		idhan::ModuleCallData& data,
 		std::size_t width,
-		std::size_t height ) override;
+		std::size_t height,
+		idhan::ThumbnailFormat format ) override;
 };
