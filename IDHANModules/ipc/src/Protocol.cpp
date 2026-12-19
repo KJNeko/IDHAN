@@ -1,6 +1,7 @@
 #include "ipc/Protocol.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <exception>
 #include <format>
 #include <optional>
@@ -214,7 +215,10 @@ std::expected< ManifestEntry, std::string > manifestEntryFromJson( const Json::V
 	ManifestEntry entry {};
 	entry.index = json[ field::INDEX ].asUInt64();
 	entry.name = json[ field::NAME ].asString();
-	entry.type = static_cast< ModuleType >( json[ field::TYPE ].asUInt() );
+	const auto raw_type { json[ field::TYPE ].asUInt() };
+	if ( !std::has_single_bit( raw_type ) || raw_type > std::numeric_limits< ModuleType >::max() )
+		return std::unexpected( "manifest must declare exactly one module interface" );
+	entry.type = static_cast< ModuleType >( raw_type );
 	entry.version = moduleVersionFromJson( json[ field::VERSION ] );
 	entry.thread_safe = json[ field::THREAD_SAFE ].asBool();
 	entry.residency = *residency;

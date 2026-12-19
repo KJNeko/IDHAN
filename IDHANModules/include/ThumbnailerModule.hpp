@@ -32,6 +32,6 @@ class FGL_EXPORT ThumbnailerModuleI : public ModuleBase
 		std::size_t width,
 		std::size_t height );
 
-	ModuleType type() override;
+	ModuleType type() final;
 };
 } // namespace idhan

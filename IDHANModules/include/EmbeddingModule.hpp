@@ -58,7 +58,7 @@ class FGL_EXPORT EmbeddingModuleI : public ModuleBase
 		return std::unexpected( ModuleError { "this model has no text encoder" } );
 	}
 
-	ModuleType type() override;
+	ModuleType type() final;
 };
 
 } // namespace idhan
