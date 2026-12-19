@@ -21,8 +21,6 @@ class ModuleLibrary
 	//! inside the mapped image. The destructor and move assignment clear this before dlclose.
 	std::vector< std::shared_ptr< IDHANModule > > m_modules {};
 
-	ModuleLibrary( void* handle, void ( *deinit )(), std::vector< std::shared_ptr< IDHANModule > > modules );
-
   public:
 
 	ModuleLibrary() = default;
