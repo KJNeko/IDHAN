@@ -27,7 +27,7 @@ namespace idhan::httpapi
 	if ( tag_ids.empty() ) tag_ids = std::move( parameters.value.tag_id );
 
 	SearchQuery query {};
-	query.setIncludeDeleted( parameters.value.include_deleted.value_or( false ) );
+	query.setIncludeDeleted( parameters.value.include_deleted.value_or( true ) );
 	query.addPositiveTags( tag_ids );
 
 	if ( parameters.value.by )
@@ -96,7 +96,7 @@ struct SplitTags
 		if ( !root.is_object() ) co_return http::Response::error( 400, "Request body must be a JSON object" );
 
 		SearchQuery query {};
-		bool include_deleted {};
+		bool include_deleted { true };
 		const auto include_deleted_error { root[ "include_deleted" ].get( include_deleted ) };
 		if ( include_deleted_error != simdjson::SUCCESS && include_deleted_error != simdjson::NO_SUCH_FIELD )
 			co_return http::Response::error( 400, "'include_deleted' must be a boolean" );

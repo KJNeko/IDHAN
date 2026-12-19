@@ -17,7 +17,7 @@ $$
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO other;
-        partition_name := 'flattened_tag_aliases_domain_' || d;
+        partition_name := 'active_tag_mappings_domain_' || d;
         ASSERT (SELECT relkind = 'r' FROM pg_class WHERE oid = partition_name::regclass);
         SELECT array_agg(tag_id ORDER BY subtag_text)
         INTO ids
@@ -36,31 +36,39 @@ $$
         FROM flattened_tag_aliases
         WHERE tag_domain_id = d;
         ASSERT pairs = ARRAY [[ids[1],ids[3]],[ids[2],ids[3]]];
-        SELECT ctid
+        SELECT a.ctid
         INTO STRICT untouched
-        FROM flattened_tag_aliases
-        WHERE tag_domain_id = other
-          AND source_tag_id = ids[1]
-          AND ideal_id = ids[5];
+        FROM program_aliases a
+                 JOIN domain_programs p
+                      ON a.program_id = p.local_program
+        WHERE p.tag_domain_id = other
+          AND a.src = ids[1]
+          AND a.ideal = ids[5];
 
         UPDATE tag_domain_aliases SET target_tag_id=ids[5] WHERE tag_domain_id = d AND source_tag_id = ids[2];
         ASSERT (SELECT ideal_id = ids[5] FROM flattened_tag_aliases WHERE tag_domain_id = d AND source_tag_id = ids[1]);
         DELETE FROM tag_domain_aliases WHERE tag_domain_id = d AND source_tag_id = ids[2];
         ASSERT (SELECT ideal_id = ids[2] FROM flattened_tag_aliases WHERE tag_domain_id = d);
 
-        -- Keep A → B when B → E → F → B is muted. Break the cycle by moving F → B.
-        UPDATE tag_domains SET mute_tag_cycles= true WHERE tag_domain_id = d;
-        INSERT INTO tag_domain_aliases VALUES (d, ids[2], ids[5]), (d, ids[5], ids[6]), (d, ids[6], ids[2]);
+        BEGIN
+            INSERT INTO tag_domain_aliases VALUES (d, ids[2], ids[5]), (d, ids[5], ids[6]), (d, ids[6], ids[2]);
+            RAISE EXCEPTION 'Invalid cycle accepted';
+        EXCEPTION
+            WHEN raise_exception THEN
+                IF SQLERRM NOT LIKE 'Cycle detected%' THEN RAISE; END IF;
+        END;
         ASSERT (SELECT source_tag_id = ids[1] AND ideal_id = ids[2] FROM flattened_tag_aliases WHERE tag_domain_id = d);
-        UPDATE tag_domain_aliases SET tag_domain_id=other WHERE tag_domain_id = d AND source_tag_id = ids[6];
+        INSERT INTO tag_domain_aliases VALUES (d, ids[2], ids[5]), (d, ids[5], ids[6]), (other, ids[6], ids[2]);
         ASSERT (SELECT count(*) FROM flattened_tag_aliases WHERE tag_domain_id = d AND ideal_id = ids[6]) = 3;
         ASSERT (SELECT ideal_id = ids[2]
                 FROM flattened_tag_aliases
                 WHERE tag_domain_id = other AND source_tag_id = ids[6]);
-        ASSERT (SELECT ctid = untouched
-                FROM flattened_tag_aliases
-                WHERE tag_domain_id = other AND source_tag_id = ids[1]);
-
+        ASSERT (SELECT a.ctid = untouched
+                FROM program_aliases a
+                         JOIN domain_programs p
+                              ON a.program_id = p.local_program
+                WHERE p.tag_domain_id = other
+                  AND a.src = ids[1]);
         -- Removing multiple links together must repair all incoming paths.
         DELETE FROM tag_domain_aliases WHERE tag_domain_id = d AND source_tag_id IN (ids[2], ids[5]);
         ASSERT (SELECT ideal_id = ids[2] FROM flattened_tag_aliases WHERE tag_domain_id = d);
@@ -71,7 +79,7 @@ $$
 
         DELETE FROM tag_domains WHERE tag_domain_id = d;
         ASSERT to_regclass(partition_name) IS NULL;
-        ASSERT to_regclass('flattened_tag_aliases_domain_' || other) IS NOT NULL;
+        ASSERT to_regclass('active_tag_mappings_domain_' || other) IS NOT NULL;
     END;
 $$;
 ROLLBACK;

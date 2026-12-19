@@ -1,8 +1,54 @@
 # How tag relationships work
 
 A record tagged `ahri` can also appear under `copyright:league of legends`. The record keeps the **stored tags** you
-assigned. The **active tags** are what you see after the rules in that tag
-domain apply. The examples below illustrate the proposed behavior using sample rules.
+assigned. The **active tags** are what you see after the domain rules and
+then the domain's applied relationship sets run.
+
+## Managing relationship sets
+
+Each domain finishes its own aliases, parents and suppressions first. Its
+visible tags become independent inputs to the merged sets. For example, if
+a domain adds a parent, suppressing the child in a set leaves that parent
+intact. A set can also reverse a domain alias. Two sets that reverse each
+other's aliases cannot be applied together.
+
+Use the native API with your usual authentication header. The IDs below
+are examples. Use the IDs returned by your server.
+
+| Request                                        | JSON body or result                                          |
+|------------------------------------------------|--------------------------------------------------------------|
+| `GET /tags/relationships/sets`                 | Lists all sets                                               |
+| `GET /tags/relationships/sets?tag_domain_id=7` | Marks the domain's saved selection with `applied`            |
+| `POST /tags/relationships/sets/create`         | `{"name":"Ratings"}` returns `set_id` and `name`             |
+| `POST /tags/relationships/sets/2/rename`       | `{"name":"Shared ratings"}`                                  |
+| `POST /tags/domain/7/sets/add`                 | `{"set_ids":[2,3]}` keeps any other sets already applied     |
+| `POST /tags/domain/7/sets/remove`              | `{"set_ids":[2]}` detaches the set and preserves its rules   |
+| `DELETE /tags/relationships/sets/2/delete`     | Deletes the set and its rules once detached from all domains |
+
+Adding and removing accepts 1–128 IDs per request. Repeating an assignment
+or removal is harmless. The server checks the whole batch and publishes
+the result before success. An unknown ID returns 404. A cycle, competing
+alias targets across sets, a duplicate set name or deletion of an applied
+set returns 409. A rejected batch leaves the previous selection intact.
+
+## Editing rules
+
+Use exactly one query parameter on each rule edit. Use `?tag_domain_id=7`
+for a domain correction or `?set_id=2` to edit a shared set for **every
+domain using it**. Send a JSON array and use `remove` in place of `create`
+to remove those exact pairs.
+
+| Request                               | Example body                        | Effect                                                       |
+|---------------------------------------|-------------------------------------|--------------------------------------------------------------|
+| `POST /tags/alias/create?set_id=2`    | `[{"aliased_id":10,"alias_id":11}]` | 10 resolves to 11, replacing any previous target in this set |
+| `POST /tags/parents/create?set_id=2`  | `[{"child_id":11,"parent_id":12}]`  | 11 adds 12                                                   |
+| `POST /tags/siblings/create?set_id=2` | `[{"older_id":11,"younger_id":13}]` | 11 suppresses 13                                             |
+
+Read one set's direct rules with `GET /tags/relationships/sets/2/tags/11`.
+`GET /tags/7/11/relationships` includes the domain and applied sets by
+default. Add `?domain_only=true` to see only local rules. To try a selection
+without saving it, use `GET /tags/relationships/preview?tag_domain_id=7&tag_ids=11&set_ids=2&set_ids=3`.
+Omit `set_ids` from a preview to test only the domain.
 
 ## Reading the diagrams
 

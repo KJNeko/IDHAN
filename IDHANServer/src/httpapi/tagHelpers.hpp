@@ -51,8 +51,9 @@ struct TagDomainCreation
 
 [[nodiscard]] runtime::Task< std::vector< TagDomainInfo > > listTagDomains( db::DBContext& db );
 
-[[nodiscard]] runtime::Task< std::expected< void, http::Response > > validateRelationshipIds(
-	TagDomainID tag_domain_id,
+[[nodiscard]] runtime::Task<> lockSetEdit( db::DBTransaction& tx );
+
+[[nodiscard]] runtime::Task< std::expected< void, http::Response > > validateRelationshipTags(
 	std::vector< TagID > tag_ids,
 	db::DBContext& db );
 

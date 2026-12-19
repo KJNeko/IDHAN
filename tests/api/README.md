@@ -155,16 +155,16 @@ cleanup. The script rolls back its rows.
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/active_tag_mappings.sql
 ```
 
-Verify domain and set ownership, AGE edge updates, subscriber invalidation and
+Verify domain and set ownership, AGE edge updates, set assignments and
 graph cleanup with the following command. It rolls back the test data.
 
 ```sh
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_graphs.sql
 ```
 
-Run the effective graph checks on a disposable database with no outstanding
-merge jobs. They exercise alias precedence, transitive rules, cycle handling,
-Cypher reads and recovery after a queued merge fails. The domain alias checks
+Run the graph checks on a disposable database. They exercise strict merge
+validation, domain boundaries, shared compilation and immediate publication.
+The domain alias checks
 cover synchronous chain edits, cycle changes and domain moves. The aliased
 mapping checks cover duplicate support, late file imports and set isolation.
 The normalized rule checks cover both endpoints, duplicate rules, mixed
@@ -189,7 +189,38 @@ docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d i
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_sequences.sql
 ```
 
-## Alias-first benchmark
+## Two-stage validation
+
+Check that downstream changes never write to the alias cache or update
+mapping ideals, even when a statement would affect zero rows.
+
+```sh
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/incremental_rules.sql
+```
+
+Generate three reproducible edit histories and compare the incremental SQL
+logic with a Python topological evaluator after each edit. The fixture rolls
+back its writes.
+
+```sh
+.venv/bin/python tests/api/tag_history.py | docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test
+```
+
+Run the acceptance workload only against a local PTR clone with the matching
+domain and tag IDs. Supply IDHAN_TEST_API_KEY when authentication is enabled.
+
+```sh
+PYTHONPATH=tests/api .venv/bin/python tests/api/benchmarks/relationship_search.py --url http://127.0.0.1:16609
+```
+
+The test checks 30 complete responses per case after a warm-up and reports
+nearest-rank p95 including HTTP transfer. The separate query timing is the
+server-reported median. A 500 ms p95 or higher fails the check.
+
+## Historical single-stage alias benchmark
+
+This older experiment merges the direct source edges in one pass and cannot
+serve as a correctness oracle for the two-stage pipeline.
 
 Run these commands in one fresh psql session from the repository root.
 Use record IDs from the database being tested.

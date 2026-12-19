@@ -71,13 +71,37 @@ export interface TagDomain {
 	domain_name: string;
 }
 
-export interface RelationshipSet {
+export interface NamedRelationshipSet {
 	set_id: number;
 	name: string;
+}
+
+export interface RelationshipSet extends NamedRelationshipSet {
+	applied?: boolean;
+	/** @deprecated Use applied on servers that support set management. */
 	subscribed: boolean;
 }
 
+export type RelationshipOwner =
+	| { tag_domain_id: TagDomainID; set_id?: never }
+	| { set_id: number; tag_domain_id?: never };
+
+export type RelationshipEdit =
+	| { kind: 'alias'; pairs: { aliased_id: TagID; alias_id: TagID }[] }
+	| { kind: 'parents'; pairs: { child_id: TagID; parent_id: TagID }[] }
+	| { kind: 'siblings'; pairs: { older_id: TagID; younger_id: TagID }[] };
+
+export interface DirectTagRelationships {
+	parents: TagID[];
+	children: TagID[];
+	older_siblings: TagID[];
+	younger_siblings: TagID[];
+	aliases: TagID[];
+	aliased: TagID[];
+}
+
 export interface RelationshipStep {
+	stage?: 'domain' | 'sets';
 	kind: 'alias' | 'parent' | 'suppresses' | 'visible' | 'removed';
 	tag_id: TagID;
 	tag_text: string;

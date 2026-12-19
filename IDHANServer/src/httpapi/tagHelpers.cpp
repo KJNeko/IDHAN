@@ -138,23 +138,17 @@ runtime::Task< std::vector< TagDomainInfo > > listTagDomains( db::DBContext& db 
 	co_return domains;
 }
 
-runtime::Task< std::expected< void, http::Response > > validateRelationshipIds(
-	const TagDomainID tag_domain_id,
+// Acquire the same transaction lock as lock_set_edit() before checking
+// membership. Concurrent assignments and deletion must see each other's commits.
+runtime::Task<> lockSetEdit( db::DBTransaction& tx )
+{
+	co_await tx.query( "SELECT pg_advisory_xact_lock('tag_relationship_sets'::regclass::oid::bigint)" ).result();
+}
+
+runtime::Task< std::expected< void, http::Response > > validateRelationshipTags(
 	std::vector< TagID > tag_ids,
 	db::DBContext& db )
 {
-	if ( tag_domain_id <= 0 )
-		co_return std::unexpected( http::Response::error( 400, "tag_domain_id must be positive" ) );
-
-	for ( const auto tag_id : tag_ids )
-		if ( tag_id <= 0 )
-			co_return std::unexpected( http::Response::error( 400, "Tag IDs must be positive integers" ) );
-
-	const auto domain { co_await findTagDomain( tag_domain_id, db ) };
-	if ( !domain )
-		co_return std::unexpected(
-			http::Response::error( 404, std::format( "Tag domain {} does not exist", tag_domain_id ) ) );
-
 	deduplicateIds( tag_ids );
 	existingTags().removeKnown( tag_ids );
 	if ( tag_ids.empty() ) co_return {};

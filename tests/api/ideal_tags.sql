@@ -1,4 +1,4 @@
--- Cover nullable identities, shared rules, duplicate support and queued chains.
+-- Cover nullable identities, shared rules, duplicate support and synchronous chains.
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL search_path = idhan,public,ag_catalog;
@@ -34,13 +34,12 @@ $$
             WHEN check_violation THEN NULL;
         END;
 
-        -- Cross the asynchronous threshold, then publish a known baseline.
+        -- A large alias set is available immediately.
         INSERT INTO tag_relationship_aliases SELECT s, ids[i], ids[5008] FROM generate_series(7, 5007) i;
-        PERFORM rebuild_effective_tag_graph(d);
-        SELECT graph_name INTO graph FROM tag_graphs WHERE tag_domain_id = d AND stage = 'effective';
+        SELECT graph_name INTO graph FROM tag_graphs WHERE tag_domain_id = d AND stage = 'domain';
         INSERT INTO tag_domain_aliases VALUES (d, ids[1], ids[2]);
         ASSERT (SELECT ideal_id FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[1]) = ids[2];
-        ASSERT (SELECT tag_id FROM resolved_tag_mappings WHERE tag_domain_id = d) = ids[2];
+        ASSERT (SELECT tag_id FROM active_tag_mappings_final WHERE tag_domain_id = d) = ids[2];
         ASSERT (SELECT display_count = 1 AND storage_count = 1
                 FROM tag_counts
                 WHERE tag_domain_id = d AND tag_id = ids[2]);
@@ -56,30 +55,24 @@ $$
         DELETE FROM tag_domain_aliases WHERE tag_domain_id = d;
         ASSERT NOT EXISTS(SELECT FROM active_tag_mappings WHERE tag_domain_id = d AND ideal_id IS NOT NULL);
         ASSERT NOT EXISTS(SELECT FROM tag_counts WHERE tag_domain_id = d AND tag_id = ids[3]);
-        ASSERT (SELECT built_revision = revision FROM tag_graphs WHERE tag_domain_id = d AND stage = 'effective');
+        ASSERT (SELECT built_revision = revision FROM tag_graphs WHERE tag_domain_id = d AND stage = 'domain');
 
         INSERT INTO tag_relationship_aliases VALUES (s, ids[1], ids[3]);
-        ASSERT (SELECT ideal_id FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[1]) = ids[3];
+        ASSERT (SELECT ideal_id IS NULL FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[1]);
+        ASSERT EXISTS (SELECT FROM active_tag_mappings_final WHERE tag_domain_id = d AND tag_id = ids[3]);
         INSERT INTO tag_domain_aliases VALUES (d, ids[1], ids[4]);
         ASSERT (SELECT ideal_id FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[1]) = ids[4];
         DELETE FROM tag_domain_aliases WHERE tag_domain_id = d;
-        ASSERT (SELECT ideal_id FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[1]) = ids[3];
-
         INSERT INTO tag_relationship_aliases VALUES (s, ids[3], ids[4]);
-        PERFORM rebuild_effective_tag_graph(d);
-        ASSERT (SELECT ideal_id FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[1]) = ids[4];
         INSERT INTO tag_mappings VALUES (r, ids[3], d);
-        ASSERT (SELECT ideal_id FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[3]) = ids[4];
-        INSERT INTO tag_domain_parents VALUES (d, ids[4], ids[5]);
-        INSERT INTO tag_domain_siblings VALUES (d, ids[5], ids[2]);
-        PERFORM rebuild_effective_tag_graph(d);
-        ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM resolved_tag_mappings WHERE tag_domain_id = d) =
+        INSERT INTO tag_relationship_parents VALUES (s, ids[4], ids[5]);
+        INSERT INTO tag_relationship_siblings VALUES (s, ids[5], ids[2]);
+        ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM active_tag_mappings_final WHERE tag_domain_id = d) =
                ARRAY [ids[4],ids[5]];
         DELETE FROM tag_relationship_aliases WHERE relationship_set_id = s AND source_tag_id = ids[3];
-        PERFORM rebuild_effective_tag_graph(d);
-        ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM resolved_tag_mappings WHERE tag_domain_id = d) =
+        ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM active_tag_mappings_final WHERE tag_domain_id = d) =
                ARRAY [ids[2],ids[3]];
-        ASSERT (SELECT ideal_id IS NULL FROM active_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[3]);
+        ASSERT NOT EXISTS(SELECT FROM active_tag_mappings WHERE tag_domain_id = d AND ideal_id IS NOT NULL);
     END;
 $$;
 ROLLBACK;

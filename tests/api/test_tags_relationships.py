@@ -668,3 +668,180 @@ def test_relationship_inspection_pages(api_client, isolated_tag_domain, namespac
     assert first[-1] == second[0]
     assert [step["tag_id"] for step in first[:500] + second] == sorted(children)
     assert api_client.get(path, params={**params, "offset": -1}).status_code == 400
+
+
+def test_cross_domain_search_uses_exact_display_tags(api_client, graph, namespace):
+    other = json_response(api_client.post("/tags/domain/create", json={"name": f"api_{uuid4().hex}"}))["tag_domain_id"]
+    try:
+        graph.mapping("add", "ad")
+        graph.change("alias", "create", "ab")
+        json_response(api_client.post(f"{graph.path}/add", params={"tag_domain_id": other},
+                                      json=[graph.ids["b"], graph.ids["c"]]))
+
+        def search(tags, **options):
+            body = {"tags": [("-" if t.startswith("-") else "") + f"{namespace}:{t[-1]}" for t in tags],
+                    "tag_domains": [graph.domain, other], **options}
+            return json_response(api_client.post("/search", json=body))["record_ids"]
+
+        assert search(["b", "c"]) == [graph.record]
+        assert search(["c", "d"]) == [graph.record]
+        assert search(["c", "d"], tag_domains=[other]) == []
+        assert search(["d", "-c"]) == []
+        assert search(["a", "c"]) == []
+        assert search(["a", "c"], display="storage") == [graph.record]
+        assert search(["b", "-c"]) == []
+        assert search(["b"], tag_domains=[graph.domain]) == [graph.record]
+        assert search(["b", "c"], tag_domains=[graph.domain]) == []
+        assert search(["b", "c"], limit=1, offset=1) == []
+        assert search(["b", "c"], tag_domains=[], sort={"by": "filesize"}) == [graph.record]
+    finally:
+        json_response(api_client.delete(f"/tags/domain/{other}/delete"))
+
+
+SET_PATH = "/tags/relationships/sets"
+
+
+@pytest.fixture
+def shared_sets(api_client, isolated_tag_domain):
+    ids = []
+    try:
+        for _ in range(2):
+            name = uuid4().hex
+            row = json_response(api_client.post(f"{SET_PATH}/create", json={"name": name}))
+            ids.append(row["set_id"])
+            assert row["name"] == name
+        yield ids
+    finally:
+        if ids:
+            json_response(api_client.post(f"/tags/domain/{isolated_tag_domain}/sets/remove", json={"set_ids": ids}))
+            for i in ids:
+                json_response(api_client.delete(f"{SET_PATH}/{i}/delete"))
+
+
+def applied_sets(client, domain):
+    sets = json_response(client.get(SET_PATH, params={"tag_domain_id": domain}))
+    assert all(row["applied"] == row["subscribed"] for row in sets)
+    return {row["set_id"] for row in sets if row["applied"]}
+
+
+def test_relationship_set_management(api_client, isolated_tag_domain, shared_sets):
+    first, second = shared_sets
+    path = f"/tags/domain/{isolated_tag_domain}/sets"
+    assert not applied_sets(api_client, isolated_tag_domain)
+    name = uuid4().hex
+    renamed = json_response(api_client.post(f"{SET_PATH}/{first}/rename", json={"name": name}))
+    assert renamed == {"name": name, "set_id": first}
+    assert renamed.items() <= next(
+        row for row in json_response(api_client.get(SET_PATH)) if row["set_id"] == first).items()
+    assert api_client.post(f"{SET_PATH}/{second}/rename", json={"name": name}).status_code == 409
+    assert api_client.post(f"{SET_PATH}/create", json={"name": name}).status_code == 409
+    assert api_client.post(f"{SET_PATH}/create", json={"name": "   "}).status_code == 400
+    for ids in ([], [0], [-1], ["bad"], [first] * 129):
+        assert api_client.post(f"{path}/add", json={"set_ids": ids}).status_code == 400
+    missing = 2 ** 31 - 1
+    assert api_client.post(f"{path}/add", json={"set_ids": [first, missing]}).status_code == 404
+    assert not applied_sets(api_client, isolated_tag_domain)
+    for _ in range(2):
+        json_response(api_client.post(f"{path}/add", json={"set_ids": [first, first, second]}))
+    assert applied_sets(api_client, isolated_tag_domain) == set(shared_sets)
+    assert api_client.delete(f"{SET_PATH}/{first}/delete").status_code == 409
+    for _ in range(2):
+        json_response(api_client.post(f"{path}/remove", json={"set_ids": [first]}))
+    assert applied_sets(api_client, isolated_tag_domain) == {second}
+
+
+def set_edge(graph, owner, kind, pair, action="create"):
+    source, target, *_ = FIELDS[kind]
+    return graph.client.post(f"/tags/{kind}/{action}", params={"set_id": owner},
+                             json=[{source: graph.ids[pair[0]], target: graph.ids[pair[1]]}])
+
+
+@pytest.mark.parametrize("kind", FIELDS)
+def test_set_edge_isolation_and_validation(graph, shared_sets, kind):
+    first, other = shared_sets
+    client = graph.client
+    source, target, forward, reverse = FIELDS[kind]
+    a, b = graph.ids["a"], graph.ids["b"]
+    for params, status in [({}, 400), ({"set_id": first, "tag_domain_id": graph.domain}, 400),
+                           ({"set_id": 0}, 400), ({"set_id": 2 ** 31 - 1}, 404)]:
+        response = client.post(f"/tags/{kind}/create", params=params, json=[{source: a, target: b}])
+        assert response.status_code == status, response.text
+
+    def read(owner, tag):
+        return json_response(client.get(f"{SET_PATH}/{owner}/tags/{tag}"))
+
+    json_response(set_edge(graph, first, kind, "ab"))
+    assert read(first, a)[forward] == [b]
+    assert read(first, b)[reverse] == [a]
+    assert not read(other, a)[forward]
+    assert not relationships(client, graph.domain, a)[forward]
+    json_response(client.post(f"/tags/domain/{graph.domain}/sets/add", json={"set_ids": [first]}))
+    assert relationships(client, graph.domain, a)[forward] == [b]
+    local = json_response(client.get(f"/tags/{graph.domain}/{a}/relationships", params={"domain_only": True}))
+    assert not local[forward]
+    json_response(set_edge(graph, first, kind, "ab", "remove"))
+    assert not relationships(client, graph.domain, a)[forward]
+
+
+def test_set_assignment_and_edits_publish_or_rollback(graph, shared_sets):
+    first, second = shared_sets
+    graph.mapping("add", "ae")
+    graph.change("alias", "create", "ab")
+    json_response(set_edge(graph, first, "alias", "ba"))
+    json_response(set_edge(graph, second, "alias", "ab"))
+    path = f"/tags/domain/{graph.domain}/sets"
+
+    def visible():
+        groups = json_response(graph.client.get(graph.path + "/active"))
+        return {tag for row in groups if row["tag_domain_id"] == graph.domain for tag in row["tag_ids"]}
+
+    a, b, c, d, e = [graph.ids[t] for t in "abcde"]
+    assert graph.client.post(path + "/add", json={"set_ids": shared_sets}).status_code == 409
+    assert not applied_sets(graph.client, graph.domain)
+    assert visible() == {b, e}
+    json_response(set_edge(graph, second, "alias", "ab", "remove"))
+    json_response(set_edge(graph, second, "parents", "ac"))
+    json_response(graph.client.post(path + "/add", json={"set_ids": shared_sets}))
+    assert visible() == {a, c, e}
+    assert set_edge(graph, second, "alias", "bd").status_code == 409
+    assert visible() == {a, c, e}
+    json_response(set_edge(graph, first, "siblings", "ec"))
+    assert visible() == {a, e}
+    json_response(set_edge(graph, first, "alias", "bd"))
+    assert visible() == {d, e}
+    for display, tag in (("display", d), ("storage", a)):
+        result = json_response(graph.client.post("/search", json={
+            "tag_domains": [graph.domain], "tag_ids": [tag], "display": display,
+        }))
+        assert result["record_ids"] == [graph.record]
+    json_response(graph.client.post(path + "/remove", json={"set_ids": shared_sets}))
+    graph.check_record()
+
+
+def test_concurrent_incompatible_assignments_have_one_winner(graph, shared_sets):
+    first, second = shared_sets
+    json_response(set_edge(graph, first, "alias", "ab"))
+    json_response(set_edge(graph, second, "alias", "ba"))
+
+    def apply(owner):
+        return graph.client.post(f"/tags/domain/{graph.domain}/sets/add", json={"set_ids": [owner]})
+
+    results = race(lambda: apply(first), lambda: apply(second))
+    statuses = [response.status_code for response in results]
+    assert sorted(statuses) == [200, 409], [response.text for response in results]
+    assert applied_sets(graph.client, graph.domain) == {shared_sets[statuses.index(200)]}
+
+
+def test_deleting_set_during_assignment_preserves_consistency(graph):
+    client = graph.client
+    owner = json_response(client.post(f"{SET_PATH}/create", json={"name": uuid4().hex}))["set_id"]
+    url = f"{SET_PATH}/{owner}/delete"
+    assignment = f"/tags/domain/{graph.domain}/sets"
+    body = {"set_ids": [owner]}
+    added, deleted = race(lambda: client.post(assignment + "/add", json=body), lambda: client.delete(url))
+    assert (added.status_code, deleted.status_code) in {(200, 409), (404, 200)}, (added.text, deleted.text)
+    assert (owner in applied_sets(client, graph.domain)) == (added.status_code == 200)
+    if added.status_code == 200:
+        json_response(client.post(assignment + "/remove", json=body))
+        json_response(client.delete(url))
+    assert client.delete(url).status_code == 404

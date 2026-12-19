@@ -146,154 +146,6 @@ http::HTTPTask< http::JsonResult< TagInfoResponse > > getTagInfoFromQuery(
 	co_return co_await getTagInfo( db, *tag_id, std::move( *domains ) );
 }
 
-http::HTTPTask< http::JsonResult< std::vector< RelationshipSetInfo > > > listRelationshipSets(
-	db::DBContext& db,
-	http::Query< RelationshipSetQuery > query )
-{
-	db::DBBindings bindings {};
-	bindings.bind( query.value.tag_domain_id );
-	const auto rows {
-		co_await db
-			.query(
-				R"SQL(
-			SELECT s.relationship_set_id, s.name, d.tag_domain_id IS NOT NULL
-			FROM tag_relationship_sets s LEFT JOIN tag_relationship_set_domains d
-			ON d.relationship_set_id=s.relationship_set_id AND d.tag_domain_id=$1
-			ORDER BY s.name, s.relationship_set_id
-		)SQL",
-				std::move( bindings ) )
-			.rows< Integer, std::string, bool >()
-	};
-	std::vector< RelationshipSetInfo > sets;
-	for ( const auto& [ id, name, subscribed ] : rows ) sets.push_back( { id, name, subscribed } );
-	co_return http::JsonResponse< std::vector< RelationshipSetInfo > > { std::move( sets ) };
-}
-
-http::HTTPTask< http::JsonResult< std::vector< RelationshipStep > > > previewRelationships(
-	db::DBContext& db,
-	http::Query< RelationshipPreviewQuery > query )
-{
-	const auto& input { query.value };
-	if ( input.tag_ids.empty() || input.tag_ids.size() > 64 || input.set_ids.size() > 128
-	     || ( input.inspect && input.tag_ids.size() != 1 ) )
-		co_return http::Response::error( 400, "Choose one tag to inspect or 1–64 tags to test, and at most 128 sets." );
-
-	if ( input.offset && !input.inspect )
-		co_return http::Response::error( 400, "Only direct relationship inspection supports an offset." );
-
-	db::DBBindings bindings {};
-	bindings.bind( input.tag_domain_id );
-	bindings.bind( input.tag_ids );
-	bindings.bind( input.set_ids );
-	std::string sql { "SELECT * FROM preview_tag_rules($1::smallint,$2::integer[],$3::integer[],$4::boolean)" };
-	if ( input.offset )
-	{
-		// Continue in the same stable order as the first page from preview_tag_rules.
-		bindings.bind( input.offset );
-		sql = R"SQL(
-			SELECT r.kind,r.src,a.tag_text,r.dst,b.tag_text,r.set_id
-			FROM (
-				SELECT * FROM tag_rule_sources
-				WHERE (tag_domain_id=$1 OR set_id=ANY($3::integer[]))
-				  AND (src=($2::integer[])[1] OR dst=($2::integer[])[1])
-				ORDER BY kind,set_id,src,dst LIMIT 501 OFFSET $4::integer
-			) r JOIN tags a ON a.tag_id=r.src JOIN tags b ON b.tag_id=r.dst
-			ORDER BY r.kind,r.set_id,r.src,r.dst
-		)SQL";
-	}
-	else
-		bindings.bind( input.inspect );
-
-	try
-	{
-		auto transaction { co_await db.transaction() };
-		co_await transaction.query( "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" ).result();
-		co_await transaction.query( "SET LOCAL statement_timeout = '30s'" ).result();
-		const auto rows { co_await transaction.query( std::move( sql ), std::move( bindings ) )
-		                      .rows< std::string, TagID, std::string, TagID, std::string, Integer >() };
-		co_await transaction.rollback();
-
-		std::vector< RelationshipStep > steps;
-		for ( const auto& [ kind, id, text, related_id, related_text, set_id ] : rows )
-			steps.push_back( { kind, id, text, related_id, related_text, set_id } );
-		co_return http::JsonResponse< std::vector< RelationshipStep > > { std::move( steps ) };
-	}
-	catch ( const std::exception& e )
-	{
-		const std::string_view detail { e.what() };
-		if ( detail.contains( "Unknown preview input" ) )
-			co_return http::Response::error( 404, "A selected domain, tag or relationship set no longer exists." );
-		for ( const auto prefix : { "Cycle detected", "Conflicting alias targets" } )
-		{
-			const auto start { detail.find( prefix ) };
-			if ( start != std::string_view::npos )
-				co_return http::Response::error(
-					409, std::string { detail.substr( start, detail.find( '\n', start ) - start ) } );
-		}
-		throw;
-	}
-}
-
-http::HTTPTask< http::JsonResult< TagRelationshipsResponse > > getTagRelationships(
-	db::DBContext& db,
-	http::RequestContext context )
-{
-	const auto domain_id_e { context.parameters().scalar< TagDomainID >( "domain_id" ) };
-	if ( !domain_id_e ) co_return http::Response::error( 400, domain_id_e.error().message );
-	const auto tag_id_e { context.parameters().scalar< TagID >( "tag_id" ) };
-	if ( !tag_id_e ) co_return http::Response::error( 400, tag_id_e.error().message );
-
-	db::DBBindings bindings {};
-	bindings.bind( *tag_id_e );
-	bindings.bind( *domain_id_e );
-
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-				SELECT 'parent' AS relation, parent_id AS tag_id
-				FROM tag_parents WHERE child_id = $1 AND tag_domain_id = $2
-				UNION ALL
-				SELECT 'child', child_id
-				FROM tag_parents WHERE parent_id = $1 AND tag_domain_id = $2
-				UNION ALL
-				SELECT 'older', older_id
-				FROM tag_siblings WHERE younger_id = $1 AND tag_domain_id = $2
-				UNION ALL
-				SELECT 'younger', younger_id
-				FROM tag_siblings WHERE older_id = $1 AND tag_domain_id = $2
-				UNION ALL
-				SELECT 'alias', alias_id
-				FROM tag_aliases WHERE aliased_id = $1 AND tag_domain_id = $2
-				UNION ALL
-				SELECT 'aliased', aliased_id
-				FROM tag_aliases WHERE alias_id = $1 AND tag_domain_id = $2
-			)SQL",
-				std::move( bindings ) )
-			.rows< std::string, TagID >()
-	};
-
-	TagRelationshipsResponse response {};
-	for ( const auto& [ relation, id ] : rows )
-	{
-		if ( relation == "parent" )
-			response.parents.push_back( id );
-		else if ( relation == "child" )
-			response.children.push_back( id );
-		else if ( relation == "older" )
-			response.older_siblings.push_back( id );
-		else if ( relation == "younger" )
-			response.younger_siblings.push_back( id );
-		else if ( relation == "alias" )
-			response.aliases.push_back( id );
-		else if ( relation == "aliased" )
-			response.aliased.push_back( id );
-	}
-
-	co_return http::JsonResponse< TagRelationshipsResponse > { std::move( response ) };
-}
-
 http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags(
 	db::DBContext& db,
 	http::Query< TagSearchParameters > query )
@@ -307,17 +159,17 @@ http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags(
 
 	const auto rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					SELECT tag_id
 					FROM tags
 					WHERE tag_text = fold_tag_text($1)
 					ORDER BY tag_id
 					LIMIT 1
 				)SQL",
-					 std::move( bindings ) )
-				 .rows< TagID >()
+				std::move( bindings ) )
+			.rows< TagID >()
 	};
 
 	if ( !rows.empty() )
@@ -344,7 +196,7 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 	const std::string real_search_value { is_negative ? search_value.substr( 1 ) : search_value };
 	const auto wrapped_search_value { format_ns::format( "%{}%", real_search_value ) };
 
-	constexpr std::string_view query{
+	constexpr std::string_view query {
 		//language=postgresql
 		R"SQL(
 			WITH matches AS (
@@ -580,15 +432,15 @@ http::HTTPTask< http::JsonResult< DeletedTagDomainResponse > > deleteTagDomain(
 
 	const auto rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					DELETE FROM tag_domains
 					WHERE tag_domain_id = $1
 					RETURNING tag_domain_id
 				)SQL",
-					 std::move( bindings ) )
-				 .rows< TagDomainID >()
+				std::move( bindings ) )
+			.rows< TagDomainID >()
 	};
 
 	if ( rows.empty() )
@@ -596,279 +448,6 @@ http::HTTPTask< http::JsonResult< DeletedTagDomainResponse > > deleteTagDomain(
 
 	db::cache::tagDomains().erase( *tag_domain_id_e );
 	co_return http::JsonResponse< DeletedTagDomainResponse > { { std::get< 0 >( rows.row( 0 ) ) } };
-}
-
-struct RelationshipPairs
-{
-	std::vector< TagID > first_ids;
-	std::vector< TagID > second_ids;
-};
-
-[[nodiscard]] static std::expected< RelationshipPairs, http::Response > parseRelationshipPairs(
-	http::RequestContext& context,
-	const std::string_view a_key,
-	const std::string_view b_key,
-	const std::string_view create_action = {} )
-{
-	auto body { readValidatedJsonBody( context ) };
-	if ( !body ) return std::unexpected( std::move( body.error() ) );
-
-	simdjson::dom::parser parser;
-	simdjson::dom::array items {};
-	try
-	{
-		if ( parser.parse( body->data(), body->size() ).get( items ) != simdjson::SUCCESS )
-			return std::unexpected( http::Response::error( 400, "Invalid json object. Expected array as root item" ) );
-	}
-	catch ( const simdjson::simdjson_error& e )
-	{
-		return std::unexpected( http::Response::error( 400, e.what() ) );
-	}
-
-	RelationshipPairs pairs;
-	pairs.first_ids.reserve( items.size() );
-	pairs.second_ids.reserve( items.size() );
-
-	for ( const simdjson::dom::element item : items )
-	{
-		std::int64_t a {}, b {};
-		if ( item[ a_key ].get( a ) != simdjson::SUCCESS )
-			return std::unexpected(
-				http::Response::error( 400, std::format( "Invalid {} item: Must be in TagID form", a_key ) ) );
-		if ( item[ b_key ].get( b ) != simdjson::SUCCESS )
-			return std::unexpected(
-				http::Response::error( 400, std::format( "Invalid {} item: Must be in TagID form", b_key ) ) );
-
-		auto a_id { positiveId< TagID >( a, a_key ) };
-		if ( !a_id ) return std::unexpected( std::move( a_id.error() ) );
-
-		auto b_id { positiveId< TagID >( b, b_key ) };
-		if ( !b_id ) return std::unexpected( std::move( b_id.error() ) );
-
-		if ( !create_action.empty() && *a_id == *b_id )
-			return std::unexpected(
-				http::Response::error(
-					400, std::format( "Cannot {} a tag to itself {} == {}", create_action, *a_id, *b_id ) ) );
-
-		pairs.first_ids.push_back( *a_id );
-		pairs.second_ids.push_back( *b_id );
-	}
-
-	return pairs;
-}
-
-static runtime::Task<> writeRelationshipPairs(
-	db::DBContext& db,
-	const TagDomainID tag_domain_id,
-	const RelationshipPairs& pairs,
-	std::string sql )
-{
-	auto transaction { co_await db.transaction() };
-	db::DBBindings bindings {};
-	bindings.bind( tag_domain_id );
-	bindings.bind( pairs.first_ids );
-	bindings.bind( pairs.second_ids );
-	co_await transaction.query( std::move( sql ), std::move( bindings ) ).result();
-	co_await transaction.commit();
-}
-
-static http::HTTPTask< http::JsonResult< TagUpdateResponse > > createRelationshipPairs(
-	db::DBContext& db,
-	http::RequestContext context,
-	const TagDomainID tag_domain_id,
-	const std::string_view a_key,
-	const std::string_view b_key,
-	std::string insert_sql,
-	const std::string_view action )
-{
-	auto pairs { parseRelationshipPairs( context, a_key, b_key, action ) };
-	if ( !pairs ) co_return std::move( pairs.error() );
-
-	std::vector< TagID > referenced_tags;
-	referenced_tags.reserve( pairs->first_ids.size() * 2 );
-	referenced_tags.append_range( pairs->first_ids );
-	referenced_tags.append_range( pairs->second_ids );
-
-	auto validation { co_await validateRelationshipIds( tag_domain_id, std::move( referenced_tags ), db ) };
-	if ( !validation ) co_return std::move( validation.error() );
-
-	try
-	{
-		co_await writeRelationshipPairs( db, tag_domain_id, *pairs, std::move( insert_sql ) );
-	}
-	catch ( const std::exception& e )
-	{
-		const std::string_view message { e.what() };
-		const auto kind { action == "alias" ? "aliases" : std::format( "{}s", action ) };
-		if ( message.contains( "Cycle detected" ) || message.contains( "Conflicting alias targets" ) )
-		{
-			log::warn( "Rejected {} batch ({} pairs) | {}", kind, pairs->first_ids.size(), message );
-			co_return http::Response::error( 409, std::format( "Error adding {}: {}", kind, message ) );
-		}
-
-		co_return http::Response::error( 500, std::format( "Error adding {}: {}", kind, message ) );
-	}
-
-	co_return http::JsonResponse< TagUpdateResponse > {};
-}
-
-static http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeRelationshipPairs(
-	db::DBContext& db,
-	http::RequestContext context,
-	const TagDomainID tag_domain_id,
-	const std::string_view a_key,
-	const std::string_view b_key,
-	std::string delete_sql )
-{
-	auto pairs { parseRelationshipPairs( context, a_key, b_key ) };
-	if ( !pairs ) co_return std::move( pairs.error() );
-
-	try
-	{
-		co_await writeRelationshipPairs( db, tag_domain_id, *pairs, std::move( delete_sql ) );
-	}
-	catch ( const std::exception& e )
-	{
-		if ( std::string_view { e.what() }.contains( "Cycle detected" ) )
-		{
-			log::warn(
-				"Rejected removal of {} / {} pairs ({} pairs) | {}", a_key, b_key, pairs->first_ids.size(), e.what() );
-			co_return http::Response::error( 409, e.what() );
-		}
-
-		co_return http::Response::error( 500, std::format( "Error removing relationship: {}", e.what() ) );
-	}
-
-	co_return http::JsonResponse< TagUpdateResponse > {};
-}
-
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagParents(
-	db::DBContext& db,
-	http::RequestContext context,
-	http::Query< CreateTagParentsQuery > query )
-{
-	co_return co_await createRelationshipPairs(
-		db,
-		std::move( context ),
-		query.value.tag_domain_id,
-		"parent_id",
-		"child_id",
-		//language=postgresql
-		R"SQL(
-			INSERT INTO tag_domain_parents (tag_domain_id, parent_tag_id, child_tag_id)
-			SELECT $1::smallint, p.a, p.b
-			FROM unnest($2::integer[], $3::integer[]) p(a,b)
-			ON CONFLICT DO NOTHING
-		)SQL",
-		"parent" );
-}
-
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagAliases(
-	db::DBContext& db,
-	http::RequestContext context,
-	http::Query< CreateTagAliasesQuery > query )
-{
-	co_return co_await createRelationshipPairs(
-		db,
-		std::move( context ),
-		query.value.tag_domain_id,
-		"aliased_id",
-		"alias_id",
-		//language=postgresql
-		R"SQL(
-			INSERT INTO tag_domain_aliases (tag_domain_id, source_tag_id, target_tag_id)
-			SELECT DISTINCT ON (p.a) $1::smallint, p.a, p.b
-			FROM unnest($2::integer[], $3::integer[]) WITH ORDINALITY p(a,b,ordinal)
-			ORDER BY p.a, p.ordinal DESC
-			ON CONFLICT (tag_domain_id, source_tag_id) DO UPDATE
-			    SET target_tag_id = EXCLUDED.target_tag_id
-			    WHERE tag_domain_aliases.target_tag_id <> EXCLUDED.target_tag_id
-		)SQL",
-		"alias" );
-}
-
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagSiblings(
-	db::DBContext& db,
-	http::RequestContext context,
-	http::Query< TagSiblingsQuery > query )
-{
-	co_return co_await createRelationshipPairs(
-		db,
-		std::move( context ),
-		query.value.tag_domain_id,
-		"older_id",
-		"younger_id",
-		//language=postgresql
-		R"SQL(
-			INSERT INTO tag_domain_siblings (tag_domain_id, older_id, younger_id)
-			SELECT $1::smallint, p.a, p.b
-			FROM unnest($2::integer[], $3::integer[]) p(a,b)
-			ON CONFLICT DO NOTHING
-		)SQL",
-		"sibling" );
-}
-
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagParents(
-	db::DBContext& db,
-	http::RequestContext context,
-	http::Query< RemoveTagParentsQuery > query )
-{
-	co_return co_await removeRelationshipPairs(
-		db,
-		std::move( context ),
-		query.value.tag_domain_id,
-		"parent_id",
-		"child_id",
-		//language=postgresql
-		R"SQL(
-			DELETE FROM tag_domain_parents
-			AS r USING unnest($2::integer[], $3::integer[]) p(a,b)
-			WHERE r.tag_domain_id = $1
-			    AND parent_tag_id = p.a
-			    AND child_tag_id = p.b
-		)SQL" );
-}
-
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagSiblings(
-	db::DBContext& db,
-	http::RequestContext context,
-	http::Query< TagSiblingsQuery > query )
-{
-	co_return co_await removeRelationshipPairs(
-		db,
-		std::move( context ),
-		query.value.tag_domain_id,
-		"older_id",
-		"younger_id",
-		//language=postgresql
-		R"SQL(
-			DELETE FROM tag_domain_siblings
-			AS r USING unnest($2::integer[], $3::integer[]) p(a,b)
-			WHERE r.tag_domain_id = $1
-			    AND older_id = p.a
-			    AND younger_id = p.b
-		)SQL" );
-}
-
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagAliases(
-	db::DBContext& db,
-	http::RequestContext context,
-	http::Query< RemoveTagAliasesQuery > query )
-{
-	co_return co_await removeRelationshipPairs(
-		db,
-		std::move( context ),
-		query.value.tag_domain_id,
-		"aliased_id",
-		"alias_id",
-		//language=postgresql
-		R"SQL(
-			DELETE FROM tag_domain_aliases
-			AS r USING unnest($2::integer[], $3::integer[]) p(a,b)
-			WHERE r.tag_domain_id = $1
-			    AND source_tag_id = p.a
-			    AND target_tag_id = p.b
-		)SQL" );
 }
 
 } // namespace idhan::httpapi

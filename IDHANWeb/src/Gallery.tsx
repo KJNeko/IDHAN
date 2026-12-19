@@ -110,7 +110,7 @@ export function Gallery({query, rev, sequence}: { query: string; rev: number; se
 	const [sort, order] = useState<SearchSort>('import_time');
 	const [asc, direction] = useState(false);
 	const [domain, setDomain] = useState('');
-	const [deleted, include] = useState(false);
+	const [deleted, include] = useState(true);
 	const [list, layout] = useState(true);
 	const [selected, select] = useState<number[]>([]);
 	const [offset, page] = useState(0);

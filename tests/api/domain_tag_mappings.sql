@@ -13,8 +13,8 @@ $$
         ids      integer[];
         original tid;
     BEGIN
-        INSERT INTO tag_domains(domain_name, mute_tag_cycles)
-        VALUES (gen_random_uuid()::text, true)
+        INSERT INTO tag_domains(domain_name)
+        VALUES (gen_random_uuid()::text)
         RETURNING tag_domain_id INTO d;
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO other;
         INSERT INTO records(sha256) VALUES (sha256(uuid_send(gen_random_uuid()))) RETURNING record_id INTO r;
@@ -31,7 +31,7 @@ $$
                4;
         SELECT ctid
         INTO STRICT original
-        FROM domain_tag_mappings
+        FROM resolved_tag_mappings
         WHERE tag_domain_id = d AND record_id = r AND tag_id = ids[5];
         INSERT INTO tag_domain_siblings VALUES (d, ids[5], ids[6]), (d, ids[6], ids[1]);
         ASSERT (SELECT count(*) FROM domain_tag_mappings WHERE tag_domain_id = d AND record_id = r AND suppressed) = 3;
@@ -63,10 +63,14 @@ $$
                 WHERE tag_domain_id = d AND record_id = r AND tag_id = ids[4]);
         DELETE FROM tag_domain_siblings WHERE tag_domain_id = d;
 
-        -- A cycle removes both directions. Restoring the chain also restores D.
-        INSERT INTO tag_domain_parents VALUES (d, ids[4], ids[3]);
-        ASSERT NOT EXISTS (SELECT FROM domain_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[4]);
-        DELETE FROM tag_domain_parents WHERE tag_domain_id = d AND child_tag_id = ids[4];
+        -- Reject a cycle without disturbing the existing chain.
+        BEGIN
+            INSERT INTO tag_domain_parents VALUES (d, ids[4], ids[3]);
+            RAISE EXCEPTION 'Invalid cycle accepted';
+        EXCEPTION
+            WHEN raise_exception THEN
+                IF SQLERRM NOT LIKE 'Cycle detected%' THEN RAISE; END IF;
+        END;
         ASSERT EXISTS (SELECT FROM domain_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[4] AND NOT suppressed);
         INSERT INTO tag_domain_aliases VALUES (d, ids[1], ids[7]);
         ASSERT (SELECT array_agg(tag_id ORDER BY tag_id)
@@ -74,7 +78,7 @@ $$
                 WHERE tag_domain_id = d AND record_id = r)
             = ARRAY(SELECT unnest(ARRAY [ids[7],ids[3],ids[4],ids[5]]) ORDER BY 1);
         ASSERT (SELECT ctid = original
-                FROM domain_tag_mappings
+                FROM resolved_tag_mappings
                 WHERE tag_domain_id = d AND record_id = r AND tag_id = ids[5]);
 
         -- Inherited D suppresses E. Removing the last edge keeps E in the same table.
@@ -87,7 +91,7 @@ $$
         INSERT INTO file_info(record_id, size, extension) VALUES (r, 1, 'jpg');
         ASSERT (SELECT count(*) FROM domain_tag_mappings WHERE tag_domain_id = d AND record_id = r) = 4;
         DELETE FROM tag_domains WHERE tag_domain_id = d;
-        ASSERT NOT EXISTS (SELECT FROM expanded_domain_rules WHERE tag_domain_id = d);
+        ASSERT NOT EXISTS (SELECT FROM domain_programs WHERE tag_domain_id = d);
         ASSERT (SELECT tag_domain_id = other FROM domain_tag_mappings WHERE record_id = r);
     END;
 $$;

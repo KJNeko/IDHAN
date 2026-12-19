@@ -135,7 +135,8 @@ function Comparison({selection, choose, rev, ids, visible}: InspectProps & { ids
 	const {data, error} = useLoad(JSON.stringify([selection, ids, rev]), signal =>
 		client.previewRelationships({...selection, tag_ids: ids}, signal));
 	if (!data) return <Status error={error && 'Comparison with applied sets failed. ' + error} loading/>;
-	const baseline = data.filter(s => s.kind === 'visible');
+	const appliedStage = selection.set_ids.length > 0 && data.some(s => s.stage !== undefined);
+	const baseline = data.filter(s => s.kind === 'visible' && (!appliedStage || s.stage === 'sets'));
 	const added = visible.filter(t => !baseline.some(b => b.tag_id === t.tag_id));
 	const lost = baseline.filter(b => !visible.some(t => t.tag_id === b.tag_id));
 	return <>
@@ -155,31 +156,42 @@ function Results({selection, choose, rev, ids, applied}: InspectProps & { ids: n
 	const {data, error} = useLoad(JSON.stringify([selection, ids, rev]), signal =>
 		client.previewRelationships({...selection, tag_ids: ids}, signal));
 	if (!data) return <Status error={error} loading/>;
-	const visible = data.filter(s => s.kind === 'visible');
-	const removed = data.filter(s => s.kind === 'removed');
+	const staged = selection.set_ids.length > 0 && data.some(s => s.stage !== undefined);
+	const domain = data.filter(s => s.stage === 'domain');
+	const final = staged ? data.filter(s => s.stage === 'sets') : data;
+	const visible = final.filter(s => s.kind === 'visible');
 	return <div aria-live="polite">
-		<h3>Visible tags · {visible.length}</h3>
-		<div className="row rule-visible">{visible.map(s =>
-			<button key={s.tag_id} onClick={() => choose(s)}>{s.tag_text}</button>)}</div>
+		{staged && <StageResults title="After domain rules" steps={domain} choose={choose}/>}
+		<StageResults title={staged ? 'After relationship sets' : 'Visible tags'} steps={final} choose={choose}/>
 		{selection.set_ids.join() !== applied.join() && <Comparison
             selection={{...selection, set_ids: applied}} {...{choose, rev, ids, visible}}/>}
+	</div>;
+}
+
+function StageResults({title, steps, choose}: { title: string; steps: RelationshipStep[]; choose: (t: Tag) => void }) {
+	const visible = steps.filter(s => s.kind === 'visible');
+	const removed = steps.filter(s => s.kind === 'removed');
+	return <section>
+		<h3>{title} · {visible.length}</h3>
+		<div className="row rule-visible">{visible.map(s =>
+			<button key={s.tag_id} onClick={() => choose(s)}>{s.tag_text}</button>)}</div>
 		{removed.length > 0 && <>
             <h3>Removed · {removed.length}</h3>
 			{removed.map(s => <div className="rule-removed" key={s.tag_id}>
 				<button onClick={() => choose(s)}>{s.tag_text}</button>
-				<small>{data.some(r => r.kind === 'suppresses' && r.related_id === s.tag_id)
+				<small>{steps.some(r => r.kind === 'suppresses' && r.related_id === s.tag_id)
 					? 'Suppressed' : 'No surviving child'}</small>
 			</div>)}
         </>}
 		{(['alias', 'parent', 'suppresses'] as const).map((kind, i) => {
-			const edges = data.filter(s => s.kind === kind);
+			const edges = steps.filter(s => s.kind === kind);
 			return edges.length > 0 && <section key={kind} className="rule-group">
                 <h3>{['Aliases', 'Parent candidates', 'Suppression'][i]}</h3>
 				{edges.map(s => <Edge key={s.tag_id + '-' + s.related_id} step={s} choose={choose}/>)}
             </section>;
 		})}
-		{data.length === visible.length && <p>No rules changed these tags.</p>}
-	</div>;
+		{steps.length === visible.length && <p>No rules changed these tags.</p>}
+	</section>;
 }
 
 export function Relationships({rev}: { rev: number }) {
@@ -252,7 +264,7 @@ function DomainPanel({id, name, rev, focus, choose, inputs, pinned, pin, back, c
 			throw e;
 		}
 	});
-	const applied = sets?.filter(s => s.subscribed).map(s => s.set_id) ?? [];
+	const applied = sets?.filter(s => s.applied ?? s.subscribed).map(s => s.set_id) ?? [];
 	const selected = custom === undefined ? applied : sets?.filter(s => custom.includes(s.set_id)).map(s => s.set_id) ?? [];
 	const selection = {tag_domain_id: id, set_ids: selected};
 	const ids = inputs.map(t => t.tag_id);
@@ -300,7 +312,7 @@ function DomainPanel({id, name, rev, focus, choose, inputs, pinned, pin, back, c
 					{sets.map(s => <label key={s.set_id}>
 						<input type="checkbox" checked={selected.includes(s.set_id)}
 							   onChange={e => change(e.target.checked ? [...selected, s.set_id] : selected.filter(x => x !== s.set_id))}/>
-						{s.name} {s.subscribed && <small>Applied</small>}
+						{s.name} {(s.applied ?? s.subscribed) && <small>Applied</small>}
 					</label>)}
 					{sets.length > 0 && <div className="row">
                         <button onClick={() => change()}>Reset to applied sets</button>

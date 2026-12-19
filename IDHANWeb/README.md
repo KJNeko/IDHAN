@@ -56,5 +56,8 @@ domains. Change the sets to compare a preview with the domain's applied sets. **
 domain's configuration in the tester. These choices never change saved rules.
 
 A preview accepts up to 64 tags and 128 sets. A custom selection can take
-several seconds to compile on a large domain. Previews require the updated
-server and migration `0002.0005`.
+several seconds to compile on a large domain. The two-stage tester requires migration
+`0002.0016` and the matching server. It shows visible domain tags first, then
+the outcome of the selected sets. Reversals across stages are permitted.
+Conflicts within a selection show the failing path. Search matches final
+visible tags exactly and includes missing files with file metadata by default.

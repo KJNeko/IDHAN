@@ -1,117 +1,83 @@
--- Direct relationship subscriptions, graph publication, rollback and deferred work.
+-- Both stages publish synchronously. The database should reject an entire
+-- bad merge even when no record currently uses the conflicting tags.
 \set ON_ERROR_STOP on
 BEGIN;
-SET LOCAL search_path = idhan, public, ag_catalog;
+SET LOCAL search_path = idhan,public,ag_catalog;
 SET LOCAL plpgsql.check_asserts = on;
-SET LOCAL jit = off;
 DO
 $$
     DECLARE
-        d                 smallint;
-        s                 integer;
-        conflicting       integer;
-        ids               integer[];
-        before_revision   bigint;
-        graph_name_in_use name;
-        matches           integer;
+        d        smallint;
+        other    smallint;
+        s        integer;
+        t        integer;
+        r        integer;
+        ids      integer[];
+        program  integer;
+        baseline tid;
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
+        INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO other;
         INSERT INTO tag_relationship_sets(name) VALUES (gen_random_uuid()::text) RETURNING relationship_set_id INTO s;
-        INSERT INTO tag_relationship_sets(name)
-        VALUES (gen_random_uuid()::text)
-        RETURNING relationship_set_id INTO conflicting;
+        INSERT INTO tag_relationship_sets(name) VALUES (gen_random_uuid()::text) RETURNING relationship_set_id INTO t;
+        INSERT INTO records(sha256) VALUES (sha256(uuid_send(gen_random_uuid()))) RETURNING record_id INTO r;
+        INSERT INTO file_info(record_id, size, extension) VALUES (r, 100, 'jpg');
         SELECT array_agg(tag_id ORDER BY subtag_text)
         INTO ids
         FROM createbatchtags(array_fill('effective'::text, ARRAY [8]), ARRAY ['a','b','c','d','e','f','g','h']);
+        INSERT INTO tag_mappings VALUES (r, ids[1], d), (r, ids[7], d), (r, ids[2], other);
         INSERT INTO tag_domain_aliases VALUES (d, ids[1], ids[2]);
-        -- The domain's a -> b wins over the set's a -> h, then b -> c -> d applies.
-        INSERT INTO tag_relationship_aliases VALUES (s, ids[1], ids[8]), (s, ids[2], ids[3]), (s, ids[3], ids[4]);
-        INSERT INTO tag_relationship_parents VALUES (s, ids[2], ids[5]), (s, ids[5], ids[6]);
-        INSERT INTO tag_relationship_siblings VALUES (s, ids[6], ids[7]), (s, ids[7], ids[8]);
+        INSERT INTO tag_domain_parents VALUES (d, ids[2], ids[3]);
+        INSERT INTO tag_relationship_aliases VALUES (s, ids[2], ids[1]), (t, ids[1], ids[2]);
         INSERT INTO tag_relationship_set_domains VALUES (s, d);
-        ASSERT (SELECT count(*) FROM effective_tag_aliases WHERE tag_domain_id = d AND target_tag_id = ids[4]) = 3;
-        ASSERT EXISTS (SELECT
-                       FROM effective_tag_parents
-                       WHERE tag_domain_id = d
-                         AND child_tag_id = ids[4]
-                         AND parent_tag_id = ids[6]
-                         AND NOT is_direct);
-        ASSERT EXISTS (SELECT
-                       FROM effective_tag_siblings
-                       WHERE tag_domain_id = d AND older_id = ids[6] AND younger_id = ids[8]);
-        SELECT graph_name, built_revision
-        INTO graph_name_in_use,before_revision
-        FROM tag_graphs
-        WHERE tag_domain_id = d
-          AND stage = 'effective';
-        EXECUTE format('SELECT count(*) FROM ag_catalog.cypher(%L,$cypher$
-        MATCH (a:Tag)-[:ALIAS]->(b:Tag)-[:PARENT]->(c:Tag)
-        WHERE a.tag_id=%s AND c.tag_id=%s RETURN b.tag_id
-        $cypher$) AS r(id ag_catalog.agtype)', graph_name_in_use, ids[1], ids[6]) INTO matches;
-        ASSERT matches = 1;
-        INSERT INTO tag_relationship_aliases VALUES (conflicting, ids[2], ids[8]);
+        ASSERT EXISTS(SELECT FROM active_tag_mappings_final WHERE tag_domain_id = d AND tag_id = ids[1]);
         BEGIN
-            INSERT INTO tag_relationship_set_domains VALUES (conflicting, d);
-            RAISE EXCEPTION 'Expected conflicting shared rules to be rejected';
+            INSERT INTO tag_relationship_set_domains VALUES (t, d);
+            RAISE EXCEPTION 'Accepted opposite set aliases';
+        EXCEPTION
+            WHEN raise_exception THEN
+                IF SQLERRM NOT LIKE 'Cycle detected%domain %' THEN RAISE; END IF;
+        END;
+        ASSERT NOT EXISTS(SELECT FROM tag_relationship_set_domains WHERE tag_domain_id = d AND relationship_set_id = t);
+        UPDATE tag_relationship_aliases SET source_tag_id=ids[2], target_tag_id=ids[4] WHERE relationship_set_id = t;
+        BEGIN
+            INSERT INTO tag_relationship_set_domains VALUES (t, d);
+            RAISE EXCEPTION 'Accepted competing targets';
         EXCEPTION
             WHEN raise_exception THEN
                 IF SQLERRM NOT LIKE 'Conflicting alias targets%' THEN RAISE; END IF;
         END;
-        ASSERT (SELECT built_revision FROM tag_graphs WHERE graph_name = graph_name_in_use) = before_revision;
-        DELETE FROM tag_relationship_set_domains WHERE tag_domain_id = d;
-        ASSERT NOT EXISTS (SELECT FROM effective_tag_parents WHERE tag_domain_id = d);
-        ASSERT (SELECT target_tag_id FROM effective_tag_aliases WHERE tag_domain_id = d) = ids[2];
+        DELETE FROM tag_relationship_aliases WHERE relationship_set_id = t;
+        INSERT INTO tag_relationship_set_domains VALUES (t, d), (t, other), (s, other);
+        SELECT set_program INTO STRICT program FROM domain_programs WHERE tag_domain_id = d;
+        ASSERT (SELECT set_program = program FROM domain_programs WHERE tag_domain_id = other);
 
-        UPDATE tag_domains SET mute_tag_cycles= true WHERE tag_domain_id = d;
-        INSERT INTO tag_domain_aliases VALUES (d, ids[2], ids[1]), (d, ids[3], ids[2]);
-        ASSERT (SELECT source_tag_id FROM effective_tag_aliases WHERE tag_domain_id = d) = ids[3];
-        INSERT INTO tag_domain_parents VALUES (d, ids[4], ids[5]), (d, ids[5], ids[4]), (d, ids[6], ids[4]);
-        ASSERT (SELECT child_tag_id FROM effective_tag_parents WHERE tag_domain_id = d) = ids[6];
+        -- A set suppressing the domain child must leave its domain parent.
+        INSERT INTO tag_relationship_siblings VALUES (t, ids[7], ids[1]);
+        ASSERT NOT EXISTS(SELECT FROM active_tag_mappings_final WHERE tag_domain_id = d AND tag_id = ids[1]);
+        ASSERT EXISTS(SELECT FROM active_tag_mappings_final WHERE tag_domain_id = d AND tag_id = ids[3]);
+        ASSERT EXISTS(SELECT FROM active_tag_mappings_final WHERE tag_domain_id = other AND tag_id = ids[1]);
+        SELECT ctid INTO STRICT baseline FROM program_aliases WHERE program_id = program;
+        INSERT INTO tag_relationship_parents VALUES (t, ids[3], ids[5]), (s, ids[5], ids[6]);
+        ASSERT (SELECT ctid = baseline FROM program_aliases WHERE program_id = program);
+        ASSERT EXISTS(SELECT FROM active_tag_mappings_final WHERE tag_domain_id = d AND tag_id = ids[6]);
+        BEGIN
+            INSERT INTO tag_relationship_siblings VALUES (s, ids[6], ids[3]);
+            RAISE EXCEPTION 'Accepted a mixed set cycle';
+        EXCEPTION
+            WHEN raise_exception THEN
+                IF SQLERRM NOT LIKE 'Cycle detected%' THEN RAISE; END IF;
     END;
-$$;
+        ASSERT NOT EXISTS(SELECT FROM tag_relationship_siblings WHERE relationship_set_id = s);
+        ASSERT (SELECT count(*) FROM active_tag_mappings_final WHERE tag_domain_id = d) = 4;
 
--- Exercise the worker's queue inside this transaction so a running server
--- cannot claim this domain between assertions.
-DO
-$$
-    DECLARE
-        d         smallint;
-        ids       integer[];
-        published bigint;
-        result    text;
-    BEGIN
-        WHILE rebuild_next_tag_graph() = 'rebuilt'
-            LOOP
-                NULL;
-            END LOOP;
-        INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
-        SELECT array_agg(tag_id ORDER BY tag_id)
-        INTO ids
-        FROM createbatchtags(array_fill('queued'::text, ARRAY [5002]),
-                             ARRAY(SELECT i::text FROM generate_series(1, 5002) i));
-        INSERT INTO tag_domain_aliases SELECT d, ids[i], ids[5002] FROM generate_series(1, 5001) i;
-        ASSERT NOT EXISTS (SELECT FROM effective_tag_aliases WHERE tag_domain_id = d);
-        ASSERT rebuild_next_tag_graph() = 'rebuilt';
-        SELECT built_revision INTO published FROM tag_graphs WHERE stage = 'effective' AND tag_domain_id = d;
-        ASSERT (SELECT count(*) FROM effective_tag_aliases WHERE tag_domain_id = d) = 5001;
-
-        INSERT INTO tag_domain_aliases VALUES (d, ids[5002], ids[1]);
-        result := rebuild_next_tag_graph();
-        ASSERT result LIKE 'Failed domain %Cycle detected%', result;
-        ASSERT (SELECT built_revision = published AND failed_revision = revision
-                FROM tag_graphs
-                WHERE stage = 'effective'
-                  AND tag_domain_id = d);
-        ASSERT (SELECT count(*) FROM effective_tag_aliases WHERE tag_domain_id = d) = 5001;
-        ASSERT rebuild_next_tag_graph() = 'idle';
-
-        DELETE FROM tag_domain_aliases WHERE tag_domain_id = d AND source_tag_id = ids[5002];
-        ASSERT rebuild_next_tag_graph() = 'rebuilt';
-        ASSERT (SELECT built_revision = revision AND revision > published AND failed_revision IS NULL AND
-                       merge_error IS NULL
-                FROM tag_graphs
-                WHERE stage = 'effective'
-                  AND tag_domain_id = d);
+        -- Removing one support does not remove a rule still held by the other set.
+        INSERT INTO tag_relationship_parents VALUES (s, ids[3], ids[5]);
+        DELETE FROM tag_relationship_parents WHERE relationship_set_id = t;
+        ASSERT EXISTS(SELECT FROM active_tag_mappings_final WHERE tag_domain_id = d AND tag_id = ids[6]);
+        DELETE FROM tag_relationship_sets WHERE relationship_set_id = s;
+        ASSERT NOT EXISTS(SELECT FROM program_paths WHERE program_id = program);
+        ASSERT (SELECT count(*) FROM active_tag_mappings_final WHERE tag_domain_id = d) = 3;
     END;
 $$;
 ROLLBACK;

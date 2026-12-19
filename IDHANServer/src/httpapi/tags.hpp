@@ -73,20 +73,10 @@ struct[ [= http::SchemaName { "CreateTagDomainInput" }] ] CreateTagDomainBody
 	std::string name;
 };
 
-struct CreateTagParentsQuery
-{
-	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
-};
-
 struct[ [= http::SchemaName { "CreateTagParentInput" }] ] CreateTagParentsBodyElement
 {
 	[[= http::Minimum { 1 }]] TagID child_id;
 	[[= http::Minimum { 1 }]] TagID parent_id;
-};
-
-struct CreateTagAliasesQuery
-{
-	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
 };
 
 struct[ [= http::SchemaName { "CreateTagAliasInput" }] ] CreateTagAliasesBodyElement
@@ -95,20 +85,10 @@ struct[ [= http::SchemaName { "CreateTagAliasInput" }] ] CreateTagAliasesBodyEle
 	[[= http::Minimum { 1 }]] TagID aliased_id;
 };
 
-struct TagSiblingsQuery
-{
-	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
-};
-
 struct[ [= http::SchemaName { "TagSiblingInput" }] ] TagSiblingInput
 {
 	[[= http::Minimum { 1 }]] TagID older_id;
 	[[= http::Minimum { 1 }]] TagID younger_id;
-};
-
-struct RemoveTagParentsQuery
-{
-	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
 };
 
 struct[ [= http::SchemaName { "RemoveTagParentInput" }] ] RemoveTagParentsBodyElement
@@ -117,27 +97,50 @@ struct[ [= http::SchemaName { "RemoveTagParentInput" }] ] RemoveTagParentsBodyEl
 	[[= http::Minimum { 1 }]] TagID parent_id;
 };
 
-struct RemoveTagAliasesQuery
-{
-	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
-};
-
 struct[ [= http::SchemaName { "RemoveTagAliasInput" }] ] RemoveTagAliasesBodyElement
 {
 	[[= http::Minimum { 1 }]] TagID alias_id;
 	[[= http::Minimum { 1 }]] TagID aliased_id;
 };
 
+struct RelationshipOwner
+{
+	[[= http::Minimum { 1 }]] http::possiblyMissing< TagDomainID > tag_domain_id;
+	[[= http::Minimum { 1 }]] http::possiblyMissing< Integer > set_id;
+};
+
 struct RelationshipSetQuery
 {
-	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
+	[[= http::Minimum { 1 }]] http::possiblyMissing< TagDomainID > tag_domain_id;
+};
+
+struct DirectRelationshipsQuery
+{
+	bool domain_only { false };
+};
+
+struct RelationshipSetName
+{
+	std::string name;
+};
+
+struct RelationshipSetSelection
+{
+	[[= http::Minimum { 1 }]] std::vector< Integer > set_ids;
+};
+
+struct RelationshipSetResponse
+{
+	Integer set_id;
+	std::string name;
 };
 
 struct RelationshipSetInfo
 {
 	Integer set_id;
 	std::string name;
-	bool subscribed;
+	bool applied;
+	bool subscribed; // Legacy wire field for older clients.
 };
 
 struct RelationshipPreviewQuery
@@ -157,13 +160,77 @@ struct RelationshipStep
 	TagID related_id;
 	std::string related_text;
 	Integer set_id;
+	std::string stage;
 };
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/sets"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Description{"List shared relationship sets and the selected domain's subscriptions."}]]
+[[= http::Description{"List shared relationship sets. Supply tag_domain_id to mark applied sets. The legacy subscribed field mirrors applied."}]]
+[[= http::Output< http::ErrorResponse >{404}]]
 http::HTTPTask< http::JsonResult< std::vector< RelationshipSetInfo > > > listRelationshipSets( db::DBContext& db, http::Query< RelationshipSetQuery > query );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/relationships/sets/create"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Input< RelationshipSetName > {}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Create a named shared relationship set."}]]
+http::HTTPTask< http::JsonResult< RelationshipSetResponse > > createRelationshipSet( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/relationships/sets/{set_id}/rename"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< Integer > >{"set_id"}]]
+[[= http::Input< RelationshipSetName > {}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Rename a shared set without changing its assignments."}]]
+http::HTTPTask< http::JsonResult< RelationshipSetResponse > > renameRelationshipSet( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::DELETE, "/tags/relationships/sets/{set_id}/delete"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< Integer > >{"set_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Delete an unused set and its rules. Detach it from all domains first."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > deleteRelationshipSet( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/sets/{set_id}/tags/{tag_id}"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< Integer > >{"set_id"}]]
+[[= http::Validation< http::validation::PositiveInteger< TagID > >{"tag_id"}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Description{"Read direct relationships in one set, including sets not yet applied."}]]
+http::HTTPTask< http::JsonResult< TagRelationshipsResponse > > getSetTagRelationships( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/domain/{tag_domain_id}/sets/add"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< TagDomainID > >{"tag_domain_id"}]]
+[[= http::Input< RelationshipSetSelection > {}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Apply 1–128 set IDs together. Duplicate assignments are ignored. Invalid merges return 409 without publishing changes."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > addDomainSets( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/domain/{tag_domain_id}/sets/remove"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< TagDomainID > >{"tag_domain_id"}]]
+[[= http::Input< RelationshipSetSelection > {}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Detach 1–128 set IDs together without deleting rules. Already detached sets are ignored."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeDomainSets( db::DBContext& db, http::RequestContext context );
 // clang-format on
 
 // clang-format off
@@ -197,8 +264,8 @@ http::HTTPTask< http::JsonResult< TagInfoResponse > > getTagInfoFromQuery( db::D
 [[= http::Group{"Tags"}]]
 [[= http::Validation< http::validation::PositiveInteger< TagDomainID > >{"domain_id"}]]
 [[= http::Validation< http::validation::PositiveInteger< TagID > >{"tag_id"}]]
-[[= http::Description{"List direct parents, children, siblings, and aliases in the selected tag domain."}]]
-http::HTTPTask< http::JsonResult< TagRelationshipsResponse > > getTagRelationships( db::DBContext& db, http::RequestContext context );
+[[= http::Description{"List direct rules from the domain and its applied sets. Use domain_only=true to exclude set rules."}]]
+http::HTTPTask< http::JsonResult< TagRelationshipsResponse > > getTagRelationships( db::DBContext& db, http::RequestContext context, http::Query< DirectRelationshipsQuery > query );
 // clang-format on
 
 // clang-format off
@@ -262,57 +329,60 @@ http::HTTPTask< http::JsonResult< DeletedTagDomainResponse > > deleteTagDomain( 
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/parents/create"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< CreateTagParentsBodyElement > > {}]]
-[[= http::Output< http::ErrorResponse >{409}]]
-[[= http::Description{"Add parent/child pairs in the required tag_domain_id. Existing pairs are ignored; cycles return 409."}]]
 [[= http::Output< http::ErrorResponse >{404}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagParents( db::DBContext& db, http::RequestContext context, http::Query< CreateTagParentsQuery > query );
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Specify exactly one of tag_domain_id or set_id. Add parent/child pairs. Existing pairs are ignored; cycles return 409."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagParents( db::DBContext& db, http::RequestContext context, http::Query< RelationshipOwner > query );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/alias/create"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< CreateTagAliasesBodyElement > > {}]]
-[[= http::Output< http::ErrorResponse >{409}]]
-[[= http::Description{"Add aliased/alias pairs in the required tag_domain_id. A new target replaces the local alias. Conflicts with shared sets and cycles return 409."}]]
 [[= http::Output< http::ErrorResponse >{404}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagAliases( db::DBContext& db, http::RequestContext context, http::Query< CreateTagAliasesQuery > query );
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Specify exactly one of tag_domain_id or set_id. Add aliased/alias pairs. A new target replaces the alias in that graph. Competing targets in merged sets and cycles return 409."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagAliases( db::DBContext& db, http::RequestContext context, http::Query< RelationshipOwner > query );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/siblings/create"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< TagSiblingInput > > {}]]
-[[= http::Output< http::ErrorResponse >{409}]]
 [[= http::Output< http::ErrorResponse >{404}]]
-[[= http::Description{"Older tags suppress present younger tags transitively. Cycles return 409."}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagSiblings( db::DBContext& db, http::RequestContext context, http::Query< TagSiblingsQuery > query );
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Description{"Specify exactly one of tag_domain_id or set_id. Older tags suppress present younger tags transitively. Cycles return 409."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > createTagSiblings( db::DBContext& db, http::RequestContext context, http::Query< RelationshipOwner > query );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/parents/remove"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< RemoveTagParentsBodyElement > > {}]]
+[[= http::Output< http::ErrorResponse >{404}]]
 [[= http::Output< http::ErrorResponse >{409}]]
-[[= http::Description{"Remove parent/child pairs in the required tag_domain_id."}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagParents( db::DBContext& db, http::RequestContext context, http::Query< RemoveTagParentsQuery > query );
+[[= http::Description{"Specify exactly one of tag_domain_id or set_id. Remove parent/child pairs."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagParents( db::DBContext& db, http::RequestContext context, http::Query< RelationshipOwner > query );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/siblings/remove"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< TagSiblingInput > > {}]]
+[[= http::Output< http::ErrorResponse >{404}]]
 [[= http::Output< http::ErrorResponse >{409}]]
-[[= http::Description{"Remove direct older/younger pairs from this domain."}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagSiblings( db::DBContext& db, http::RequestContext context, http::Query< TagSiblingsQuery > query );
+[[= http::Description{"Specify exactly one of tag_domain_id or set_id. Remove direct older/younger pairs."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagSiblings( db::DBContext& db, http::RequestContext context, http::Query< RelationshipOwner > query );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/alias/remove"}]]
 [[= http::Group{"Tags"}]]
 [[= http::Input< std::vector< RemoveTagAliasesBodyElement > > {}]]
+[[= http::Output< http::ErrorResponse >{404}]]
 [[= http::Output< http::ErrorResponse >{409}]]
-[[= http::Description{"Remove aliased/alias pairs in the required tag_domain_id."}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagAliases( db::DBContext& db, http::RequestContext context, http::Query< RemoveTagAliasesQuery > query );
+[[= http::Description{"Specify exactly one of tag_domain_id or set_id. Remove aliased/alias pairs."}]]
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeTagAliases( db::DBContext& db, http::RequestContext context, http::Query< RelationshipOwner > query );
 // clang-format on
 
 } // namespace idhan::httpapi

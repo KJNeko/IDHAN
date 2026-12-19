@@ -57,7 +57,7 @@ constexpr std::string_view store_time_expr{
 constexpr std::string_view modified_times_join {
 	//language=postgresql
 	R"SQL(
-		JOIN record_modified_times rmt
+		LEFT JOIN record_modified_times rmt
 		USING (record_id)
 	)SQL"
 };
@@ -113,7 +113,7 @@ constexpr std::string_view num_tags_join {
 		        SELECT
 		            record_id,
 		            COUNT(DISTINCT tag_id) AS tag_count
-		        FROM resolved_tag_mappings
+		        FROM active_tag_mappings_final
 		    GROUP BY
 		        record_id
 		    ) ntc USING (record_id)

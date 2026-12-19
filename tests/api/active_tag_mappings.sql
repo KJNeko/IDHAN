@@ -23,65 +23,61 @@ BEGIN
     -- Map before import, including a direct write to a newly created partition.
     EXECUTE format('INSERT INTO tag_mappings_domain_%s VALUES ($1,$2,$3)', domain) USING a, ids[1], domain;
     INSERT INTO tag_mappings VALUES (a, ids[2], domain), (a, ids[1], 1);
-    ASSERT NOT EXISTS (SELECT FROM file_tag_mappings WHERE record_id = a);
     ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = a);
     INSERT INTO file_info (record_id, size, extension, cluster_id) VALUES (a, 1, 'jpg', cluster);
     -- File metadata alone makes these inputs eligible for domain processing.
-    ASSERT (SELECT count(*) FROM file_tag_mappings WHERE record_id = a) = 3;
-    ASSERT (SELECT count(*) FROM file_tag_mappings WHERE record_id = a AND tag_domain_id = domain) = 2;
+    ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = a) = 3;
+    ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = a AND tag_domain_id = domain) = 2;
     SELECT ctid
     INTO STRICT cached_row
-    FROM file_tag_mappings
+    FROM active_tag_mappings
     WHERE record_id = a
       AND tag_domain_id = domain
       AND tag_id = ids[1];
-    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = a);
     UPDATE file_info SET cluster_store_time = now() WHERE record_id = a;
     ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = a) = 3;
 
     UPDATE file_info SET cluster_store_time = NULL WHERE record_id = a;
-    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = a);
+    ASSERT (SELECT count(*) FROM active_tag_mappings_final WHERE record_id = a) = 3;
     UPDATE file_info SET cluster_store_time = now() WHERE record_id = a;
     ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = a) = 3;
     UPDATE file_info SET cluster_id = NULL WHERE record_id = a;
-    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = a);
+    ASSERT (SELECT count(*) FROM active_tag_mappings_final WHERE record_id = a) = 3;
     UPDATE file_info SET cluster_id = cluster WHERE record_id = a;
     ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = a) = 3;
     UPDATE file_info SET cluster_delete_time = now() WHERE record_id = a;
-    ASSERT (SELECT count(*) FROM file_tag_mappings WHERE record_id = a) = 3;
-    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = a);
+    ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = a) = 3;
     UPDATE file_info SET cluster_delete_time = NULL WHERE record_id = a;
     ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = a) = 3;
     ASSERT (SELECT ctid = cached_row
-            FROM file_tag_mappings
+            FROM active_tag_mappings
             WHERE record_id = a
               AND tag_domain_id = domain
               AND tag_id = ids[1]);
 
     -- Move the mapping, then move its file. Stored keys survive file removal.
     UPDATE tag_mappings SET record_id = b WHERE record_id = a AND tag_domain_id = domain;
-    ASSERT NOT EXISTS (SELECT FROM file_tag_mappings WHERE record_id = b);
-    ASSERT (SELECT tag_domain_id FROM file_tag_mappings WHERE record_id = a) = 1;
+    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = b);
+    ASSERT (SELECT tag_domain_id FROM active_tag_mappings WHERE record_id = a) = 1;
     ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE tag_domain_id = domain);
     UPDATE file_info SET record_id = b WHERE record_id = a;
-    ASSERT NOT EXISTS (SELECT FROM file_tag_mappings WHERE record_id = a);
-    ASSERT (SELECT count(*) FROM file_tag_mappings WHERE record_id = b) = 2;
     ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = a);
     ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = b) = 2;
+    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings_final WHERE record_id = a);
+    ASSERT (SELECT count(*) FROM active_tag_mappings_final WHERE record_id = b) = 2;
     DELETE FROM file_info WHERE record_id = b;
-    ASSERT NOT EXISTS (SELECT FROM file_tag_mappings WHERE record_id = b);
     ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = b);
+    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings_final WHERE record_id = b);
     ASSERT (SELECT count(*) FROM tag_mappings WHERE record_id = b) = 2;
 
-    -- Restoring metadata brings both assignments back before storage completes.
+    -- Restoring metadata makes the assignments searchable.
     INSERT INTO file_info (record_id, size, extension) VALUES (b, 1, 'jpg');
-    ASSERT (SELECT count(*) FROM file_tag_mappings WHERE record_id = b) = 2;
-    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = b);
+    ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = b) = 2;
     EXECUTE format('DELETE FROM tag_mappings_domain_%s WHERE record_id = $1', domain) USING b;
-    ASSERT NOT EXISTS (SELECT FROM file_tag_mappings WHERE record_id = b);
+    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = b);
     EXECUTE format('INSERT INTO tag_mappings_domain_%s VALUES ($1,$2,$4), ($1,$3,$4)', domain)
         USING b, ids[1], ids[2], domain;
-    ASSERT (SELECT count(*) FROM file_tag_mappings WHERE record_id = b) = 2;
+    ASSERT (SELECT count(*) FROM active_tag_mappings WHERE record_id = b) = 2;
     DELETE FROM file_info WHERE record_id = b;
 
     -- Store before mapping, then edit and delete individual keys.
@@ -94,15 +90,15 @@ BEGIN
     UPDATE tag_mappings SET tag_id = ids[2] WHERE record_id = b;
     ASSERT (SELECT tag_id FROM active_tag_mappings WHERE record_id = b) = ids[2];
     UPDATE tag_mappings SET tag_domain_id = 1 WHERE record_id = b;
-    ASSERT (SELECT tag_id = ids[2] AND tag_domain_id = 1 FROM file_tag_mappings WHERE record_id = b);
+    ASSERT (SELECT tag_id = ids[2] AND tag_domain_id = 1 FROM active_tag_mappings WHERE record_id = b);
     ASSERT (SELECT tag_domain_id FROM active_tag_mappings WHERE record_id = b) = 1;
     DELETE FROM tag_mappings WHERE record_id = b;
-    ASSERT NOT EXISTS (SELECT FROM file_tag_mappings WHERE record_id = b);
     ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = b);
+    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings_final WHERE record_id = b);
     INSERT INTO tag_mappings VALUES (b, ids[1], domain);
     DELETE FROM tag_domains WHERE tag_domain_id = domain;
-    ASSERT NOT EXISTS (SELECT FROM file_tag_mappings WHERE record_id = b);
     ASSERT NOT EXISTS (SELECT FROM active_tag_mappings WHERE record_id = b);
+    ASSERT NOT EXISTS (SELECT FROM active_tag_mappings_final WHERE record_id = b);
 END;
 $$;
 ROLLBACK;

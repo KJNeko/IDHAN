@@ -531,7 +531,7 @@ static runtime::Task<> fillTags( db::DBContext& db, const std::vector< RecordID 
 					    m.record_id,
 					    d.domain_name,
 					    t.tag_text
-					FROM resolved_tag_mappings m
+					FROM active_tag_mappings_final m
 					    JOIN tags t ON t.tag_id = m.tag_id
 					    JOIN tag_domains d ON d.tag_domain_id = m.tag_domain_id
 					WHERE m.record_id = ANY ($1)

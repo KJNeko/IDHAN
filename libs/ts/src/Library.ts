@@ -7,6 +7,7 @@ import type {RecordBatch} from './RecordInfo.js';
 import {metadataBatches} from './internal/recordMetadata.js';
 import type {
 	AutocompleteOptions, ClientOptions, FileImportResult, ImportHistoryOptions, ImportHistoryResponse,
+	DirectTagRelationships, NamedRelationshipSet, RelationshipEdit, RelationshipOwner,
 	RelationshipSet, RelationshipStep, SearchOptions, SearchResult, TagDomain, TagInfo, TagMatch, VersionResponse
 } from './types.js';
 
@@ -70,15 +71,43 @@ export class IDHANLibrary {
 		return this.#http.json('/tags/domain/list', {signal});
 	}
 
-	public tagRelationships(domain: TagDomainID, tag: TagID, signal?: AbortSignal): Promise<{
-		parents: TagID[]; children: TagID[]; older_siblings: TagID[]; younger_siblings: TagID[];
-		aliases: TagID[]; aliased: TagID[];
-	}> {
+	public tagRelationships(domain: TagDomainID, tag: TagID, signal?: AbortSignal): Promise<DirectTagRelationships> {
 		return this.#http.json(`/tags/${domain}/${tag}/relationships`, {signal});
 	}
 
-	public relationshipSets(tag_domain_id: TagDomainID, signal?: AbortSignal): Promise<RelationshipSet[]> {
+	public directRelationships(owner: RelationshipOwner, tag: TagID, signal?: AbortSignal): Promise<DirectTagRelationships> {
+		const path = owner.set_id !== undefined
+			? `/tags/relationships/sets/${owner.set_id}/tags/${tag}`
+			: `/tags/${owner.tag_domain_id}/${tag}/relationships?domain_only=true`;
+		return this.#http.json(path, {signal});
+	}
+
+	public editRelationships(owner: RelationshipOwner, action: 'create' | 'remove', edit: RelationshipEdit): Promise<void> {
+		return this.#http.update(`/tags/${edit.kind}/${action}` + query(owner), edit.pairs);
+	}
+
+	public relationshipSets(tag_domain_id?: TagDomainID, signal?: AbortSignal): Promise<RelationshipSet[]> {
 		return this.#http.json('/tags/relationships/sets' + query({tag_domain_id}), {signal});
+	}
+
+	public createRelationshipSet(name: string): Promise<NamedRelationshipSet> {
+		return this.#http.json('/tags/relationships/sets/create', jsonBody({name}));
+	}
+
+	public renameRelationshipSet(set: number, name: string): Promise<NamedRelationshipSet> {
+		return this.#http.json(`/tags/relationships/sets/${set}/rename`, jsonBody({name}));
+	}
+
+	public async deleteRelationshipSet(set: number): Promise<void> {
+		await this.#http.json(`/tags/relationships/sets/${set}/delete`, {method: 'DELETE'});
+	}
+
+	public addDomainSets(domain: TagDomainID, set_ids: number[]): Promise<void> {
+		return this.#http.update(`/tags/domain/${domain}/sets/add`, {set_ids});
+	}
+
+	public removeDomainSets(domain: TagDomainID, set_ids: number[]): Promise<void> {
+		return this.#http.update(`/tags/domain/${domain}/sets/remove`, {set_ids});
 	}
 
 	public previewRelationships(options: {

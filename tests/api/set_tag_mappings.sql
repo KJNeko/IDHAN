@@ -14,8 +14,8 @@ $$
         ids      integer[];
         original tid;
     BEGIN
-        INSERT INTO tag_domains(domain_name, mute_tag_cycles)
-        VALUES (gen_random_uuid()::text, true)
+        INSERT INTO tag_domains(domain_name)
+        VALUES (gen_random_uuid()::text)
         RETURNING tag_domain_id INTO d;
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO other;
         INSERT INTO tag_relationship_sets(name) VALUES (gen_random_uuid()::text) RETURNING relationship_set_id INTO s;
@@ -33,8 +33,10 @@ $$
         ASSERT (SELECT count(*) FROM set_tag_mappings WHERE record_id = r AND NOT suppressed) = 4;
         SELECT ctid
         INTO STRICT original
-        FROM domain_tag_mappings
-        WHERE tag_domain_id = d AND record_id = r AND tag_id = ids[3];
+        FROM resolved_tag_mappings
+        WHERE tag_domain_id = d
+          AND record_id = r
+          AND tag_id = ids[2];
         INSERT INTO tag_relationship_aliases VALUES (s, ids[3], ids[4]), (t, ids[4], ids[5]);
         INSERT INTO tag_relationship_parents VALUES (s, ids[1], ids[9]), (s, ids[3], ids[6]), (t, ids[6], ids[7]);
         INSERT INTO tag_relationship_siblings VALUES (s, ids[7], ids[9]), (t, ids[9], ids[8]);
@@ -45,8 +47,10 @@ $$
                 = ARRAY(SELECT unnest(ARRAY [ids[2],ids[5],ids[6],ids[7]]) ORDER BY 1);
         ASSERT (SELECT tag_id = ids[8] FROM set_tag_mappings WHERE tag_domain_id = d AND suppressed);
         ASSERT (SELECT ctid = original
-                FROM domain_tag_mappings
-                WHERE tag_domain_id = d AND record_id = r AND tag_id = ids[3]);
+                FROM resolved_tag_mappings
+                WHERE tag_domain_id = d
+                  AND record_id = r
+                  AND tag_id = ids[2]);
         ASSERT (SELECT tag_id = ids[3] FROM set_tag_mappings WHERE tag_domain_id = other);
 
         -- Domain flag updates remove and restore a whole branch downstream.
@@ -70,17 +74,24 @@ $$
         DELETE FROM tag_relationship_aliases WHERE relationship_set_id = s;
         DELETE FROM tag_relationship_parents WHERE relationship_set_id = s AND child_tag_id = ids[3];
         ASSERT (SELECT count(*) FROM set_tag_mappings WHERE tag_domain_id = d) = 5;
-        UPDATE tag_relationship_aliases
+        BEGIN
+            UPDATE tag_relationship_aliases
         SET target_tag_id=ids[3]
         WHERE relationship_set_id = t AND source_tag_id = ids[4];
-        ASSERT NOT EXISTS (SELECT FROM flattened_set_aliases WHERE tag_domain_id = d);
-        ASSERT EXISTS (SELECT FROM set_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[3]);
+            RAISE EXCEPTION 'Invalid cycle accepted';
+        EXCEPTION
+            WHEN raise_exception THEN
+                IF SQLERRM NOT LIKE 'Cycle detected%' THEN RAISE; END IF;
+        END;
         DELETE FROM tag_relationship_aliases WHERE relationship_set_id = t AND source_tag_id = ids[4];
         ASSERT EXISTS (SELECT FROM set_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[4]);
-        INSERT INTO tag_relationship_parents VALUES (s, ids[7], ids[6]);
-        ASSERT (SELECT count(*) FROM muted_set_edges WHERE tag_domain_id = d) = 2;
-        ASSERT NOT EXISTS (SELECT FROM set_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[7]);
-        DELETE FROM tag_relationship_parents WHERE relationship_set_id = s AND child_tag_id = ids[7];
+        BEGIN
+            INSERT INTO tag_relationship_parents VALUES (s, ids[7], ids[6]);
+            RAISE EXCEPTION 'Invalid cycle accepted';
+        EXCEPTION
+            WHEN raise_exception THEN
+                IF SQLERRM NOT LIKE 'Cycle detected%' THEN RAISE; END IF;
+        END;
         ASSERT EXISTS (SELECT FROM set_tag_mappings WHERE tag_domain_id = d AND tag_id = ids[7]);
 
         UPDATE tag_relationship_set_domains SET tag_domain_id=other WHERE relationship_set_id = t;
@@ -104,7 +115,7 @@ $$
         DELETE FROM file_info WHERE record_id = r;
         ASSERT NOT EXISTS (SELECT FROM set_tag_mappings WHERE record_id = r);
         DELETE FROM tag_domains WHERE tag_domain_id = d;
-        ASSERT NOT EXISTS (SELECT FROM expanded_set_rules WHERE tag_domain_id = d);
+        ASSERT NOT EXISTS (SELECT FROM domain_programs WHERE tag_domain_id = d);
     END;
 $$;
 ROLLBACK;
