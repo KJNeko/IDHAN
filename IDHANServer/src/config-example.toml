@@ -58,6 +58,8 @@ render_threads = 2
 #idle_timeout_sec = 300
 #heartbeat_interval_ms = 1000
 #liveness_grace_ms = 5000
+#startup_timeout_sec = 120
+#call_timeout_sec = 300
 #max_call_depth = 4
 #describe_timeout_sec = 10
 

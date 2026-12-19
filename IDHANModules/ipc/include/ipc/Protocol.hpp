@@ -40,6 +40,7 @@ inline constexpr auto FILE_NAME { "file_name" };
 inline constexpr auto OK { "ok" };
 inline constexpr auto ERROR { "error" };
 inline constexpr auto RSS_KB { "rss_kb" };
+inline constexpr auto READY { "ready" };
 inline constexpr auto ACTIVE_CALLS { "active_calls" };
 inline constexpr auto QUEUED { "queued" };
 inline constexpr auto RUNNING { "running" };

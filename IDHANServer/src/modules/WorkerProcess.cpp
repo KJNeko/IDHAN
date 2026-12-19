@@ -254,10 +254,11 @@ void WorkerProcess::ioLoop( const std::stop_token& stop )
 		if ( m_reader.atEof() )
 		{
 			const bool announced_and_done { m_settings.describe_only && manifestSeen() };
+			const bool expected { announced_and_done || m_retiring.load() };
 
 			terminate(
 				announced_and_done ? "interrogator finished announcing" : "worker closed the channel",
-				announced_and_done ? Termination::EXPECTED : Termination::FAILURE,
+				expected ? Termination::EXPECTED : Termination::FAILURE,
 				CHANNEL_CLOSED_EXIT_GRACE );
 			return;
 		}
@@ -310,52 +311,9 @@ void WorkerProcess::handleFrame( ipc::Frame&& frame )
 	{
 		case ipc::MessageType::MANIFEST:
 			{
-				if ( !frame.body[ ipc::field::MODULES ].isArray() )
+				if ( auto accepted { acceptManifest( frame.body[ ipc::field::MODULES ] ) }; !accepted )
 				{
-					reject( "manifest has no module array" );
-					return;
-				}
-
-				std::vector< ipc::ManifestEntry > entries {};
-				for ( const auto& entry : frame.body[ ipc::field::MODULES ] )
-				{
-					auto parsed { ipc::manifestEntryFromJson( entry ) };
-					if ( !parsed )
-					{
-						reject( std::format( "unparseable manifest entry: {}", parsed.error() ) );
-						return;
-					}
-					if ( parsed->index != entries.size() )
-					{
-						reject( "manifest module indexes are not contiguous and in factory order" );
-						return;
-					}
-					entries.emplace_back( std::move( *parsed ) );
-				}
-
-				std::string mismatch {};
-				{
-					const std::lock_guard< std::mutex > guard { m_manifest_mutex };
-					if ( m_manifest_seen )
-					{
-						reject( "sent more than one manifest" );
-						return;
-					}
-					m_manifest = std::move( entries );
-					m_signature = ipc::manifestSignature( m_manifest );
-					m_manifest_seen = true;
-
-					if ( !m_settings.expected_signature.empty() && m_signature != m_settings.expected_signature )
-						mismatch = std::format(
-							"{} no longer matches the manifest it was registered with; module indexes are stale",
-							m_settings.library.string() );
-				}
-
-				// terminate() settles the waiters itself, and does it against a worker already marked
-				// dead so nothing resumes and then dispatches onto stale module indexes.
-				if ( !mismatch.empty() )
-				{
-					terminate( mismatch );
+					reject( accepted.error() );
 					return;
 				}
 
@@ -375,6 +333,9 @@ void WorkerProcess::handleFrame( ipc::Frame&& frame )
 				m_rss_kb.store( frame.body[ ipc::field::RSS_KB ].asUInt64() );
 				m_active_calls.store( frame.body[ ipc::field::ACTIVE_CALLS ].asUInt64() );
 				m_last_heartbeat = std::chrono::steady_clock::now();
+				// Older runners did not distinguish startup from execution.
+				if ( !m_ready_at && frame.body.get( ipc::field::READY, true ) == Json::Value( true ) )
+					m_ready_at = m_last_heartbeat.load();
 				return;
 			}
 		case ipc::MessageType::RESULT:
@@ -482,7 +443,33 @@ void WorkerProcess::failAll( const std::string& reason, const bool died )
 
 void WorkerProcess::checkLiveness()
 {
-	const auto silence { std::chrono::steady_clock::now() - m_last_heartbeat.load() };
+	const auto now { std::chrono::steady_clock::now() };
+	if ( !m_settings.describe_only && !m_ready_at && now - m_started_at > m_settings.startup_timeout )
+	{
+		terminate( "module startup timed out", Termination::TIMEOUT );
+		return;
+	}
+
+	if ( m_ready_at )
+	{
+		std::optional< std::uint64_t > expired {};
+		{
+			const std::lock_guard guard { m_calls_mutex };
+			for ( const auto& [ id, call ] : m_calls )
+			{
+				if ( now - std::max( *m_ready_at, call.submitted ) <= m_settings.call_timeout ) continue;
+				expired = id;
+				break;
+			}
+		}
+		if ( expired )
+		{
+			terminate( std::format( "module call {} timed out", *expired ), Termination::TIMEOUT );
+			return;
+		}
+	}
+
+	const auto silence { now - m_last_heartbeat.load() };
 
 	if ( silence > m_settings.liveness_grace )
 		terminate(
@@ -511,7 +498,7 @@ void WorkerProcess::terminate(
 
 	const auto library { m_settings.library.string() };
 
-	if ( kind == Termination::FAILURE )
+	if ( kind != Termination::EXPECTED )
 	{
 		std::size_t waiting_calls { 0 };
 		{
@@ -587,7 +574,7 @@ void WorkerProcess::terminate(
 		m_pid = -1;
 	}
 
-	failAll( reason, true );
+	failAll( reason, kind == Termination::FAILURE );
 }
 
 std::chrono::steady_clock::time_point WorkerProcess::lastActivity()
@@ -760,7 +747,7 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerProcess::call(
 		m_call_inputs.emplace(
 			call_id,
 			InFlightInput { .input = std::move( input ),
-		                    .mime_id = static_cast< MimeID >( body[ ipc::field::MIME_ID ].asInt() ) } );
+			                .mime_id = static_cast< MimeID >( body[ ipc::field::MIME_ID ].asInt() ) } );
 	}
 
 	struct Suspender

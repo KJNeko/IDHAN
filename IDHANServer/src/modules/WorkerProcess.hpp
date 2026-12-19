@@ -34,6 +34,8 @@ struct WorkerSettings
 	std::size_t render_threads { 0 };
 	std::chrono::milliseconds heartbeat_interval { 1000 };
 	std::chrono::milliseconds liveness_grace { 5000 };
+	std::chrono::seconds startup_timeout { 120 };
+	std::chrono::seconds call_timeout { 300 };
 	bool describe_only { false };
 
 	std::string log_level { "info" };
@@ -44,6 +46,7 @@ struct WorkerSettings
 enum class Termination : std::uint8_t
 {
 	EXPECTED,
+	TIMEOUT,
 	FAILURE
 };
 
@@ -75,6 +78,7 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 	{
 		std::coroutine_handle<> continuation {};
 		std::shared_ptr< CallOutcome > outcome {};
+		std::chrono::steady_clock::time_point submitted { std::chrono::steady_clock::now() };
 	};
 
 	WorkerSettings m_settings;
@@ -94,6 +98,7 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 	std::unordered_map< std::uint64_t, InFlightInput > m_call_inputs {};
 	std::atomic< std::uint64_t > m_next_call_id { 1 };
 
+	std::atomic< bool > m_retiring { false };
 	std::atomic< bool > m_alive { false };
 
 	std::jthread m_io {};
@@ -107,6 +112,7 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	std::atomic< std::size_t > m_rss_kb { 0 };
 	std::atomic< std::size_t > m_active_calls { 0 };
+	std::optional< std::chrono::steady_clock::time_point > m_ready_at {};
 	std::chrono::steady_clock::time_point m_started_at {};
 	std::atomic< std::chrono::steady_clock::time_point > m_last_heartbeat {};
 	std::chrono::steady_clock::time_point m_last_activity {};
@@ -119,6 +125,7 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	void terminate( const std::string& reason, Termination kind, std::chrono::milliseconds exit_grace );
 
+	[[nodiscard]] std::expected< void, std::string > acceptManifest( const Json::Value& modules );
 	void settleManifestWaiters();
 
 	[[nodiscard]] bool addManifestWaiter( std::function< void() > waiter );
@@ -139,6 +146,7 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 
 	[[nodiscard]] std::expected< void, std::string > start();
 
+	void retire( const std::string& reason );
 	void terminate( const std::string& reason, Termination kind = Termination::FAILURE );
 
 	[[nodiscard]] bool alive() const { return m_alive.load(); }
@@ -168,7 +176,6 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 		std::shared_ptr< const CallInput > input );
 
 	[[nodiscard]] InFlightInput inputForCall( std::uint64_t call_id );
-
 };
 
 } // namespace idhan::modules
