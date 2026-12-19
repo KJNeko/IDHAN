@@ -82,8 +82,7 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerPool::dispatch(
 
 		auto outcome { co_await ( *worker )->call( body, input ) };
 
-		if ( m_residency == ModuleResidency::SINGLE_RUN )
-			( *worker )->terminate( "single-run worker finished its call", Termination::EXPECTED );
+		if ( m_residency == ModuleResidency::SINGLE_RUN ) ( *worker )->retire( "single-run worker finished its call" );
 
 		if ( outcome->ok || !outcome->worker_died ) co_return outcome;
 
@@ -149,7 +148,7 @@ void WorkerPool::maintain()
 	for ( const auto& [ worker, reason ] : retiring )
 	{
 		log::info( "Retiring the module worker for {}: {}", m_settings.library.string(), reason );
-		worker->terminate( reason, Termination::EXPECTED );
+		worker->retire( reason );
 	}
 }
 
@@ -163,8 +162,7 @@ void WorkerPool::shutdown()
 		workers.swap( m_workers );
 	}
 
-	for ( const auto& [ depth, worker ] : workers )
-		worker->terminate( "server is shutting down", Termination::EXPECTED );
+	for ( const auto& [ depth, worker ] : workers ) worker->retire( "server is shutting down" );
 }
 
 } // namespace idhan::modules
