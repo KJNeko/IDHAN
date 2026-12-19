@@ -53,3 +53,29 @@ def test_storage_search_tracks_explicit_mapping(api_client, searchable_record):
     assert matches() == [record_id]
     json_response(api_client.post(f"/records/{record_id}/tags/remove", params={"tag_domain_id": domain}, json=[tag]))
     assert matches() == []
+
+
+def test_bulk_metadata_matches_single_records(api_client, record, searchable_record):
+    stored = searchable_record["id"]
+    bare = record["id"]
+    missing = list(range(2147483647, 2147483637, -1))
+    ids = [stored, *missing, bare, missing[0], stored, bare]
+
+    batch = json_response(api_client.post("/records/metadata", json={"record_ids": ids}))
+    stored_info = json_response(api_client.get(f"/records/{stored}/info"))
+    bare_info = json_response(api_client.get(f"/records/{bare}/info"))
+    assert stored_info["hashes"]["sha256"] == searchable_record["sha256"]
+    assert stored_info["size"] == len(searchable_record["bytes"])
+    assert bare_info["hashes"]["sha256"] == record["sha256"]
+    assert batch["records"] == [stored_info, bare_info, stored_info, bare_info]
+    assert batch["missing"] == [*missing, missing[0]]
+
+
+def test_bulk_metadata_bounds(api_client, record):
+    def fetch(count):
+        return api_client.post("/records/metadata", json={"record_ids": [record["id"]] * count})
+
+    assert json_response(fetch(0)) == {"records": [], "missing": []}
+    info = json_response(api_client.get(f"/records/{record['id']}/info"))
+    assert json_response(fetch(1000)) == {"records": [info] * 1000, "missing": []}
+    assert fetch(1001).status_code == 400

@@ -1,5 +1,7 @@
 #include "fileMetadata.hpp"
 
+#include <folly/coro/Collect.h>
+
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -9,6 +11,7 @@
 #include <span>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,6 +32,7 @@ namespace idhan::httpapi
 {
 
 constexpr std::size_t max_record_ids { 1000 };
+constexpr std::size_t metadata_concurrency { 8 };
 
 RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 {
@@ -81,6 +85,14 @@ RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 	return response;
 }
 
+static http::HTTPTask< http::JsonResult< RecordInfoResponse > > singleRecordInfo( db::DBContext& db, RecordID id )
+{
+	auto entry { co_await metadata::collectRecordInfo( id, db ) };
+	if ( !entry ) co_return http::Response::error( 404, "Record ID was not found" );
+
+	co_return http::JsonResponse< RecordInfoResponse > { recordInfoResponse( std::move( *entry ) ) };
+}
+
 http::HTTPTask< http::JsonResult< RecordInfoResponse > > fetchRecordInfo(
 	db::DBContext& db,
 	http::RequestContext context )
@@ -88,11 +100,7 @@ http::HTTPTask< http::JsonResult< RecordInfoResponse > > fetchRecordInfo(
 	const auto record_id_e { context.parameters().scalar< RecordID >( "record_id" ) };
 	if ( !record_id_e ) co_return http::Response::error( 400, record_id_e.error().message );
 
-	auto batch { co_await metadata::collectRecordInfo( { *record_id_e }, db ) };
-
-	if ( batch.records.empty() ) co_return http::Response::error( 404, "Record ID was not found" );
-
-	co_return http::JsonResponse< RecordInfoResponse > { recordInfoResponse( std::move( batch.records.front() ) ) };
+	co_return co_await singleRecordInfo( db, *record_id_e );
 }
 
 http::HTTPTask< http::JsonResult< RecordInfoBatchResponse > > fetchRecordMetadataBatch(
@@ -103,10 +111,40 @@ http::HTTPTask< http::JsonResult< RecordInfoBatchResponse > > fetchRecordMetadat
 		co_return http::Response::error(
 			400, std::format( "Too many record_ids: {} (max {})", body.value.record_ids.size(), max_record_ids ) );
 
-	auto batch { co_await metadata::collectRecordInfo( std::move( body.value.record_ids ), db ) };
-	RecordInfoBatchResponse response { {}, std::move( batch.missing ) };
-	response.records.reserve( batch.records.size() );
-	for ( auto& entry : batch.records ) response.records.push_back( recordInfoResponse( std::move( entry ) ) );
+	// Share a lookup for repeated IDs, then replay the original request order.
+	const auto& ids { body.value.record_ids };
+
+	struct Lookup
+	{
+		std::size_t index;
+		std::size_t remaining {};
+	};
+
+	std::unordered_map< RecordID, Lookup > lookups;
+	std::vector< runtime::Task< std::optional< metadata::RecordInfoEntry > > > tasks;
+	tasks.reserve( ids.size() );
+	for ( const auto id : ids )
+	{
+		const auto [ it, inserted ] { lookups.try_emplace( id, Lookup { tasks.size() } ) };
+		if ( inserted ) tasks.push_back( metadata::collectRecordInfo( id, db ) );
+		++it->second.remaining;
+	}
+
+	auto entries { co_await folly::coro::collectAllWindowed( std::move( tasks ), metadata_concurrency ) };
+	RecordInfoBatchResponse response {};
+	response.records.reserve( ids.size() );
+	for ( const auto id : ids )
+	{
+		auto& [ index, remaining ] { lookups.at( id ) };
+		auto& entry { entries[ index ] };
+		--remaining;
+		if ( !entry )
+			response.missing.push_back( id );
+		else if ( remaining == 0 )
+			response.records.push_back( recordInfoResponse( std::move( *entry ) ) );
+		else
+			response.records.push_back( recordInfoResponse( *entry ) );
+	}
 
 	co_return http::JsonResponse< RecordInfoBatchResponse > { std::move( response ) };
 }
@@ -133,16 +171,16 @@ http::HTTPTask< std::expected< void, http::Response > > parseAndStoreRecordMetad
 	mime_bindings.bind( record_id );
 	const auto mime_rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					SELECT
 					    mime_id
 					FROM file_info
 					WHERE record_id = $1
 				)SQL",
-					 std::move( mime_bindings ) )
-				 .rows< std::optional< MimeID > >()
+				std::move( mime_bindings ) )
+			.rows< std::optional< MimeID > >()
 	};
 
 	if ( mime_rows.empty() )
@@ -187,10 +225,7 @@ http::HTTPTask< http::JsonResult< RecordInfoResponse > > scanRecordMetadata(
 	auto scanned { co_await parseAndStoreRecordMetadata( db, record_id ) };
 	if ( !scanned ) co_return std::move( scanned.error() );
 
-	auto batch { co_await metadata::collectRecordInfo( { record_id }, db ) };
-	if ( batch.records.empty() ) co_return http::Response::error( 404, "Record ID was not found" );
-
-	co_return http::JsonResponse< RecordInfoResponse > { recordInfoResponse( std::move( batch.records.front() ) ) };
+	co_return co_await singleRecordInfo( db, record_id );
 }
 
 } // namespace idhan::httpapi

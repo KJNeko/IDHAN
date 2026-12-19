@@ -70,16 +70,9 @@ struct RecordInfoEntry
 	std::optional< std::int64_t > file_count {};
 };
 
-struct RecordInfoBatch
-{
-	std::vector< RecordInfoEntry > records {};
-	std::vector< RecordID > missing {};
-};
-
-//! batch.records follows record_ids' order, repeats included, skipping ids that were not found.
-//! Those go into batch.missing, in the same relative order.
-[[nodiscard]] runtime::Task< RecordInfoBatch > collectRecordInfo(
-	std::vector< RecordID > record_ids,
+//! Returns no value when the record does not exist.
+[[nodiscard]] runtime::Task< std::optional< RecordInfoEntry > > collectRecordInfo(
+	RecordID record_id,
 	db::DBContext& db );
 
 } // namespace idhan::httpapi::metadata
