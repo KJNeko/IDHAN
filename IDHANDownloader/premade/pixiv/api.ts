@@ -65,7 +65,7 @@ function decodeArtworkMetadata(fields: Record<string, unknown>) {
 		id: v.id(fields.id, "id"),
 		title: v.string(fields.title, "title"),
 		author: {
-			id: v.id(fields.userId, "userId"),
+			id: v.decimalId(fields.userId, "userId"),
 			name: v.string(fields.userName, "userName"),
 			account: v.nullish(fields.userAccount, v.string, "userAccount"),
 		},

@@ -155,13 +155,36 @@ cleanup. The script rolls back its rows.
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/active_tag_mappings.sql
 ```
 
-The relationship checks require the separate display and count projections.
-Once those are available, run the following from the repository root
-to cover direct partition imports, shared subscriptions, record reassignment and
-file removal. The second script checks that repeated tags preserve tag and namespace IDs.
-Both scripts roll back their rows. PostgreSQL sequences still advance for new rows.
+Verify domain and set ownership, AGE edge updates, subscriber invalidation and
+graph cleanup with the following command. It rolls back the test data.
 
 ```sh
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_graphs.sql
+```
+
+Run the effective graph checks on a disposable database with no outstanding
+merge jobs. They exercise alias precedence, transitive rules, cycle handling,
+Cypher reads and recovery after a queued merge fails. The domain alias checks
+cover synchronous chain edits, cycle changes and domain moves. The aliased
+mapping checks cover duplicate support, late file imports and set isolation.
+The normalized rule checks cover both endpoints, duplicate rules, mixed
+cycles and restoration. The domain result checks cover transitive inheritance,
+suppression flags and independent support. The set result checks cover the
+visible domain boundary, cross-set chains, duplicate support, set selection
+and changes to inherited tags. The projection checks cover partition
+imports, shared sets, record reassignment and file removal.
+The sequence checks verify that repeated tags preserve tag and
+namespace IDs. All scripts roll back their rows. PostgreSQL sequences still
+advance for new rows.
+
+```sh
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/effective_tags.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_preview.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/domain_aliases.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/aliased_tag_mappings.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/normalized_tag_rules.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/domain_tag_mappings.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/set_tag_mappings.sql
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_projections.sql
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_sequences.sql
 ```

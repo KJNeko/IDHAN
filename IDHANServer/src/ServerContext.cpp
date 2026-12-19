@@ -1,6 +1,7 @@
 #include "ServerContext.hpp"
 #include "jobs/JobContext.hpp"
 #include "maintenance/HashMaintenance.hpp"
+#include "maintenance/TagMaintenance.hpp"
 #include "maintenance/ModuleMaintenance.hpp"
 #include "config/consumeFlag.hpp"
 
@@ -246,6 +247,7 @@ void ServerContext::startReplacementStack()
 
 	m_module_maintenance = std::make_unique< maintenance::ModuleMaintenance >( *m_module_loader );
 	m_hash_maintenance = std::make_unique< maintenance::HashMaintenance >( *m_db_context, db_executor );
+	m_tag_maintenance = maintenance::startTagMaintenance( *m_db_context, db_executor );
 
 	const bool downloader_enabled { config::getSilentDefault< bool >( "downloader", "enabled", true ) };
 	const auto parser_dir {
@@ -391,6 +393,7 @@ ServerContext::~ServerContext()
 	m_downloads.reset();
 	m_download_executor.reset();
 
+	m_tag_maintenance = {};
 	m_hash_maintenance.reset();
 	m_module_maintenance.reset();
 	// Must match the key setupTempPath() created the directory under.

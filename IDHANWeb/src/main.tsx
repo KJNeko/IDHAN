@@ -113,7 +113,7 @@ function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 				{page === 'Library' ? (
 					<Gallery query={query} rev={rev} sequence={sequence}/>
 				) : page === 'Tags' ? (
-					<Tags/>
+					<Tags rev={rev}/>
 				) : (
 					<Tools page={page} rev={rev}/>
 				)}

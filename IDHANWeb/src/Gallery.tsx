@@ -1,3 +1,4 @@
+import {Relationships} from './Relationships';
 import {useEffect, useMemo, useState} from 'react';
 import type {RecordInfo, SearchSort} from '@idhan/client';
 import {Action, bytes, message, Domain, split, Status, TagEditor, useArchive, useLoad} from './ui';
@@ -27,7 +28,7 @@ function Matches({term, choose, domain}: { term: string; choose: (v: string) => 
 	);
 }
 
-export function Tags() {
+function TagSearch() {
 	const {domains, search} = useArchive();
 	const [term, set] = useState('');
 	return (
@@ -388,6 +389,19 @@ export function Gallery({query, rev, sequence}: { query: string; rev: number; se
 					)}
 				</div>
 			</div>
+		</>
+	);
+}
+
+export function Tags({rev}: { rev: number }) {
+	const [relationships, show] = useState(false);
+	return (
+		<>
+			<nav className="toolbar" aria-label="Tag tools">
+				<button aria-pressed={!relationships} onClick={() => show(false)}>Find tags</button>
+				<button aria-pressed={relationships} onClick={() => show(true)}>Relationships</button>
+			</nav>
+			{relationships ? <Relationships rev={rev}/> : <TagSearch/>}
 		</>
 	);
 }

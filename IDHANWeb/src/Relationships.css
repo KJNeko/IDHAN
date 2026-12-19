@@ -1,0 +1,161 @@
+.rule-workspace,
+.rule-columns {
+    display: grid;
+    grid-template-columns: clamp(240px, 23vw, 355px) minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 8px;
+    align-items: start;
+}
+
+.rule-columns {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+}
+
+.rule-panel {
+    min-width: 0;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    padding: 12px;
+    margin: 0;
+}
+
+.rule-workspace h2 {
+    margin: -12px -12px 12px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: #202327;
+}
+
+.rule-workspace h3 {
+    margin-top: 16px;
+    color: var(--muted);
+}
+
+.rule-workspace label {
+    display: block;
+    margin: 8px 0;
+}
+
+.rule-workspace aside {
+    height: auto;
+    max-height: calc(100dvh - 70px);
+}
+
+.rule-workspace input[type='search'] {
+    margin: 0;
+    width: 100%;
+}
+
+.rule-matches {
+    max-height: max(220px, calc(100vh - 275px));
+    overflow: auto;
+}
+
+.rule-heading,
+.rule-edge,
+.rule-removed {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 8px 0;
+}
+
+.rule-heading {
+    justify-content: space-between;
+}
+
+.rule-heading strong {
+    font-size: 16px;
+}
+
+.rule-inputs {
+    padding: 10px;
+    margin-bottom: 10px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+}
+
+.rule-workspace button {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.rule-edge span {
+    color: var(--accent);
+    font-size: 12px;
+}
+
+.rule-visible button,
+.rule-workspace .rule-gain,
+.rule-edge.parent span {
+    color: #9bdfbe;
+}
+
+.rule-removed small,
+.rule-workspace .rule-loss,
+.rule-edge.suppresses span {
+    color: #ffaca3;
+}
+
+.rule-group {
+    border-top: 1px solid var(--line);
+    margin-top: 12px;
+}
+
+.domain-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin: 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.domain-tabs button {
+    padding: 6px 12px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--muted);
+}
+
+.domain-tabs button[aria-selected='true']:enabled {
+    background: var(--active);
+    border-bottom-color: var(--accent);
+    color: white;
+}
+
+.rule-panel h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.rule-panel h2 small {
+    font-weight: normal;
+    margin-left: auto;
+}
+
+.rule-hint {
+    color: var(--muted);
+    margin-bottom: 10px;
+}
+
+.rule-matches {
+    margin-top: 6px;
+}
+
+.rule-panel .match {
+    padding: 5px 7px;
+}
+
+.rule-run {
+    width: 100%;
+    margin-top: 12px;
+}
+
+.rule-heading strong,
+.rule-inputs strong {
+    color: var(--accent);
+}

@@ -71,6 +71,21 @@ export interface TagDomain {
 	domain_name: string;
 }
 
+export interface RelationshipSet {
+	set_id: number;
+	name: string;
+	subscribed: boolean;
+}
+
+export interface RelationshipStep {
+	kind: 'alias' | 'parent' | 'suppresses' | 'visible' | 'removed';
+	tag_id: TagID;
+	tag_text: string;
+	related_id: TagID;
+	related_text: string;
+	set_id: number;
+}
+
 export interface TagInfo {
 	tag_id: TagID;
 	namespace: { id: NamespaceID, text: string };

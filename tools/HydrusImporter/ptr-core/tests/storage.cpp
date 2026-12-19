@@ -13,6 +13,7 @@
 #include "ptr/flatten/DefinitionStore.hpp"
 #include "ptr/flatten/RelationsFile.hpp"
 #include "ptr/flatten/RunFlatten.hpp"
+#include "ptr/flatten/TagSearch.hpp"
 
 namespace idhan::hydrus::ptr::test
 {
@@ -300,6 +301,33 @@ TEST_CASE( "Final removals survive only when requested and never leave empty rec
 	const auto restored = readChunk( out / readded.manifest.chunks.at( 0 ).file );
 	REQUIRE( restored.records.at( 0 ).del_tag_ids.empty() );
 	REQUIRE( restored.records.at( 0 ).add_tag_ids == std::vector< std::uint32_t > { 2 } );
+}
+
+TEST_CASE( "Compact SHA256 search combines active tags across chunks", "[ptr][storage]" )
+{
+	StorageDirectory dir;
+	const auto out = dir.path / "compact";
+	const std::string hash( 64, 'a' );
+	std::ofstream( dir.path / "ptr_metadata.json" )
+	    << R"({"updates":[{"index":1,"hashes":["defs","adds"]},{"index":2,"hashes":["del"]}]})";
+	writeUpdate(
+		dir.path / "defs.ptrupdate",
+		R"([36,1,[[0,[[1,")" + hash + R"("],[2,")" + hash + R"("],[3,")" + std::string( 64, 'b' )
+	        + R"("]]],[1,[[2,"z"],[3,"artist:a"],[4,"removed"],[5,"other"]]]]])" );
+	writeUpdate( dir.path / "adds.ptrupdate", R"([34,1,[[0,[[0,[[2,[1,2]],[3,[2]],[4,[1]],[5,[3]]]]]]]])" );
+	writeUpdate( dir.path / "del.ptrupdate", R"([34,1,[[0,[[1,[[4,[1]]]]]]]])" );
+
+	FlattenOptions options { .max_records_per_chunk = 1, .required_free_bytes = 0 };
+	options.discard_terminal_deletes = false;
+	const auto result = runFlatten( dir.path, out, {}, options );
+	REQUIRE( result.success );
+	REQUIRE( result.manifest.chunks.size() == 3 );
+
+	const auto digest = decodeSha256Hex( std::string( 64, 'A' ) ).value();
+	const auto tags = findCompactTags( out, digest );
+	REQUIRE( tags.value() == std::vector< std::string > { "artist:a", "z" } );
+	REQUIRE( findCompactTags( out, {} ).value().empty() );
+	REQUIRE_FALSE( findCompactTags( out, digest, []( auto, auto ) { return false; } ) );
 }
 
 TEST_CASE( "Missing tag definitions do not produce empty chunks", "[ptr][flatten]" )

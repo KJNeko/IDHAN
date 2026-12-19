@@ -37,3 +37,24 @@ origin for both connections.
 - Select records with the checkboxes to apply tags across the current page.
 - Use left and right arrows in the viewer to change records within the page. Escape closes the viewer.
 - Select **Load original** to fetch the full file. Original playback and downloads buffer the file in browser memory.
+
+## Preview tag relationships
+
+Open **Tags → Relationships**. Search on the left, then select a tag or press
+Enter for the first match. The search and selected tag stay in place when
+you switch domain tabs. Counts in the search results cover the entire library.
+
+The middle panel groups direct rules by direction and shows their sources.
+Click a related tag to follow it, or **Back** to return. **Next** and **Previous**
+page through large lists. Browsing also works on older servers with the direct
+relationship API, where individual rule sources are unavailable.
+
+The optional tester on the right starts with the selected tag. Choose **Keep**
+to include it alongside the next tag you select. Kept tags follow you across
+domains. Change the sets to compare a preview with the domain's applied sets. **Domain only** excludes shared rules.
+**Reset to applied sets** restores the
+domain's configuration in the tester. These choices never change saved rules.
+
+A preview accepts up to 64 tags and 128 sets. A custom selection can take
+several seconds to compile on a large domain. Previews require the updated
+server and migration `0002.0005`.

@@ -128,6 +128,53 @@ struct[ [= http::SchemaName { "RemoveTagAliasInput" }] ] RemoveTagAliasesBodyEle
 	[[= http::Minimum { 1 }]] TagID aliased_id;
 };
 
+struct RelationshipSetQuery
+{
+	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
+};
+
+struct RelationshipSetInfo
+{
+	Integer set_id;
+	std::string name;
+	bool subscribed;
+};
+
+struct RelationshipPreviewQuery
+{
+	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
+	[[= http::Minimum { 1 }]] std::vector< Integer > set_ids {};
+	[[= http::Minimum { 1 }]] std::vector< TagID > tag_ids {};
+	bool inspect { false };
+	[[= http::Minimum { 0 }]] Integer offset { 0 };
+};
+
+struct RelationshipStep
+{
+	std::string kind;
+	TagID tag_id;
+	std::string tag_text;
+	TagID related_id;
+	std::string related_text;
+	Integer set_id;
+};
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/sets"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Description{"List shared relationship sets and the selected domain's subscriptions."}]]
+http::HTTPTask< http::JsonResult< std::vector< RelationshipSetInfo > > > listRelationshipSets( db::DBContext& db, http::Query< RelationshipSetQuery > query );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/preview"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Description{"Preview 1–64 input tags using domain rules and exactly the selected set_ids (up to 128). Inspect mode returns 500 direct edges touching one tag starting at offset, plus one lookahead edge if more exist. Set ID zero denotes domain rules in inspect mode. No changes are published."}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< http::JsonResult< std::vector< RelationshipStep > > > previewRelationships( db::DBContext& db, http::Query< RelationshipPreviewQuery > query );
+// clang-format on
+
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/{tag_id}/info"}]]
 [[= http::Group{"Tags"}]]

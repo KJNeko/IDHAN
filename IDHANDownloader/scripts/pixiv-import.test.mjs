@@ -126,6 +126,36 @@ test('post imports use the touch endpoint and exact AJAX pages', async () => {
     assert.equal(requests.length, 2);
     assert.deepEqual(imports.map(({file}) => file.url), [original('101')]);
     assert.equal(imports[0].file.referer, artworkUrl('101'));
+    assert.ok(imports[0].metadata.tags.pixiv.includes('pixiv id:11'));
+});
+
+test('fallback imports tag every page with the numeric artist ID', async () => {
+    const {parser, session, imports} = host(url => {
+        switch (url.pathname) {
+            case '/touch/ajax/illust/details':
+                return response({}, 404);
+            case '/ajax/illust/101':
+                return json(summary('101', {userId: 42, pageCount: 2}));
+            case '/ajax/illust/101/pages':
+                return json([0, 1].map(page => ({urls: {original: original('101', page)}})));
+            default:
+                assert.fail(`Unexpected request ${url}`);
+        }
+    });
+
+    await parser.post({domain, params: {id: '101'}}, session);
+    assert.equal(imports.length, 2);
+    for (const {metadata} of imports) {
+        assert.ok(metadata.tags.pixiv.includes('pixiv id:42'));
+        assert.equal(metadata.metadata.authorId, '42');
+    }
+});
+
+test('a Pixiv account name cannot substitute for a numeric artist ID', async () => {
+    const {parser, session, imports} = host(() => json(summary('101', {userId: 'user_example'})));
+
+    await assert.rejects(parser.post({domain, params: {id: '101'}}, session), /userId/);
+    assert.equal(imports.length, 0);
 });
 
 test('HTTP 429 on a post stops before falling back to the AJAX artwork endpoint', async () => {

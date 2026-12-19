@@ -7,7 +7,7 @@
                 <number>10</number>
             </property>
             <item>
-                <layout class="QHBoxLayout" name="source" stretch="0,1,0,0,0">
+                <layout class="QHBoxLayout" name="source" stretch="0,1,0,0,0,0">
                     <property name="spacing">
                         <number>8</number>
                     </property>
@@ -32,6 +32,16 @@
                             </property>
                             <property name="accessibleName">
                                 <string>Browse for a directory</string>
+                            </property>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QPushButton" name="lookupButton">
+                            <property name="text">
+                                <string>Find tags by SHA256</string>
+                            </property>
+                            <property name="toolTip">
+                                <string>Search a flattened PTR directory without importing it</string>
                             </property>
                         </widget>
                     </item>

@@ -605,3 +605,66 @@ def test_collapsed_edge_reports_stored_pair_and_alias_chains(graph, namespace, k
     assert f"stored {relation} (#{graph.ids['a']} -> #{graph.ids['d']})" in error
     assert f"[{a} -[alias]-> {b} -[alias]-> {c}] -> [{d} -[alias]-> {c}]" in error
     graph.check_edges("alias", ["ab", "bc", "dc"])
+
+
+def test_verbose_resolved_origins(graph):
+    graph.mapping("add", "ab")
+    graph.change("alias", "create", "ac", "bc")
+    graph.change("parents", "create", "cd", "de")
+
+    def provenance():
+        response = graph.client.get(f"{graph.path}/active/verbose")
+        assert response.status_code == 200, response.text
+        return {row["tag_id"]: row for row in response.json() if row["tag_domain_id"] == graph.domain}
+
+    rows = provenance()
+    assert set(rows) == {graph.ids[k] for k in "cde"}
+    assert not rows[graph.ids["c"]]["explicit"]
+    assert set(rows[graph.ids["c"]]["aliased_from"]) == {graph.ids[k] for k in "ab"}
+    assert rows[graph.ids["d"]]["inherited_from"] == [graph.ids["c"]]
+    assert rows[graph.ids["e"]]["inherited_from"] == [graph.ids["d"]]
+    graph.change("siblings", "create", "cd")
+    assert set(provenance()) == {graph.ids["c"]}
+
+
+def test_relationship_preview(graph):
+    graph.change("alias", "create", "ab")
+    graph.change("parents", "create", "bc")
+    graph.change("siblings", "create", "cd")
+    a, b, c, d = (graph.ids[t] for t in "abcd")
+    params = {"tag_domain_id": graph.domain}
+    sets = json_response(graph.client.get("/tags/relationships/sets", params=params))
+    assert not any(s["subscribed"] for s in sets)
+
+    def preview(ids, **options):
+        return graph.client.get("/tags/relationships/preview", params={**params, "tag_ids": ids, **options})
+
+    direct = json_response(preview([b], inspect=True))
+    assert {(s["kind"], s["tag_id"], s["related_id"], s["set_id"]) for s in direct} == {
+        ("alias", a, b, 0), ("parent", b, c, 0)
+    }
+    steps = json_response(preview([a, d]))
+    assert {s["tag_id"] for s in steps if s["kind"] == "visible"} == {b, c}
+    assert {s["tag_id"] for s in steps if s["kind"] == "removed"} == {d}
+    assert preview([a, b], inspect=True).status_code == 400
+    assert preview([a] * 65).status_code == 400
+    assert preview([a], set_ids=[2147483647]).status_code == 404
+    graph.check_edges("alias", ["ab"])
+
+
+def test_relationship_inspection_pages(api_client, isolated_tag_domain, namespace):
+    rows = json_response(api_client.post("/tags/create", json=[
+        {"namespace": namespace, "subtag": str(i)} for i in range(503)
+    ]))
+    parent, *children = [row["tag_id"] for row in rows]
+    response = post_edges(api_client, isolated_tag_domain, "parents", "create",
+                          [(child, parent) for child in children])
+    assert response.status_code == 200, response.text
+    params = {"tag_domain_id": isolated_tag_domain, "tag_ids": [parent], "inspect": True}
+    path = "/tags/relationships/preview"
+    first = json_response(api_client.get(path, params=params))
+    second = json_response(api_client.get(path, params={**params, "offset": 500}))
+    assert len(first) == 501 and len(second) == 2
+    assert first[-1] == second[0]
+    assert [step["tag_id"] for step in first[:500] + second] == sorted(children)
+    assert api_client.get(path, params={**params, "offset": -1}).status_code == 400

@@ -7,7 +7,7 @@ import type {RecordBatch} from './RecordInfo.js';
 import {metadataBatches} from './internal/recordMetadata.js';
 import type {
 	AutocompleteOptions, ClientOptions, FileImportResult, ImportHistoryOptions, ImportHistoryResponse,
-	SearchOptions, SearchResult, TagDomain, TagInfo, TagMatch, VersionResponse
+	RelationshipSet, RelationshipStep, SearchOptions, SearchResult, TagDomain, TagInfo, TagMatch, VersionResponse
 } from './types.js';
 
 const importTimeBatchSize = 10000;
@@ -68,6 +68,27 @@ export class IDHANLibrary {
 
 	public tagDomains(signal?: AbortSignal): Promise<TagDomain[]> {
 		return this.#http.json('/tags/domain/list', {signal});
+	}
+
+	public tagRelationships(domain: TagDomainID, tag: TagID, signal?: AbortSignal): Promise<{
+		parents: TagID[]; children: TagID[]; older_siblings: TagID[]; younger_siblings: TagID[];
+		aliases: TagID[]; aliased: TagID[];
+	}> {
+		return this.#http.json(`/tags/${domain}/${tag}/relationships`, {signal});
+	}
+
+	public relationshipSets(tag_domain_id: TagDomainID, signal?: AbortSignal): Promise<RelationshipSet[]> {
+		return this.#http.json('/tags/relationships/sets' + query({tag_domain_id}), {signal});
+	}
+
+	public previewRelationships(options: {
+		tag_domain_id: TagDomainID;
+		tag_ids: TagID[];
+		set_ids: number[];
+		inspect?: boolean;
+		offset?: number;
+	}, signal?: AbortSignal): Promise<RelationshipStep[]> {
+		return this.#http.json('/tags/relationships/preview' + query(options), {signal});
 	}
 
 	public tagInfo(tag_id: TagID, signal?: AbortSignal): Promise<TagInfo> {

@@ -1,17 +1,30 @@
 #include "PTRImportWidget.hpp"
 
+#include <QDialog>
 #include <QFileDialog>
+#include <QFutureWatcher>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
+#include <QLockFile>
+#include <QPlainTextEdit>
+#include <QPromise>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QVBoxLayout>
+#include <QtConcurrentRun>
 
 #include <filesystem>
+#include <stdexcept>
 
 #include "PTRHistoryModel.hpp"
 #include "PTRWidgetStyle.hpp"
 #include "ptr/flatten/Manifest.hpp"
+#include "ptr/flatten/TagSearch.hpp"
 #include "ui_PTRImportWidget.h"
 
 using idhan::hydrus::ptr::ImportStep;
@@ -21,6 +34,137 @@ using idhan::hydrus::ptr::PTRImportWorker;
 using ptrui::emphasize;
 using ptrui::number;
 using ptrui::progressText;
+
+namespace
+{
+
+struct SearchResult
+{
+	QStringList tags;
+	QString error;
+};
+
+void searchTags(
+	QPromise< SearchResult >& promise,
+	const QString& source,
+	const std::array< std::byte, idhan::hydrus::ptr::SHA256_BYTES >& digest )
+{
+	using namespace idhan::hydrus::ptr;
+	SearchResult result;
+	try
+	{
+		const auto directory = std::filesystem::path( source.toStdString() );
+		QLockFile lock( QString::fromStdString( ( directory / COMPACT_LOCK_FILENAME ).string() ) );
+		lock.setStaleLockTime( 0 );
+		if ( !lock.tryLock() )
+			throw std::runtime_error(
+				"Cannot lock the compact directory. Check permissions and active imports or flattens." );
+
+		const auto tags = findCompactTags(
+			directory,
+			digest,
+			[ & ]( std::size_t done, std::size_t total )
+			{
+				if ( promise.isCanceled() ) return false;
+				if ( !done ) promise.setProgressRange( 0, static_cast< int >( total ) + 1 );
+				const auto status = done == total ?
+				                        QObject::tr( "Reading tag names…" ) :
+				                        QObject::tr( "Searching chunk %1 of %2…" ).arg( done + 1 ).arg( total );
+				promise.setProgressValueAndText( static_cast< int >( done ) + 1, status );
+				return true;
+			} );
+		if ( !tags ) return;
+		for ( const auto& tag : *tags ) result.tags.append( QString::fromStdString( tag ) );
+	}
+	catch ( const std::exception& e )
+	{
+		result.error = QString::fromUtf8( e.what() );
+	}
+	promise.addResult( std::move( result ) );
+}
+
+void showTagSearch( QWidget* parent, const QString& source )
+{
+	QDialog dialog( parent );
+	dialog.setWindowTitle( QObject::tr( "Find PTR tags by SHA256" ) );
+	dialog.resize( 680, 440 );
+	auto* layout = new QVBoxLayout( &dialog );
+	auto* row = new QHBoxLayout;
+	auto* input = new QLineEdit;
+	input->setPlaceholderText( QObject::tr( "SHA256 (64 hexadecimal characters)" ) );
+	auto* search = new QPushButton( QObject::tr( "Search" ) );
+	search->setDefault( true );
+	row->addWidget( input );
+	row->addWidget( search );
+	layout->addLayout( row );
+	auto* status = new QLabel( QObject::tr( "Shows direct tags only. Removed tags are excluded." ) );
+	status->setTextFormat( Qt::PlainText );
+	status->setWordWrap( true );
+	layout->addWidget( status );
+	auto* output = new QPlainTextEdit;
+	output->setReadOnly( true );
+	layout->addWidget( output );
+
+	QObject::connect( input, &QLineEdit::textEdited, output, &QPlainTextEdit::clear );
+	QObject::connect( input, &QLineEdit::textEdited, status, &QLabel::clear );
+
+	QFutureWatcher< SearchResult > watcher;
+	QObject::connect( &watcher, &QFutureWatcherBase::progressTextChanged, status, &QLabel::setText );
+	QObject::connect(
+		&watcher,
+		&QFutureWatcherBase::finished,
+		&dialog,
+		[ & ]
+		{
+			input->setEnabled( true );
+			search->setEnabled( true );
+			search->setText( QObject::tr( "Search" ) );
+			if ( watcher.isCanceled() )
+			{
+				status->setText( QObject::tr( "Search cancelled" ) );
+				return;
+			}
+			const auto result = watcher.result();
+			if ( !result.error.isEmpty() )
+			{
+				status->setText( result.error );
+				return;
+			}
+			status->setText(
+				result.tags.isEmpty() ?
+					QObject::tr( "No active tags found for this SHA256." ) :
+					QObject::tr( "Active tags found: %1" ).arg( result.tags.size() ) );
+			output->setPlainText( result.tags.join( '\n' ) );
+		} );
+	QObject::connect(
+		search,
+		&QPushButton::clicked,
+		&dialog,
+		[ & ]
+		{
+			if ( !input->isEnabled() )
+			{
+				watcher.cancel();
+				search->setEnabled( false );
+				return;
+			}
+			output->clear();
+			const auto digest = idhan::hydrus::ptr::decodeSha256Hex( input->text().trimmed().toStdString() );
+			if ( !digest )
+			{
+				status->setText( QObject::tr( "Enter exactly 64 hexadecimal characters." ) );
+				return;
+			}
+			input->setEnabled( false );
+			search->setText( QObject::tr( "Cancel" ) );
+			status->setText( QObject::tr( "Reading manifest…" ) );
+			watcher.setFuture( QtConcurrent::run( searchTags, source, *digest ) );
+		} );
+	dialog.exec();
+	watcher.cancel();
+}
+
+} // namespace
 
 PTRImportWidget::PTRImportWidget( QWidget* parent ) :
   QWidget( parent ),
@@ -60,6 +204,8 @@ PTRImportWidget::PTRImportWidget( QWidget* parent ) :
 			resetRun();
 			updateCorpusNote();
 		} );
+	connect(
+		ui->lookupButton, &QPushButton::clicked, this, [ this ] { showTagSearch( this, ui->directoryPath->text() ); } );
 	connect( ui->importButton, &QPushButton::clicked, this, &PTRImportWidget::onImport );
 	connect( ui->cancelButton, &QPushButton::clicked, this, &PTRImportWidget::onCancel );
 	setDirectory( QStandardPaths::writableLocation( QStandardPaths::DownloadLocation ) + "/ptrfiles" );
@@ -95,6 +241,7 @@ void PTRImportWidget::setRunning( bool running )
 	ui->directoryPath->setClearButtonEnabled( !running );
 	ui->selectDirectory->setEnabled( !running );
 	ui->storedFilesOnly->setEnabled( !running );
+	ui->lookupButton->setEnabled( m_compact && !running );
 	ui->importButton->setVisible( !running );
 	ui->importButton->setEnabled( !running && !ui->directoryPath->text().isEmpty() );
 	ui->cancelButton->setVisible( running );
@@ -148,6 +295,7 @@ void PTRImportWidget::updateCorpusNote()
 	{
 		const auto manifest = idhan::hydrus::ptr::readManifest( path );
 		m_compact = true;
+		ui->lookupButton->setEnabled( true );
 		m_relationships_pending = !manifest.relations_file.empty();
 		ui->corpusNoteLabel->setText(
 			tr( "Flattened   ·   %1 chunks%2   ·   %3 tags   ·   %4 mappings   ·   %5" )
