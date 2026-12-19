@@ -18,6 +18,7 @@ export const API_PREFIXES = [
 	'/records',
 	'/relationships',
 	'/search',
+	'/stats',
 	'/subscriptions',
 	'/tags',
 	'/version',

@@ -438,10 +438,6 @@ aside input {
     padding: 2px 7px;
 }
 
-.pager {
-    margin-left: auto;
-}
-
 .records {
     --columns: 25px 38px 86px 80px 82px 112px 101px minmax(0, 1fr);
 }
@@ -535,10 +531,33 @@ aside input {
     color: #c1c7cf;
 }
 
+.thumbnail-size {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 6px;
+}
+
+.thumbnail-size input {
+    width: 150px;
+    margin: 0;
+    padding: 0;
+    min-height: 0;
+    cursor: pointer;
+}
+
+.thumbnail-size output {
+    min-width: 5ch;
+}
+
+.records:not(.columns),
 .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr));
-    gap: 4px;
+}
+
+.grid {
+    justify-content: center;
+    column-gap: 4px;
     padding: 5px;
 }
 
@@ -561,9 +580,11 @@ aside input {
 
 .grid .tile {
     width: 100%;
+    height: 100%;
+    line-height: 16px;
     grid-area: 1/1/2/-1;
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     font-size: 12px;
     gap: 0;
 }

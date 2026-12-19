@@ -33,6 +33,13 @@ export class IDHANLibrary {
 		return this.#http.json('/auth/verify');
 	}
 
+	public async thumbnailSizes(signal?: AbortSignal): Promise<number[] | undefined> {
+		const {thumbnails} = await this.#http.json<{ thumbnails: { cacheable_sizes?: number[] } }>(
+			'/stats/cache', {signal}
+		);
+		return thumbnails.cacheable_sizes?.filter((size) => size > 0 && size <= 4096).sort((a, b) => a - b);
+	}
+
 	public record(id: RecordID): IDHANRecord {
 		return new IDHANRecord(id, this.#http);
 	}

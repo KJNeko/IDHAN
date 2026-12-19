@@ -68,7 +68,7 @@ function App() {
 function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 	const [page, setPage] = useState<Page>('Library');
 
-	const [query, setQuery] = useState('');
+	const [query, setQuery] = useState('rating:safe');
 	const [rev, reload] = useState(0);
 	const [id, view] = useState<number>();
 	const [ids, sequence] = useState<number[]>([]);

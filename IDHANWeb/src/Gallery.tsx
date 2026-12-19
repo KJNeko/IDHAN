@@ -1,7 +1,8 @@
 import {Relationships} from './Relationships';
-import {useEffect, useMemo, useState} from 'react';
-import type {RecordInfo, SearchSort} from '@idhan/client';
+import {memo, useEffect, useMemo, useState} from 'react';
+import type {RecordInfo, SearchOptions, SearchSort} from '@idhan/client';
 import {Action, bytes, message, Domain, split, Status, TagEditor, useArchive, useLoad} from './ui';
+import {useGallery} from './useGallery';
 import {Media} from './Viewer';
 
 function Matches({term, choose, domain}: { term: string; choose: (v: string) => void; domain?: string }) {
@@ -55,9 +56,7 @@ function TagSearch() {
 	);
 }
 
-const limit = 48;
-
-function PageTags({records, query}: { records: RecordInfo[]; query: string }) {
+const ResultTags = memo(function ResultTags({records, query}: { records: RecordInfo[]; query: string }) {
 	const {search} = useArchive();
 	const [filter, set] = useState('');
 	const tags = useMemo(() => {
@@ -71,11 +70,11 @@ function PageTags({records, query}: { records: RecordInfo[]; query: string }) {
 	return (
 		<>
 			<h3>
-				Tags on page <span>{tags.length}</span>
+				Result tags <span>{tags.length}</span>
 			</h3>
 			<input
 				type="search"
-				aria-label="Filter page tags"
+				aria-label="Filter result tags"
 				placeholder="Filter tags"
 				value={filter}
 				onChange={(e) => set(e.target.value)}
@@ -100,9 +99,13 @@ function PageTags({records, query}: { records: RecordInfo[]; query: string }) {
 			</div>
 		</>
 	);
-}
+});
 
-export function Gallery({query, rev, sequence}: { query: string; rev: number; sequence: (ids: number[]) => void }) {
+export function Gallery({query, rev, sequence}: {
+	query: string;
+	rev: number;
+	sequence: (ids: number[]) => void;
+}) {
 	const {client, open, search, refresh} = useArchive();
 	const [text, edit] = useState(query);
 	const [lookupError, fail] = useState('');
@@ -111,36 +114,27 @@ export function Gallery({query, rev, sequence}: { query: string; rev: number; se
 	const [asc, direction] = useState(false);
 	const [domain, setDomain] = useState('');
 	const [deleted, include] = useState(true);
-	const [list, layout] = useState(true);
+	const [list, layout] = useState(false);
+	const [tileSize, setTileSize] = useState(140);
+	const {data: sizes = [128, 256, 512]} = useLoad('thumbnail-sizes', (signal) => client.thumbnailSizes(signal));
+	const displaySize = list ? 30 : tileSize;
+	const requestSize = sizes.find((size) => size >= displaySize) ?? sizes.at(-1) ?? displaySize;
 	const [selected, select] = useState<number[]>([]);
-	const [offset, page] = useState(0);
-	const filter = JSON.stringify([query, domain, sort, asc, deleted]);
-	const [previous, remember] = useState(filter);
-	if (previous !== filter) {
-		remember(filter);
-		page(0);
-		select([]);
-	}
+	const options = useMemo<SearchOptions>(() => ({
+		tags: split(query),
+		tag_domains: domain ? [+domain] : undefined,
+		include_deleted: deleted,
+		sort: {by: sort, order: asc ? 'asc' : 'desc'},
+	}), [query, domain, deleted, sort, asc, rev]);
+	const {ids, records, metadata, visible, container, rowStyle, paddingTop, paddingBottom, loading, error, retry} =
+		useGallery(options, rev, list, tileSize);
+	const missing = metadata.size - records.length;
+
+	const selection = useMemo(() => new Set(selected), [selected]);
+
 	useEffect(() => edit(query), [query, rev]);
-	const {data, error} = useLoad(JSON.stringify([filter, offset, rev]), async (s) => {
-		const hit = await client.search(
-			{
-				tags: split(query),
-				tag_domains: domain ? [+domain] : undefined,
-				include_deleted: deleted,
-				sort: {by: sort, order: asc ? 'asc' : 'desc'},
-				offset,
-				limit,
-			},
-			s,
-		);
-		const batch = await client.metadata(hit.record_ids ?? [], s);
-		return {...batch, next: hit.truncated, count: hit.record_ids?.length ?? 0};
-	});
-	useEffect(() => {
-		sequence(data?.records.map((r) => r.id) ?? []);
-		select([]);
-	}, [data, sequence]);
+	useEffect(() => select([]), [options]);
+	useEffect(() => sequence(ids), [ids, sequence]);
 
 	function sortBy(by: SearchSort) {
 		direction(sort === by ? !asc : false);
@@ -172,14 +166,13 @@ export function Gallery({query, rev, sequence}: { query: string; rev: number; se
 			fail('Enter a record ID between 1 and 2147483647.');
 			return;
 		}
-		page(0);
 		search(q);
 	}
 
 	return (
 		<>
 			<div className="workspace">
-				<aside>{data && <PageTags records={data.records} query={query}/>}</aside>
+				<aside><ResultTags records={records} query={query}/></aside>
 				<div className="results">
 					<div className="filters">
 						<form
@@ -219,7 +212,6 @@ export function Gallery({query, rev, sequence}: { query: string; rev: number; se
 												const q = [...split(text.slice(0, text.lastIndexOf(',') + 1)), tag].join(', ');
 												edit(q);
 												focus(false);
-												page(0);
 												search(q);
 											}}
 										/>
@@ -276,97 +268,71 @@ export function Gallery({query, rev, sequence}: { query: string; rev: number; se
 							<TagEditor ids={selected} done={refresh}/>
 						</section>
 					)}
-					<Status
-						error={error}
-						loading={!data}
-						empty={
-							!data?.count &&
-							(offset
-								? 'End of results'
-								: query
-									? 'No matches.'
-									: 'No records found.')
-						}
-					/>
 					<div className="row toolbar">
 						<span>
-							{data?.count ? offset + 1 + '–' + (offset + data.count) : 0} records{' '}
-							{data?.missing.length ? ' · ' + data.missing.length + ' missing' : ''}
+							{ids.length.toLocaleString()} records
+							{missing > 0 && ' · ' + missing + ' missing'}
 						</span>
-						<button disabled={!data?.records.length}
-						        onClick={() => select(data?.records.map((r) => r.id) ?? [])}>
-							Select page
-						</button>
+						<button disabled={!records.length} onClick={() => select(records.map(({id}) => id))}>Select loaded</button>
 						<button aria-pressed={list} onClick={() => layout(true)}>
 							Details
 						</button>
 						<button aria-pressed={!list} onClick={() => layout(false)}>
 							Thumbnails
 						</button>
-						<div className="row pager">
-							<button
-								disabled={!offset}
-								onClick={() => {
-									page(offset - limit);
-									window.scrollTo(0, 0);
-								}}
-							>
-								Previous
-							</button>
-							Page {offset / limit + 1}
-							<button
-								disabled={!data?.next}
-								onClick={() => {
-									page(offset + limit);
-									window.scrollTo(0, 0);
-								}}
-							>
-								Next
-							</button>
-						</div>
+						{!list && (
+							<label className="thumbnail-size">
+								Size
+								<input type="range" aria-label="Thumbnail size" min="100" max="512"
+								       value={tileSize} onChange={(e) => setTileSize(e.target.valueAsNumber)}/>
+								<output>{tileSize}px</output>
+							</label>
+						)}
 					</div>
-					{data && (
-						<div className={list ? 'records' : 'grid'}>
-							{list && (
-								<div className="columns">
-									<span/>
-									<span/>
-									{(
-										[
-											['ID', null],
-											['Type', 'mime'],
-											['Size', 'filesize'],
-											['Dimensions', 'num_pixels'],
-											['Modified', 'file_modified_time'],
-											['Tags', 'num_tags'],
-										] as const
-									).map(([label, by]) =>
-										by ? (
-											<button key={label} onClick={() => sortBy(by)}>
-												{label}
-												{sort === by ? (asc ? ' ↑' : ' ↓') : ''}
-											</button>
-										) : (
-											<span key={label}>{label}</span>
-										),
-									)}
-								</div>
+					{error && <div className="row"><Status error={error}/><button onClick={retry}>Retry</button></div>}
+					{list && (
+						<div className="columns records">
+							<span/>
+							<span/>
+							{(
+								[
+									['ID', null],
+									['Type', 'mime'],
+									['Size', 'filesize'],
+									['Dimensions', 'num_pixels'],
+									['Modified', 'file_modified_time'],
+									['Tags', 'num_tags'],
+								] as const
+							).map(([label, by]) =>
+								by ? (
+									<button key={label} onClick={() => sortBy(by)}>
+										{label}
+										{sort === by ? (asc ? ' ↑' : ' ↓') : ''}
+									</button>
+								) : (
+									<span key={label}>{label}</span>
+								),
 							)}
-							{data.records.map(({id, file, media, tags, kind}) => {
-								const names = tags.map((t) => t.text).join(', ');
+						</div>
+					)}
+					<div ref={container} style={{paddingTop, paddingBottom, overflowAnchor: 'none'}}>
+						<div className={list ? 'records' : 'grid'} style={rowStyle}>
+							{visible.map((id) => {
+								const {file, media, tags, kind} = metadata.get(id) ?? {};
+								const names = list ? tags?.map((t) => t.text).join(', ') : '';
 								const dimensions = media && 'width' in media ? media.width + ' × ' + media.height : '—';
 								return (
 									<article key={id}>
 										<input
 											type="checkbox"
 											aria-label={'Select ' + id}
-											checked={selected.includes(id)}
+											checked={selection.has(id)}
 											onChange={(e) =>
 												select(e.target.checked ? [...selected, id] : selected.filter((x) => x !== id))
 											}
 										/>
 										<button className="tile" onClick={() => open(id)}>
-											<Media id={id}/>
+											<Media id={id} size={requestSize}/>
 											<span>#{id}</span>
 											<span
 												title={file?.mimeType}>{file?.extension ?? kind ?? file?.mimeType ?? '—'}</span>
@@ -386,7 +352,8 @@ export function Gallery({query, rev, sequence}: { query: string; rev: number; se
 								);
 							})}
 						</div>
-					)}
+					</div>
+					{!error && <Status loading={loading} empty={!ids.length && (query ? 'No matches.' : 'No records found.')}/>}
 				</div>
 			</div>
 		</>

@@ -32,10 +32,15 @@ origin for both connections.
 ## Library shortcuts
 
 - Enter comma-separated tags, a record number such as `#42`, or a SHA-256 digest in the search box.
-- Select a tag in **Tags on page** to toggle it in the search. Counts reflect the current page.
-- Click a column heading to sort, then click again to reverse the order. Switch to **Thumbnails** for a grid.
-- Select records with the checkboxes to apply tags across the current page.
-- Use left and right arrows in the viewer to change records within the page. Escape closes the viewer.
+- The library opens in **Thumbnails** with `rating:safe`. Edit the search or choose **Clear tags** to browse beyond it.
+- Use the **Size** slider beside **Thumbnails** to change the displayed tile size from 100px to 512px.
+  The gallery requests the smallest configured thumbnail that covers the tile, or the largest available size.
+  With the default configuration a 140px tile uses a 256px thumbnail.
+- Scroll anywhere in the results once the search returns. Thumbnails and metadata load near the viewport.
+  Switch to **Details** for sortable columns.
+- Select a tag in **Result tags** to toggle it in the search. Counts reflect loaded records.
+- Use checkboxes or **Select loaded** to tag records together. New results stay unselected.
+- Use the left and right arrows in the viewer to move through results. Escape closes the viewer.
 - Select **Load original** to fetch the full file. Original playback and downloads buffer the file in browser memory.
 
 ## Preview tag relationships

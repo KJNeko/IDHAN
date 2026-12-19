@@ -9,11 +9,13 @@ const testMedia = import.meta.env.VITE_TEST_MEDIA === 'true';
 export function Media({
 						  id,
 						  preview = false,
+						  size = preview ? 1280 : 256,
 						  original = false,
 						  type,
 					  }: {
 	id: number;
 	preview?: boolean;
+	size?: number;
 	original?: boolean;
 	type?: string;
 }) {
@@ -24,12 +26,9 @@ export function Media({
 	const [error, fail] = useState('');
 	useEffect(() => {
 		if (visible || !container.current) return;
-		const observer = new IntersectionObserver(
-			(entries) => {
-				if (entries.some((item) => item.isIntersecting)) show(true);
-			},
-			{rootMargin: '200px'},
-		);
+		const observer = new IntersectionObserver((entries) => {
+			if (entries.some((item) => item.isIntersecting)) show(true);
+		});
 		observer.observe(container.current);
 		return () => observer.disconnect();
 	}, [visible]);
@@ -43,7 +42,7 @@ export function Media({
 		fail('');
 		const request = original
 			? record.file({}, signal).then((res) => res.blob())
-			: record.thumbnail({size: preview ? 1280 : 320}, signal);
+			: record.thumbnail({size}, signal);
 		request.then(
 			(blob) => {
 				if (signal.aborted) return;
@@ -58,7 +57,7 @@ export function Media({
 			controller.abort();
 			if (src) URL.revokeObjectURL(src);
 		};
-	}, [client, id, original, preview, visible]);
+	}, [client, id, original, size, visible]);
 	const unsupported = () => fail('This browser cannot display the file.');
 	return (
 		<span ref={container} className="media">
