@@ -1,3 +1,4 @@
+export * from './JobApi.js';
 export * from './SubscriptionApi.js';
 export {IDHANClient} from './Client.js';
 export {IDHANLibrary} from './Library.js';

@@ -1,0 +1,46 @@
+.jobs .toolbar button {
+    margin-left: auto;
+}
+
+.jobs table {
+    table-layout: fixed;
+}
+
+.jobs th:nth-child(2) {
+    width: 95px;
+}
+
+.jobs th:last-child {
+    width: 40%;
+}
+
+.jobs td {
+    vertical-align: top;
+    padding-block: 6px;
+}
+
+.jobs td:nth-child(2) {
+    text-transform: capitalize;
+}
+
+.jobs .running,
+.jobs summary {
+    color: var(--accent);
+}
+
+.jobs .failed {
+    color: #ffaca3;
+}
+
+.jobs .completed {
+    color: #98d7af;
+}
+
+.jobs pre {
+    margin: 4px 0;
+    background: var(--bg);
+    padding: 6px;
+    white-space: pre-wrap;
+    max-height: 35vh;
+    overflow: auto;
+}

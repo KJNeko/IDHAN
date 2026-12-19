@@ -43,6 +43,27 @@ origin for both connections.
 - Use the left and right arrows in the viewer to move through results. Escape closes the viewer.
 - Select **Load original** to fetch the full file. Original playback and downloads buffer the file in browser memory.
 
+## Jobs
+
+Open **Jobs** to monitor server jobs. The list refreshes every three seconds while the tab is open.
+Expand **Details** for progress and results. **Clear finished** requests removal of completed and failed
+results for everyone on the server. Running jobs continue.
+
+Choose a job and select **Queue job**. Thumbnail generation uses the selected cache size across the archive.
+For a metadata rescan, enter record IDs separated by commas or spaces, or choose **Rescan all metadata**.
+**Deduplicate URLs** normalizes URLs and merges duplicates across the archive.
+
+### Pre-generate gallery thumbnails through the API
+
+Send an authenticated `POST /jobs/thumbnails/generate` to fill missing 256px thumbnails across the archive.
+The job runs independently of the current library search. To fill a different configured cache size, use
+`POST /jobs/thumbnails/generate?size=512`. The server returns HTTP 400 for invalid or unconfigured sizes and
+HTTP 409 if cache writes are disabled or another thumbnail job is active.
+
+Use the returned `job_id` with `GET /jobs/{job_id}/status`. The `progress` object reports processed, generated,
+already cached, skipped and failed counts. Skipped records include unsupported formats and previews the module
+marks as uncacheable. Read `response` on completion for final counts and the last error, if any.
+
 ## Preview tag relationships
 
 Open **Tags → Relationships**. Search on the left, then select a tag or press

@@ -1,3 +1,4 @@
+import {JobApi} from './JobApi.js';
 import {SubscriptionApi} from './SubscriptionApi.js';
 import type {RecordID, TagDomainID, TagID} from './ids.js';
 import {checkRecordID} from './internal/integers.js';
@@ -18,6 +19,7 @@ export class IDHANLibrary {
 	public readonly host: string;
 	public api_key?: string;
 	readonly #http = new Http(this);
+	public readonly jobApi = new JobApi(this.#http);
 	public readonly subscriptionApi = new SubscriptionApi(this.#http);
 
 	constructor(options: ClientOptions) {

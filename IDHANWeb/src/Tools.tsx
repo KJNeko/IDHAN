@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {bytes, message, useArchive, type Page} from './ui';
 import {History} from './History';
+import {Jobs} from './Jobs';
 import {Downloads, Activity} from './Live';
 import {Subscriptions} from './Subscriptions';
 
@@ -8,6 +9,8 @@ export function Tools({page, rev}: { page: Page; rev: number }) {
 	switch (page) {
 		case 'Downloads':
 			return <Downloads key={rev}/>;
+		case 'Jobs':
+			return <Jobs rev={rev}/>;
 		case 'Activity':
 			return <Activity key={rev}/>;
 		case 'Subscriptions':

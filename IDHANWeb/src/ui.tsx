@@ -1,7 +1,7 @@
 import {createContext, useContext, useEffect, useState, type ReactNode} from 'react';
 import type {IDHANClient, TagDomain} from '@idhan/client';
 
-export const pages = ['Library', 'Tags', 'Import', 'History', 'Downloads', 'Subscriptions', 'Activity'] as const;
+export const pages = ['Library', 'Tags', 'Import', 'History', 'Downloads', 'Subscriptions', 'Jobs', 'Activity'] as const;
 export type Page = (typeof pages)[number];
 export const Archive = createContext<{
 	client: IDHANClient;
