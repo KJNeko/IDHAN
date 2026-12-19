@@ -2,6 +2,7 @@
 
 #include <spdlog/spdlog.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -358,6 +359,23 @@ std::expected< std::shared_ptr< WorkerRunner::PendingCallback >, std::string > W
 	return pending;
 }
 
+void WorkerRunner::sendResult( const Json::Value& body, const std::span< const int > fds )
+{
+	const auto sent { send( body, fds ) };
+	if ( sent ) return;
+
+	Json::Value failure {};
+	failure[ ipc::field::TYPE ] = ipc::toWire( ipc::MessageType::RESULT );
+	failure[ ipc::field::CALL_ID ] = body[ ipc::field::CALL_ID ];
+	failure[ ipc::field::OK ] = false;
+	failure[ ipc::field::ERROR ] = std::format( "Cannot transmit module result: {}", sent.error() );
+	if ( const auto fallback { send( failure ) }; !fallback )
+	{
+		spdlog::error( "Cannot report result failure: {}", fallback.error() );
+		::shutdown( m_socket, SHUT_RDWR );
+	}
+}
+
 void WorkerRunner::handleCallbackResult( ipc::Frame&& frame )
 {
 	const std::uint64_t id { frame.body[ ipc::field::CALLBACK_ID ].asUInt64() };
@@ -456,8 +474,7 @@ void WorkerRunner::handleCall( ipc::Frame&& frame )
 		body[ ipc::field::OK ] = false;
 		body[ ipc::field::ERROR ] = reason;
 
-		if ( const auto sent { send( body ) }; !sent )
-			spdlog::error( "Worker could not report a rejected call: {}", sent.error() );
+		sendResult( body );
 	};
 
 	if ( !op )
@@ -561,8 +578,8 @@ std::expected< std::pair< Json::Value, ipc::UniqueFd >, std::string > WorkerRunn
 				const auto thumbnailer { std::static_pointer_cast< ThumbnailerModuleI >( module ) };
 
 				auto result { call.op == ipc::CallOp::THUMB_RGBA ?
-					              thumbnailer->createThumbnailRaw( data, call.width, call.height ) :
-					              thumbnailer->createThumbnailFile( data, call.width, call.height ) };
+				                  thumbnailer->createThumbnailRaw( data, call.width, call.height ) :
+				                  thumbnailer->createThumbnailFile( data, call.width, call.height ) };
 
 				if ( !result ) return std::unexpected( result.error() );
 
@@ -681,7 +698,7 @@ void WorkerRunner::runCall( QueuedCall call )
 			}
 			else
 			{
-				failure = result.error();
+				failure = result.error().empty() ? "module returned an unspecified error" : result.error();
 			}
 		}
 		catch ( const std::exception& e )
@@ -723,8 +740,7 @@ void WorkerRunner::runCall( QueuedCall call )
 			elapsed_ms,
 			failure );
 
-	if ( const auto sent { send( body, fds ) }; !sent )
-		spdlog::error( "Worker could not send the result for call {}: {}", call.call_id, sent.error() );
+	sendResult( body, fds );
 
 	t_scope = CallScope {};
 }
@@ -767,6 +783,7 @@ void WorkerRunner::sendHeartbeat()
 	Json::Value body {};
 	body[ ipc::field::TYPE ] = ipc::toWire( ipc::MessageType::HEARTBEAT );
 	body[ ipc::field::RSS_KB ] = Json::UInt64 { residentSetKb() };
+	body[ ipc::field::READY ] = m_ready.load();
 	body[ ipc::field::ACTIVE_CALLS ] = Json::UInt64 { m_active_calls.load() };
 
 	if ( const auto sent { send( body ) }; !sent ) spdlog::debug( "Worker heartbeat failed: {}", sent.error() );
@@ -829,6 +846,7 @@ std::expected< void, std::string > WorkerRunner::run()
 				m_ready.store( true );
 			}
 
+			sendHeartbeat();
 			m_queue_ready.notify_all();
 		}
 	};

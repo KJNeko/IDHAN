@@ -18,8 +18,8 @@
 
 #include "Config.hpp"
 #include "MimeIDs.hpp"
-#include "idhan/SHA256.hpp"
 #include "fgl/defines.hpp"
+#include "idhan/SHA256.hpp"
 #include "idhan/runtime/Task.hpp"
 #include "logging/log.hpp"
 #include "mime/prescan.hpp"
@@ -105,6 +105,11 @@ template < typename T >
 	settings.liveness_grace = std::chrono::milliseconds {
 		moduleSetting< std::size_t >( name, "liveness_grace_ms", 5000 )
 	};
+
+	settings.startup_timeout = std::chrono::seconds {
+		moduleSetting< std::size_t >( name, "startup_timeout_sec", 120 )
+	};
+	settings.call_timeout = std::chrono::seconds { moduleSetting< std::size_t >( name, "call_timeout_sec", 300 ) };
 
 	// The server logger accepts trace for its file sinks; workers write directly to the console.
 	settings.log_level = config::getSilentDefault< std::string >( "logging", "level", "info" );
@@ -480,16 +485,18 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 	{
 		reply[ ipc::field::ERROR ] = std::format( "module call nesting exceeded the limit of {}", maxCallDepth() );
 	}
-	else if ( auto input { by_reference ? ExpectedInput { referenced.input } :
-	                                      makeCallbackInput( std::move( frame.fds.front() ) ) };
-	          !input )
+	else if (
+		auto input {
+			by_reference ? ExpectedInput { referenced.input } : makeCallbackInput( std::move( frame.fds.front() ) ) };
+		!input )
 	{
 		reply[ ipc::field::ERROR ] = input.error();
 	}
-	else if ( const auto detected {
-				  by_reference ? referenced.mime_id :
-								 co_await mime::prescanMime( mime::MimeReader { ( *input )->blob().view() } ) };
-	          detected == mime_ids::UNKNOWN )
+	else if (
+		const auto detected {
+			by_reference ? referenced.mime_id :
+						   co_await mime::prescanMime( mime::MimeReader { ( *input )->blob().view() } ) };
+		detected == mime_ids::UNKNOWN )
 	{
 		reply[ ipc::field::ERROR ] = "could not determine the mime type of the callback payload";
 	}
@@ -591,7 +598,15 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 	}
 
 	if ( const auto posted { worker->post( reply, reply_fds ) }; !posted )
-		log::warn( "Could not answer module callback {}: {}", callback_id, posted.error() );
+	{
+		Json::Value failure {};
+		failure[ ipc::field::TYPE ] = ipc::toWire( ipc::MessageType::CALLBACK_RESULT );
+		failure[ ipc::field::CALLBACK_ID ] = Json::UInt64 { callback_id };
+		failure[ ipc::field::OK ] = false;
+		failure[ ipc::field::ERROR ] = std::format( "Cannot transmit callback response: {}", posted.error() );
+		if ( const auto fallback { worker->post( failure ) }; !fallback )
+			worker->terminate( std::format( "Cannot answer module callback {}: {}", callback_id, fallback.error() ) );
+	}
 
 	co_return;
 }

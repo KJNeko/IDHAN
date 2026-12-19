@@ -126,6 +126,7 @@ class WorkerRunner
 
 	[[nodiscard]] std::expected< CallbackInput, std::string > describeInput( const ModuleFile& file );
 
+	void sendResult( const Json::Value& body, std::span< const int > fds = {} );
 	void sendHeartbeat();
 
 	void failAllCallbacks( const std::string& reason );
