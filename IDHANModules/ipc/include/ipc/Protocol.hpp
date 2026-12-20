@@ -68,6 +68,9 @@ inline constexpr auto SIMPLE_TYPE { "simple_type" };
 inline constexpr auto VARIANT { "variant" };
 inline constexpr auto VALUE { "value" };
 inline constexpr auto FILE_SIZE { "file_size" };
+inline constexpr auto GENERATION_LIMIT { "generation_limit" };
+inline constexpr auto GENERATED_REF { "generated_ref" };
+inline constexpr auto CHUNK_OFFSET { "chunk_offset" };
 inline constexpr auto INPUT_REF { "input_ref" };
 inline constexpr auto EMBEDDING { "embedding" };
 inline constexpr auto MODEL_NAME { "model_name" };
@@ -88,6 +91,7 @@ enum class MessageType : std::uint8_t
 	HEARTBEAT, //!< Periodic proof of life, plus RSS for the recycling decision.
 	RESULT, //!< A CALL finished. Carries the output blob, if any.
 	CALLBACK, //!< A module is asking the host to re-dispatch work.
+	RELEASE_GENERATED, //!< Drop a generated-file reference before the parent call finishes.
 };
 
 enum class CallOp : std::uint8_t
@@ -106,6 +110,7 @@ enum class CallbackKind : std::uint8_t
 	PROBE, //!< ModuleCallbacks::probe
 	THUMBNAIL, //!< ModuleCallbacks::thumbnail
 	GENERATE, //!< ModuleCallbacks::generate
+	APPEND_GENERATED, //!< One sealed chunk of generated output.
 };
 
 enum class MetadataVariant : std::uint8_t
@@ -131,6 +136,7 @@ enum class MetadataVariant : std::uint8_t
 		case MessageType::HEARTBEAT:
 		case MessageType::RESULT:
 		case MessageType::CALLBACK:
+		case MessageType::RELEASE_GENERATED:
 			return true;
 	}
 
@@ -161,6 +167,7 @@ enum class MetadataVariant : std::uint8_t
 		case CallbackKind::PROBE:
 		case CallbackKind::THUMBNAIL:
 		case CallbackKind::GENERATE:
+		case CallbackKind::APPEND_GENERATED:
 			return true;
 	}
 
@@ -216,6 +223,8 @@ enum class MetadataVariant : std::uint8_t
 			return "heartbeat";
 		case MessageType::RESULT:
 			return "result";
+		case MessageType::RELEASE_GENERATED:
+			return "release_generated";
 		case MessageType::CALLBACK:
 			return "callback";
 	}
@@ -254,6 +263,8 @@ enum class MetadataVariant : std::uint8_t
 			return "probe";
 		case CallbackKind::THUMBNAIL:
 			return "thumbnail";
+		case CallbackKind::APPEND_GENERATED:
+			return "append_generated";
 		case CallbackKind::GENERATE:
 			return "generate";
 	}

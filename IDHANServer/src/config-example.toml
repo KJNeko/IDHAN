@@ -54,6 +54,10 @@ path = "./log"
 pool_threads = 4
 render_threads = 2
 
+# Generated files above 16 MiB use anonymous temporary files on this filesystem.
+# Choose a disk-backed directory writable by the server. The limit is per extracted file.
+#generation_directory = "/var/tmp"
+#generation_limit_mb = 8192
 #rss_limit_mb = 2048
 #idle_timeout_sec = 300
 #heartbeat_interval_ms = 1000

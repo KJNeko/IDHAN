@@ -20,6 +20,7 @@
 #include <span>
 #include <unistd.h>
 
+#include "GeneratedOutput.hpp"
 #include "logging/log.hpp"
 
 namespace idhan::modules
@@ -378,13 +379,33 @@ void WorkerProcess::handleFrame( ipc::Frame&& frame )
 				finish( call_id, std::move( outcome ) );
 				return;
 			}
+		case ipc::MessageType::RELEASE_GENERATED:
+			{
+				const auto& call { frame.body[ ipc::field::CALL_ID ] };
+				const auto& ref { frame.body[ ipc::field::GENERATED_REF ] };
+				if ( !call.isUInt64() || !ref.isUInt64() || !frame.fds.empty() )
+				{
+					reject( "invalid generated file release" );
+					return;
+				}
+				const std::lock_guard guard { m_calls_mutex };
+				const auto found { m_generated.find( call.asUInt64() ) };
+				if ( found != m_generated.end() ) found->second.erase( ref.asUInt64() );
+				return;
+			}
 		case ipc::MessageType::CALLBACK:
 			{
 				const auto kind { ipc::fromWire< ipc::CallbackKind >( frame.body[ ipc::field::KIND ] ) };
 				const auto& input_ref { frame.body[ ipc::field::INPUT_REF ] };
+				const auto& generated { frame.body[ ipc::field::GENERATED_REF ] };
+				const bool referenced { input_ref.isUInt64() || generated.isUInt64() };
 				if ( !frame.body[ ipc::field::CALLBACK_ID ].isUInt64() || !kind
+				     || !frame.body[ ipc::field::CALL_ID ].isUInt64()
+				     || ( !generated.isNull() && ( !generated.isUInt64() || !input_ref.isNull() ) )
+				     || ( *kind == ipc::CallbackKind::APPEND_GENERATED
+				          && ( referenced || !frame.body[ ipc::field::CHUNK_OFFSET ].isUInt64() ) )
 				     || !frame.body[ ipc::field::DEPTH ].isUInt() || ( !input_ref.isNull() && !input_ref.isUInt64() )
-				     || ( input_ref.isUInt64() ? !frame.fds.empty() : frame.fds.size() != 1 ) )
+				     || ( referenced ? !frame.fds.empty() : frame.fds.size() != 1 ) )
 				{
 					reject( "callback has invalid fields or descriptors" );
 					return;
@@ -717,6 +738,35 @@ std::expected< void, std::string > WorkerProcess::post( const Json::Value& body,
 	return {};
 }
 
+std::expected< void, std::string > WorkerProcess::appendGenerated(
+	std::uint64_t call_id,
+	std::uint64_t offset,
+	ipc::UniqueFd fd )
+{
+	const auto output { inputForCall( call_id ).output };
+	if ( !output ) return std::unexpected( "No active generator for this chunk" );
+	return output->append( m_settings.generation_directory, m_settings.generation_limit, offset, std::move( fd ) );
+}
+
+bool WorkerProcess::rememberGenerated(
+	std::uint64_t call_id,
+	std::uint64_t ref,
+	std::shared_ptr< const CallInput > input )
+{
+	const std::lock_guard guard { m_calls_mutex };
+	if ( !m_calls.contains( call_id ) ) return false;
+	return m_generated[ call_id ].try_emplace( ref, std::move( input ) ).second;
+}
+
+std::shared_ptr< const CallInput > WorkerProcess::generatedInput( std::uint64_t call_id, std::uint64_t ref )
+{
+	const std::lock_guard guard { m_calls_mutex };
+	const auto call { m_generated.find( call_id ) };
+	if ( call == m_generated.end() ) return {};
+	const auto file { call->second.find( ref ) };
+	return file == call->second.end() ? nullptr : file->second;
+}
+
 InFlightInput WorkerProcess::inputForCall( const std::uint64_t call_id )
 {
 	const std::lock_guard< std::mutex > guard { m_calls_mutex };
@@ -734,6 +784,12 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerProcess::call(
 	body[ ipc::field::CALL_ID ] = Json::UInt64 { call_id };
 
 	auto outcome { std::make_shared< CallOutcome >() };
+	std::shared_ptr< GeneratedOutput > output {};
+	if ( ipc::fromWire< ipc::CallOp >( body[ ipc::field::OP ] ) == ipc::CallOp::GENERATE )
+	{
+		output = std::make_shared< GeneratedOutput >();
+		body[ ipc::field::GENERATION_LIMIT ] = Json::UInt64 { m_settings.generation_limit };
+	}
 
 	std::vector< int > fds {};
 
@@ -747,7 +803,8 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerProcess::call(
 		m_call_inputs.emplace(
 			call_id,
 			InFlightInput { .input = std::move( input ),
-			                .mime_id = static_cast< MimeID >( body[ ipc::field::MIME_ID ].asInt() ) } );
+			                .mime_id = static_cast< MimeID >( body[ ipc::field::MIME_ID ].asInt() ),
+			                .output = output } );
 	}
 
 	struct Suspender
@@ -804,6 +861,18 @@ IDHANTask< std::shared_ptr< CallOutcome > > WorkerProcess::call(
 	{
 		const std::lock_guard< std::mutex > guard { m_calls_mutex };
 		m_call_inputs.erase( call_id );
+		m_generated.erase( call_id );
+	}
+
+	if ( output && outcome->ok )
+	{
+		if ( auto completed {
+				 output->finish( outcome->blob, outcome->body[ ipc::field::FILE_SIZE ], m_settings.generation_limit ) };
+		     !completed )
+		{
+			outcome->ok = false;
+			outcome->error = completed.error();
+		}
 	}
 
 	co_return outcome;

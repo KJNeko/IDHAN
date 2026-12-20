@@ -26,6 +26,8 @@
 namespace idhan::modules
 {
 
+class GeneratedOutput;
+
 struct WorkerSettings
 {
 	std::filesystem::path runner {};
@@ -37,6 +39,8 @@ struct WorkerSettings
 	std::chrono::seconds startup_timeout { 120 };
 	std::chrono::seconds call_timeout { 300 };
 	bool describe_only { false };
+	std::filesystem::path generation_directory { "/var/tmp" };
+	std::size_t generation_limit { 8ULL * 1024 * 1024 * 1024 };
 
 	std::string log_level { "info" };
 
@@ -64,6 +68,7 @@ struct InFlightInput
 {
 	std::shared_ptr< const CallInput > input {};
 	MimeID mime_id { 0 };
+	std::shared_ptr< GeneratedOutput > output {};
 };
 
 class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
@@ -96,6 +101,8 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 	std::mutex m_calls_mutex {};
 	std::unordered_map< std::uint64_t, PendingCall > m_calls {};
 	std::unordered_map< std::uint64_t, InFlightInput > m_call_inputs {};
+	using GeneratedInputs = std::unordered_map< std::uint64_t, std::shared_ptr< const CallInput > >;
+	std::unordered_map< std::uint64_t, GeneratedInputs > m_generated {};
 	std::atomic< std::uint64_t > m_next_call_id { 1 };
 
 	std::atomic< bool > m_retiring { false };
@@ -174,6 +181,16 @@ class WorkerProcess : public std::enable_shared_from_this< WorkerProcess >
 	[[nodiscard]] IDHANTask< std::shared_ptr< CallOutcome > > call(
 		Json::Value body,
 		std::shared_ptr< const CallInput > input );
+
+	[[nodiscard]] bool rememberGenerated(
+		std::uint64_t call_id,
+		std::uint64_t ref,
+		std::shared_ptr< const CallInput > input );
+	[[nodiscard]] std::shared_ptr< const CallInput > generatedInput( std::uint64_t call_id, std::uint64_t ref );
+	[[nodiscard]] std::expected< void, std::string > appendGenerated(
+		std::uint64_t call_id,
+		std::uint64_t offset,
+		ipc::UniqueFd fd );
 
 	[[nodiscard]] InFlightInput inputForCall( std::uint64_t call_id );
 };

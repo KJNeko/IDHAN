@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <format>
 #include <fstream>
 #include <poll.h>
@@ -18,6 +19,7 @@
 
 #include "EmbeddingModule.hpp"
 #include "GeneratorModule.hpp"
+#include "GeneratorSink.hpp"
 #include "MetadataModule.hpp"
 #include "MimeModule.hpp"
 #include "ThumbnailerModule.hpp"
@@ -37,6 +39,25 @@ struct CallScope
 };
 
 thread_local CallScope t_scope {};
+
+// A disk-backed result is borrowed from the server for the lifetime of the parent call.
+// A later callback refers to it by ID instead of returning an unsealed descriptor.
+class GeneratedInput final : public ipc::BlobFile
+{
+	std::function< void() > m_release;
+
+  public:
+
+	const std::uint64_t ref;
+
+	GeneratedInput( ipc::Blob blob, std::uint64_t id, std::function< void() > release ) :
+	  BlobFile( std::move( blob ) ),
+	  m_release( std::move( release ) ),
+	  ref( id )
+	{}
+
+	~GeneratedInput() override { m_release(); }
+};
 
 [[nodiscard]] std::vector< std::byte > toVector( const std::span< const std::byte > bytes )
 {
@@ -215,6 +236,12 @@ std::expected< WorkerRunner::CallbackInput, std::string > WorkerRunner::describe
 		return input;
 	}
 
+	if ( const auto* generated { dynamic_cast< const GeneratedInput* >( &file ) } )
+	{
+		input.fields[ ipc::field::GENERATED_REF ] = Json::UInt64 { generated->ref };
+		return input;
+	}
+
 	input.fields[ ipc::field::FILE_SIZE ] = Json::UInt64 { file.size() };
 
 	if ( const auto* existing { dynamic_cast< const ipc::BlobFile* >( &file ) };
@@ -289,7 +316,23 @@ ModuleCallbacks WorkerRunner::makeCallbacks()
 		auto& answer { **pending };
 		if ( !answer.ok ) return std::unexpected( ModuleError { answer.error } );
 
-		return std::make_unique< ipc::BlobFile >( std::move( answer.blob ) );
+		if ( !answer.blob.valid() ) return std::unexpected( "Missing generated file" );
+		if ( answer.body[ ipc::field::GENERATED_REF ].isNull() )
+			return std::make_unique< ipc::BlobFile >( std::move( answer.blob ) );
+
+		const auto ref { answer.body[ ipc::field::GENERATED_REF ].asUInt64() };
+		Json::Value release {};
+		release[ ipc::field::TYPE ] = ipc::toWire( ipc::MessageType::RELEASE_GENERATED );
+		release[ ipc::field::CALL_ID ] = Json::UInt64 { t_scope.call_id };
+		release[ ipc::field::GENERATED_REF ] = Json::UInt64 { ref };
+		return std::make_unique< GeneratedInput >(
+			std::move( answer.blob ),
+			ref,
+			[ this, release = std::move( release ) ]()
+			{
+				// The host also clears all references on call completion or disconnect.
+				if ( !m_stopping.load() ) (void)send( release );
+			} );
 	};
 
 	callbacks.probe = [ this, attach ]( const ModuleFile& file, std::string file_name )
@@ -320,6 +363,7 @@ std::expected< std::shared_ptr< WorkerRunner::PendingCallback >, std::string > W
 	const std::span< const int > fds )
 {
 	auto pending { std::make_shared< PendingCallback >() };
+	pending->generated_file = kind == ipc::CallbackKind::GENERATE;
 
 	std::uint64_t id { 0 };
 	{
@@ -396,8 +440,16 @@ void WorkerRunner::handleCallbackResult( ipc::Frame&& frame )
 	std::string blob_error {};
 	if ( !frame.fds.empty() )
 	{
-		auto adopted { ipc::Blob::adoptSealed( std::move( frame.fds.front() ) ) };
-		if ( adopted )
+		const auto& ref { std::as_const( frame.body )[ ipc::field::GENERATED_REF ] };
+		// Only the server can supply a read-only generated file. Ordinary replies still require seals.
+		const int flags { ::fcntl( frame.fds.front().get(), F_GETFL ) };
+		const bool disk_file { pending->generated_file && ref.isUInt64() && ref.asUInt64() == id && flags >= 0
+			                   && ( flags & O_ACCMODE ) == O_RDONLY };
+		auto adopted { disk_file ? ipc::Blob::adopt( std::move( frame.fds.front() ) ) :
+		                           ipc::Blob::adoptSealed( std::move( frame.fds.front() ) ) };
+		if ( !ref.isNull() && !disk_file )
+			blob_error = "Invalid generated file reference";
+		else if ( adopted )
 			blob = std::move( *adopted );
 		else
 			blob_error = adopted.error();
@@ -483,6 +535,7 @@ void WorkerRunner::handleCall( ipc::Frame&& frame )
 		return;
 	}
 	call.op = *op;
+	call.generation_limit = frame.body[ ipc::field::GENERATION_LIMIT ].asUInt64();
 
 	if ( !frame.body[ ipc::field::MODULE_INDEX ].isUInt64() )
 	{
@@ -603,12 +656,32 @@ std::expected< std::pair< Json::Value, ipc::UniqueFd >, std::string > WorkerRunn
 				auto sink { ipc::MemfdSink::create() };
 				if ( !sink ) return std::unexpected( sink.error() );
 
-				const auto result {
-					std::static_pointer_cast< GeneratorModuleI >( module )->generate( data, call.hash, **sink )
+				auto flush = [ this ]( std::size_t offset, int fd ) -> std::expected< void, ModuleError >
+				{
+					Json::Value chunk {};
+					chunk[ ipc::field::CHUNK_OFFSET ] = Json::UInt64 { offset };
+					auto reply { dispatchCallback( ipc::CallbackKind::APPEND_GENERATED, chunk, { &fd, 1 } ) };
+					if ( !reply ) return std::unexpected( reply.error() );
+					if ( !( *reply )->ok ) return std::unexpected( ( *reply )->error );
+					return {};
 				};
-				if ( !result ) return std::unexpected( result.error() );
 
-				auto generated { ( *sink )->seal() };
+				// A legacy host has no chunk receiver. Keep its original sealed result path.
+				auto generator { std::static_pointer_cast< GeneratorModuleI >( module ) };
+				if ( !call.generation_limit )
+				{
+					if ( const auto result { generator->generate( data, call.hash, **sink ) }; !result )
+						return std::unexpected( result.error() );
+					auto fd { ( *sink )->seal() };
+					if ( !fd ) return std::unexpected( fd.error() );
+					return std::pair { std::move( body ), std::move( *fd ) };
+				}
+				GeneratorSink output { std::move( *sink ), call.generation_limit, flush };
+				if ( const auto result { generator->generate( data, call.hash, output ) }; !result )
+					return std::unexpected( result.error() );
+
+				body[ ipc::field::FILE_SIZE ] = Json::UInt64 { output.written() };
+				auto generated { output.finish() };
 				if ( !generated ) return std::unexpected( generated.error() );
 
 				return std::pair { std::move( body ), std::move( *generated ) };
@@ -820,6 +893,7 @@ void WorkerRunner::handleFrame( ipc::Frame&& frame )
 			[[fallthrough]];
 		case ipc::MessageType::RESULT:
 			[[fallthrough]];
+		case ipc::MessageType::RELEASE_GENERATED:
 		case ipc::MessageType::CALLBACK:
 			spdlog::warn( "Worker received a host-bound message '{}'", toString( *type ) );
 			return;
