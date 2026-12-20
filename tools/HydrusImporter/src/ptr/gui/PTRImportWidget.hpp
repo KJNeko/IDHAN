@@ -35,7 +35,13 @@ class PTRImportWidget final : public QWidget
 	void onImport();
 	void onCancel();
 	void onProgress( const QString& status );
-	void onSubProgress( int current, int total, const QString& status, const QString& path );
+	void onSubProgress(
+		int current,
+		int total,
+		const QString& status,
+		const QString& path,
+		const QString& source,
+		const QString& target );
 	void onTagProgress(
 		int resolved,
 		int total,
@@ -51,7 +57,14 @@ class PTRImportWidget final : public QWidget
   private:
 
 	void resetRun();
-	void showStep( int current, int total, const QString& status, const QString& unit, const QString& details );
+	void showStep(
+		int current,
+		int total,
+		const QString& status,
+		const QString& unit,
+		const QString& details,
+		const QString& source = {},
+		const QString& target = {} );
 	void updateTiming();
 	void showPlan( int chunks, bool hasRelationships, int resumed, bool relationshipsDone );
 	void updateTotals();

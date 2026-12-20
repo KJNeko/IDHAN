@@ -19,7 +19,13 @@ struct CollapsedRelation
 	EventOp op;
 };
 
-std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events );
+enum class RelationKind
+{
+	Parent,
+	Alias
+};
+
+std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events, RelationKind kind );
 
 struct RelationsFileStats
 {

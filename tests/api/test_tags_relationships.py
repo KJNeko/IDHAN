@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from api_test_helpers import json_response
+from api_test_helpers import json_response, make_test_png
 
 FIELDS = {
     "parents": ("child_id", "parent_id", "parents", "children"),
@@ -174,7 +174,7 @@ class RecordGraph:
             result = json_response(self.client.post("/search", json={
                 "tag_ids": [self.ids[tag]], "tag_domains": [self.domain], "display": display,
             }))
-            assert result["record_ids"] == ([self.record] if tag in expected else []), (tag, display)
+            assert result == ([self.record] if tag in expected else []), (tag, display)
 
 
 @pytest.fixture
@@ -387,6 +387,19 @@ def test_incomparable_older_tags_both_survive(graph):
     graph.check_search("c")
 
 
+def test_autocomplete_combined_includes_stored_and_displayed_tags(graph, namespace):
+    graph.mapping("add", "ac")
+    graph.change("alias", "create", "ab")
+
+    # a is stored only, b is displayed only, and c is both on the same record.
+    for mode, expected in (("storage", "ac"), ("display", "bc"), ("combined", "abc")):
+        matches = json_response(graph.client.get("/tags/autocomplete", params={
+            "tag": f"{namespace}:", "tag_domains": graph.domain,
+            "tag_display_type": mode, "include_unused": False,
+        }))
+        assert {row["tag_id"]: row["count"] for row in matches} == {graph.ids[tag]: 1 for tag in expected}
+
+
 @pytest.mark.parametrize("paths", [("ab",), ("ab", "cb")], ids=["single", "converging"])
 @pytest.mark.parametrize("read", ["info", "autocomplete"])
 def test_immediate_unique_record_counts(graph, namespace, paths, read):
@@ -415,6 +428,34 @@ def race(left, right):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         return list(pool.map(send, (left, right)))
+
+
+def test_concurrent_deletes_with_crossed_storage_and_display_counts(graph):
+    # The first writer stores D and displays C. The second stores C and
+    # displays D. Separate storage and display passes take opposite locks.
+    graph.change("alias", "create", "ac", "bd")
+    second = json_response(graph.client.post("/file/import", content=make_test_png(),
+                                             headers={"content-type": "application/octet-stream"}))["record_id"]
+    params = {"tag_domain_id": graph.domain}
+
+    def edit(action, record, tags):
+        return graph.client.post(f"/records/tags/{action}", params=params,
+                                 json={"records": [record], "sets": [[graph.ids[tag] for tag in tags]]})
+
+    try:
+        for _ in range(5):
+            json_response(edit("add", graph.record, "ad"))
+            json_response(edit("add", second, "bc"))
+            responses = race(lambda: edit("remove", graph.record, "ad"),
+                             lambda: edit("remove", second, "bc"))
+            for response in responses:
+                json_response(response)
+            for tag in "abcd":
+                info = json_response(graph.client.get(f"/tags/{graph.ids[tag]}/info",
+                                                      params={"tag_domains": graph.domain}))
+                assert (info["storage_count"], info["display_count"]) == (0, 0)
+    finally:
+        json_response(graph.client.delete(f"/records/{second}/file"))
 
 
 @pytest.mark.parametrize("kind", FIELDS)
@@ -670,7 +711,23 @@ def test_relationship_inspection_pages(api_client, isolated_tag_domain, namespac
     assert api_client.get(path, params={**params, "offset": -1}).status_code == 400
 
 
-def test_cross_domain_search_uses_exact_display_tags(api_client, graph, namespace):
+def test_bulk_metadata_deduplicates_shared_tag_text(api_client, graph, namespace, record):
+    tags = json_response(api_client.post("/tags/create", json=[
+        {"namespace": namespace, "subtag": "x:y"},
+        {"namespace": f"{namespace}:x", "subtag": "y"},
+    ]))
+    ids = [tag["tag_id"] for tag in tags]
+    assert ids[0] != ids[1]
+    json_response(api_client.post(f"{graph.path}/add", params={"tag_domain_id": graph.domain}, json=ids))
+    batch = json_response(api_client.post("/records/metadata", json={
+        "record_ids": [graph.record, record["id"], graph.record],
+    }))
+    expected = json_response(api_client.get(f"/records/{graph.record}/info"))["tags"]
+    assert [tag["text"] for tag in expected] == [f"{namespace}:x:y"]
+    assert [row["tags"] for row in batch["records"]] == [expected, [], expected]
+
+
+def test_cross_domain_search_uses_exact_display_tags(api_client, graph, namespace, record):
     other = json_response(api_client.post("/tags/domain/create", json={"name": f"api_{uuid4().hex}"}))["tag_domain_id"]
     try:
         graph.mapping("add", "ad")
@@ -678,10 +735,15 @@ def test_cross_domain_search_uses_exact_display_tags(api_client, graph, namespac
         json_response(api_client.post(f"{graph.path}/add", params={"tag_domain_id": other},
                                       json=[graph.ids["b"], graph.ids["c"]]))
 
+        batch = json_response(api_client.post("/records/metadata", json={"record_ids": [record["id"], graph.record]}))
+        expected = json_response(api_client.get(f"/records/{graph.record}/info"))["tags"]
+        assert [tag["text"] for tag in expected].count(f"{namespace}:b") == 2
+        assert [row["tags"] for row in batch["records"]] == [[], expected]
+
         def search(tags, **options):
             body = {"tags": [("-" if t.startswith("-") else "") + f"{namespace}:{t[-1]}" for t in tags],
                     "tag_domains": [graph.domain, other], **options}
-            return json_response(api_client.post("/search", json=body))["record_ids"]
+            return json_response(api_client.post("/search", json=body))
 
         assert search(["b", "c"]) == [graph.record]
         assert search(["c", "d"]) == [graph.record]
@@ -813,7 +875,7 @@ def test_set_assignment_and_edits_publish_or_rollback(graph, shared_sets):
         result = json_response(graph.client.post("/search", json={
             "tag_domains": [graph.domain], "tag_ids": [tag], "display": display,
         }))
-        assert result["record_ids"] == [graph.record]
+        assert result == [graph.record]
     json_response(graph.client.post(path + "/remove", json={"set_ids": shared_sets}))
     graph.check_record()
 

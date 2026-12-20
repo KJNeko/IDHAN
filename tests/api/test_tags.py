@@ -52,6 +52,20 @@ def test_search_existing_tag(api_client, tag_pair, created_tag):
         assert lookup(api_client, query) == {"found": True, "tag_id": created_tag}
 
 
+def test_batch_lookup_skips_missing_tags(api_client, tag_pair, created_tag):
+    missing = {**tag_pair, "subtag": "unused"}
+    other = {**tag_pair, "namespace": tag_pair["namespace"] + "_unused"}
+    folded = {key: value.upper() for key, value in tag_pair.items()}
+    pairs = [missing, tag_pair, other, folded, missing]
+
+    assert json_response(api_client.post("/tags/lookup", json=pairs)) == [0, created_tag, 0, created_tag, 0]
+    for pair in (missing, other):
+        assert lookup(api_client, text(pair)) == {"found": False}
+
+    added, = create_ids(api_client, [missing])
+    assert json_response(api_client.post("/tags/lookup", json=[missing])) == [added]
+
+
 def test_search_missing_tag(api_client, tag_pair):
     assert lookup(api_client, text(tag_pair)) == {"found": False}
 

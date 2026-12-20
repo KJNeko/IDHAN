@@ -87,6 +87,14 @@ http::HTTPTask< http::JsonResult< QueuedJobResponse > > rescanMetadata( db::DBCo
 // clang-format on
 
 // clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/jobs/database/vacuum"}]]
+[[= http::Group{"Jobs"}]]
+[[= http::Description{"Queue VACUUM (ANALYZE) for the configured IDHAN schema. Poll /jobs/{job_id}/status for table progress and failures."}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueDatabaseVacuum( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
 [[=http::Endpoint{proxygen::HTTPMethod::POST, "/jobs/urls/deduplicate"}]]
 [[=http::Group{"Jobs"}]]
 http::HTTPTask< http::JsonResult< QueuedJobResponse > >	queueUrlDeduplication( db::DBContext& db, [[maybe_unused]] http::RequestContext context );

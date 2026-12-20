@@ -48,15 +48,21 @@ For JSON storage, explicitly encode bigint values as decimal strings.
 const json = JSON.stringify(info, (_, value) => typeof value === 'bigint' ? value.toString() : value);
 ```
 
+## Database maintenance
+
+Call `await client.jobApi.vacuumDatabase()` to queue a manual `VACUUM (ANALYZE)` for the
+IDHAN schema. The returned job ID identifies the entry in `await client.jobApi.list()`.
+An active vacuum job on the same server causes a second request to return HTTP 409.
+
 ## Gallery
 
 ```ts
 async function loadPage(tags: string[], offset: number, signal: AbortSignal) {
-    const page = await client.search({
+    const ids = await client.search({
         tags, offset, limit: 60, sort: {by: 'import_time', order: 'desc'}
     }, signal);
-    const {records, missing} = await client.metadata(page.record_ids ?? [], signal);
-    return {records, missing, nextOffset: page.truncated ? offset + page.count : undefined};
+    const {records} = await client.metadata(ids, signal);
+    return {records, nextOffset: ids.length === 60 ? offset + ids.length : undefined};
 }
 
 const controller = new AbortController();
@@ -65,9 +71,9 @@ const firstPage = await loadPage([], 0, controller.signal);
 
 Call `controller.abort()` when leaving the screen or replacing a search. Use a new controller for the next search.
 An empty tag list browses active records. Supply either `tags` or `tag_ids`. Use `tag_domains` to restrict the
-search. By default the server returns IDs. Request `return: ['ids', 'hashes']` for both.
-
-`count` is the page size. A full page sets `truncated`, so the next page may be empty.
+search. Both `GET /search` and `POST /search` return an ordered JSON array of record IDs.
+Send filters in the POST body. The server rejects response selection flags, the legacy `return` field and `debug`.
+Use the array length for pagination. A full page may be followed by an empty one.
 Advance by the number of search hits even if some IDs went missing before metadata loaded.
 
 `metadata(ids, signal)` automatically sends up to 1,000 IDs per request and merges the responses.

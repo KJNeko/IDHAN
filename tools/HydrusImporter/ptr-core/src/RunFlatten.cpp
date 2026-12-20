@@ -255,8 +255,8 @@ FlattenOutcome runFlatten(
 
 			announce( FlattenStage::Relations );
 
-			const auto parents = collapseRelations( std::move( scan.parents ) );
-			const auto siblings = collapseRelations( std::move( scan.siblings ) );
+			const auto parents = collapseRelations( std::move( scan.parents ), RelationKind::Parent );
+			const auto siblings = collapseRelations( std::move( scan.siblings ), RelationKind::Alias );
 
 			const TagLookup lookup = [ &definitions ]( const std::uint32_t tag_id )
 			{ return definitions.tag( tag_id ); };

@@ -8,7 +8,6 @@
 
 #include "IDHANTypes.hpp"
 #include "TagResponses.hpp"
-#include "core/search/SearchTypes.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
 #include "idhan/http/routing/RouteSpec.hpp"
 #include "tagHelpers.hpp"
@@ -21,12 +20,19 @@ class DBContext;
 namespace idhan::httpapi
 {
 
+enum class TagCountDisplayType
+{
+	storage,
+	display,
+	combined
+};
+
 [[nodiscard]] http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 	db::DBContext& db,
 	std::string search_value,
 	std::size_t limit,
 	bool include_unused,
-	HydrusDisplayType display = HydrusDisplayType::DISPLAY,
+	TagCountDisplayType display = TagCountDisplayType::display,
 	std::vector< TagDomainID > domains = {} );
 
 struct GetTagInfoFromPathQuery
@@ -44,12 +50,6 @@ struct GetTagInfoFromQueryQuery
 struct TagSearchParameters
 {
 	std::string tag;
-};
-
-enum class TagCountDisplayType
-{
-	storage,
-	display
 };
 
 struct AutocompleteQuery
@@ -278,9 +278,17 @@ http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags( db::DB
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/autocomplete"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Description{"Search matching tags with usage counts and similarity. The tag parameter is required; limit defaults to 10 and values above 256 are rejected with status 400. tag_domains selects domains; tag_domain is its legacy singular form."}]]
+[[= http::Description{"Search matching tags with usage counts and similarity. The tag parameter is required; limit defaults to 10 and values above 256 are rejected with status 400. tag_domains selects domains; tag_domain is its legacy singular form. Set tag_display_type=combined to use the larger of storage and display counts. With include_unused=false, either count qualifies."}]]
 [[= http::Output< http::ErrorResponse >{404}]]
 http::HTTPTask< http::JsonResult< std::vector< SimilarTag > > > autocomplete( db::DBContext& db, http::Query< AutocompleteQuery > query );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/tags/lookup"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Description{"Look up namespace/subtag pairs in input order. Return zero for missing IDs without creating anything."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+http::HTTPTask< http::JsonResult< std::vector< TagID > > > lookupTags( db::DBContext& db, http::JsonBody< std::vector< CreateTagsFromRequestBodyElement > > body );
 // clang-format on
 
 // clang-format off

@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "IDHANTypes.hpp"
-#include "core/search/SearchStats.hpp"
 #include "core/search/SearchTypes.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/runtime/Task.hpp"

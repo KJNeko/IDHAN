@@ -15,8 +15,11 @@ class SHA256;
 
 namespace idhan::db
 {
+class DBBindings;
 class DBContext;
 class DBTransaction;
+
+runtime::Task<> writeTagMappings( DBContext& db, std::string sql, DBBindings bindings );
 
 runtime::Task<> addRecordTagMappings(
 	DBContext& db,

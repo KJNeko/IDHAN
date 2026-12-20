@@ -253,6 +253,14 @@ http::HTTPTask< http::JsonResult< TagUpdateStatusResponse > > removeMultipleTags
 // clang-format on
 
 // clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/lookup"}]]
+[[= http::Group{"Records"}]]
+[[= http::Description{"Look up SHA-256 hashes, including metadata-only records in input order. Return zero for missing IDs without creating anything."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > lookupRecords( db::DBContext& db, http::JsonBody< StoredRecordsBody > body );
+// clang-format on
+
+// clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/create"}]]
 [[= http::Group{"Records"}]]
 [[= http::Input< CreateRecordBody > {}]]

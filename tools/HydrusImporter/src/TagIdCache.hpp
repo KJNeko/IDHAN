@@ -231,13 +231,15 @@ inline std::optional< HashCacheStats > tryHashCacheStats()
 inline QFuture< std::vector< TagID > > resolveTags(
 	IDHANClient& client,
 	const std::vector< std::pair< std::string, std::string > >& tags,
-	TagRequestStats* stats = nullptr )
+	TagRequestStats* stats = nullptr,
+	bool lookup_only = false )
 {
 	return detail::resolveIds(
 		detail::tagIdCache(),
 		client.getBaseUrl(),
 		tags,
-		[ &client ]( const auto& missing ) { return client.createTags( missing ); },
+		[ &client, lookup_only ]( const auto& missing )
+		{ return lookup_only ? client.lookupTags( missing ) : client.createTags( missing ); },
 		stats );
 }
 

@@ -11,7 +11,6 @@
 
 #include "IDHANTypes.hpp"
 #include "SearchFetch.hpp"
-#include "core/search/SearchStats.hpp"
 #include "core/search/SearchTypes.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
@@ -211,8 +210,6 @@ class SearchQuery
 
 	[[nodiscard]] std::optional< std::size_t > effectiveLimit() const;
 
-	std::shared_ptr< idhan::search::SearchStats > m_stats {};
-
 	[[nodiscard]] runtime::Task< std::expected< std::unordered_map< std::string, TagID >, http::Response > >
 		resolveTags( db::DBContext& db, std::vector< std::string > tags );
 
@@ -225,8 +222,6 @@ class SearchQuery
 		std::vector< TagDomainID > tag_domain_ids,
 		bool return_ids = true,
 		bool return_hashes = false );
-
-	[[nodiscard]] const std::shared_ptr< idhan::search::SearchStats >& stats() const noexcept { return m_stats; }
 
 	void setSortType( SortType type );
 

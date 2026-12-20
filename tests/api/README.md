@@ -192,10 +192,17 @@ docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d i
 ## Two-stage validation
 
 Check that downstream changes never write to the alias cache or update
-mapping ideals, even when a statement would affect zero rows.
+mapping ideals, even when a statement would affect zero rows. The alias
+refresh test also rejects whole-record evaluation for incremental edits.
+The shared refresh test checks alias chains, independent parent support and
+mixed updates. The trigger guards fail if unchanged inputs cause nested writes.
 
 ```sh
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/incremental_rules.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/alias_refresh.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/shared_refresh.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/mapping_refresh.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/trigger_guards.sql
 ```
 
 Generate three reproducible edit histories and compare the incremental SQL

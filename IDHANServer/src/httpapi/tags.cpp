@@ -187,7 +187,7 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 	std::string search_value,
 	const std::size_t limit,
 	const bool include_unused,
-	const HydrusDisplayType display,
+	const TagCountDisplayType display,
 	std::vector< TagDomainID > domains )
 {
 	constexpr std::size_t max_limit { 256 };
@@ -207,7 +207,11 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 			        counts.use_count
 			    FROM tags
 			    CROSS JOIN LATERAL (
-			        SELECT COALESCE(MAX(CASE WHEN $5 THEN storage_count ELSE display_count END), 0) AS use_count
+			        SELECT COALESCE(MAX(CASE
+			            WHEN $5 THEN GREATEST(storage_count, display_count)
+			            WHEN $6 THEN storage_count
+			            ELSE display_count
+			        END), 0) AS use_count
 			        FROM tag_counts
 			        WHERE tag_counts.tag_id = tags.tag_id
 			            AND (cardinality($4::smallint[]) = 0 OR tag_domain_id = ANY ($4::smallint[]))
@@ -216,7 +220,7 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 			)
 			SELECT tag_text, tag_id, score::double precision AS similarity, use_count
 			FROM matches
-			WHERE $6 OR use_count > 0
+			WHERE $7 OR use_count > 0
 			ORDER BY
 			    (tag_text = fold_tag_text($2)) DESC,
 			    (score * use_count) DESC,
@@ -231,7 +235,8 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 	bindings.bind( real_search_value );
 	bindings.bind( static_cast< std::int64_t >( std::min( limit, max_limit ) ) );
 	bindings.bind( domains );
-	bindings.bind( display == HydrusDisplayType::STORED );
+	bindings.bind( display == TagCountDisplayType::combined );
+	bindings.bind( display == TagCountDisplayType::storage );
 	bindings.bind( include_unused );
 
 	const auto rows { co_await db.query( std::string { query }, std::move( bindings ) )
@@ -309,15 +314,51 @@ http::HTTPTask< http::JsonResult< std::vector< SimilarTag > > > autocomplete(
 	auto domains { co_await tagCountDomains( db, std::move( selected_domains ) ) };
 	if ( !domains ) co_return std::move( domains.error() );
 
-	const auto display {
-		query.value.tag_display_type == TagCountDisplayType::storage ?
-			HydrusDisplayType::STORED :
-			HydrusDisplayType::DISPLAY
-	};
 	auto results { co_await getSimilarTags(
-		db, query.value.tag, query.value.limit, query.value.include_unused, display, std::move( *domains ) ) };
-
+		db,
+		query.value.tag,
+		query.value.limit,
+		query.value.include_unused,
+		query.value.tag_display_type,
+		std::move( *domains ) ) };
 	co_return http::JsonResponse< std::vector< SimilarTag > > { std::move( results ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< TagID > > > lookupTags(
+	db::DBContext& db,
+	http::JsonBody< std::vector< CreateTagsFromRequestBodyElement > > body )
+{
+	std::vector< TagID > ids( body.value.size(), 0 );
+	if ( ids.empty() ) co_return http::JsonResponse< std::vector< TagID > > { std::move( ids ) };
+
+	std::vector< std::string > namespaces, subtags;
+	namespaces.reserve( ids.size() );
+	subtags.reserve( ids.size() );
+	for ( auto& pair : body.value )
+	{
+		namespaces.push_back( std::move( pair.tag_namespace ) );
+		subtags.push_back( std::move( pair.subtag ) );
+	}
+
+	// Match createBatchTags normalization without inserting namespaces or tags.
+	db::DBBindings bindings;
+	bindings.bind( namespaces );
+	bindings.bind( subtags );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+				SELECT t.tag_id, input.ord
+				FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS input(ns, subtag, ord)
+				JOIN tag_namespaces n ON n.namespace_text = fold_tag_text(input.ns)
+				JOIN tags t ON t.namespace_id = n.namespace_id AND t.subtag_text = fold_tag_text(input.subtag)
+			)SQL",
+				std::move( bindings ) )
+			.rows< TagID, std::int64_t >()
+	};
+	for ( const auto& [ id, ord ] : rows ) ids[ static_cast< std::size_t >( ord ) - 1 ] = id;
+	co_return http::JsonResponse< std::vector< TagID > > { std::move( ids ) };
 }
 
 http::HTTPTask< http::JsonResult< std::vector< CreatedTagResponse > > > createTagsFromRequest(

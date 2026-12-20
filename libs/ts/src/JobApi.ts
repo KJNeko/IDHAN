@@ -49,6 +49,11 @@ export class JobApi {
 		return this.queue('/jobs/metadata/rescan', jsonBody({records: records === 'all' ? [] : records}));
 	}
 
+	/** Run ordinary VACUUM (ANALYZE) on the configured IDHAN schema. */
+	public vacuumDatabase(): Promise<JobID> {
+		return this.queue('/jobs/database/vacuum');
+	}
+
 	public deduplicateUrls(): Promise<JobID> {
 		return this.queue('/jobs/urls/deduplicate');
 	}

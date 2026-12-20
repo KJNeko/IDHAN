@@ -21,6 +21,7 @@
 #include "ptr/PTRFileParser.hpp"
 #include "ptr/flatten/ChunkFormat.hpp"
 #include "ptr/flatten/Manifest.hpp"
+#include "ptr/flatten/RelationsFile.hpp"
 
 namespace idhan
 {
@@ -55,6 +56,7 @@ enum class ImportStep
 	Update,
 	Dictionary,
 	Chunk,
+	ChunkRemovals,
 	Relationships
 };
 
@@ -109,7 +111,13 @@ class PTRImportWorker : public QObject, public QRunnable
 	void warningsUpdated( qint64 count, const QString& latest );
 	void compactPlan( int chunks, bool has_relationships, int resumed, bool relationships_done );
 	void relationshipsStarted();
-	void subProgress( int current, int total, const QString& status, const QString& path );
+	void subProgress(
+		int current,
+		int total,
+		const QString& status,
+		const QString& path,
+		const QString& source = {},
+		const QString& target = {} );
 	void indexProgress( int current, int total );
 	void tagProgress(
 		int resolved,
@@ -150,8 +158,16 @@ class PTRImportWorker : public QObject, public QRunnable
 	//! Waits for a file or downloader shutdown, stall, or cancellation; true means the file exists.
 	bool waitForFile( const std::filesystem::path& file_path );
 
-	std::size_t m_skipped_aliases {};
-	int addAliases( TagDomainID domain, std::vector< std::pair< TagID, TagID > > pairs, const QString& label );
+	std::size_t m_skipped_relationships {};
+	QString m_relationship_summary {};
+	using TagPair = std::pair< TagID, TagID >;
+	void applyRelationships(
+		TagDomainID domain,
+		RelationKind kind,
+		EventOp op,
+		const std::vector< TagPair >& pairs,
+		ContentStats& stats,
+		const QString& prefix = {} );
 
 	ContentStats processSingleContentFile(
 		const std::string& hash_hex,
@@ -171,6 +187,7 @@ class PTRImportWorker : public QObject, public QRunnable
 	void resolveStepTags(
 		const DefinitionReader& dictionary,
 		StepTags& tags,
+		bool lookup_only,
 		const QString& prefix,
 		ContentStats& stats );
 	idhan::TagID resolvedTag( std::uint32_t ptr_id ) const;
@@ -178,6 +195,7 @@ class PTRImportWorker : public QObject, public QRunnable
 	void importChunk(
 		const DefinitionReader& dictionary,
 		const Chunk& chunk,
+		bool remove,
 		idhan::TagDomainID domain_id,
 		const QString& progress_prefix,
 		ContentStats& stats );

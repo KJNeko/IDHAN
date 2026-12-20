@@ -36,9 +36,12 @@ origin for both connections.
 - Use the **Size** slider beside **Thumbnails** to change the displayed tile size from 100px to 512px.
   The gallery requests the smallest configured thumbnail that covers the tile, or the largest available size.
   With the default configuration a 140px tile uses a 256px thumbnail.
-- Scroll anywhere in the results once the search returns. Thumbnails and metadata load near the viewport.
+- Scroll anywhere in the results once the search returns. Thumbnails load near the viewport.
+  The gallery requests IDs first, then fetches metadata for all results in background batches, prioritizing visible
+  records.
   Switch to **Details** for sortable columns.
-- Select a tag in **Result tags** to toggle it in the search. Counts reflect loaded records.
+- Select a tag in **Result tags** to toggle it in the search. Counts update as metadata arrives and cover all matches
+  when loading finishes.
 - Use checkboxes or **Select loaded** to tag records together. New results stay unselected.
 - Use the left and right arrows in the viewer to move through results. Escape closes the viewer.
 - In the viewer’s **Details** tab, select an **Archive ID** to open the containing archive’s record.
@@ -54,6 +57,17 @@ Choose a job and select **Queue job**. Thumbnail generation uses the selected ca
 For a metadata rescan, enter record IDs separated by commas or spaces, or choose **Rescan all metadata**.
 **Deduplicate URLs** normalizes URLs and merges duplicates across the archive.
 
+### Vacuum and analyze the database
+
+Choose **Vacuum and analyze database** and select **Queue job** to run PostgreSQL
+`VACUUM (ANALYZE)` on the tables, partitions and materialized views in the configured IDHAN schema.
+This refreshes planner statistics and the visibility map. It can cause substantial disk activity on
+large archives, so choose a quiet period. It leaves autovacuum enabled and never runs `VACUUM FULL`.
+
+The API accepts `POST /jobs/database/vacuum` with no body. Poll `GET /jobs/{job_id}/status` for
+the current table and completion counts. A second request while the job is running returns HTTP 409.
+If a table fails, the job continues with the others and reports failures under **Details**.
+
 ### Pre-generate gallery thumbnails through the API
 
 Send an authenticated `POST /jobs/thumbnails/generate` to fill missing 256px thumbnails across the archive.
@@ -65,26 +79,41 @@ Use the returned `job_id` with `GET /jobs/{job_id}/status`. The `progress` objec
 already cached, skipped and failed counts. Skipped records include unsupported formats and previews the module
 marks as uncacheable. Read `response` on completion for final counts and the last error, if any.
 
-## Preview tag relationships
+## Manage tag relationships
 
-Open **Tags → Relationships**. Search on the left, then select a tag or press
-Enter for the first match. The search and selected tag stay in place when
-you switch domain tabs. Counts in the search results cover the entire library.
+Open **Tags → Domains** to edit relationships local to a tag domain, or **Tags → Sets** to edit a shared
+relationship set. Switching tabs, owners or relationship types clears the draft.
 
-The middle panel groups direct rules by direction and shows their sources.
-Click a related tag to follow it, or **Back** to return. **Next** and **Previous**
-page through large lists. Browsing also works on older servers with the direct
-relationship API, where individual rule sources are unavailable.
+| Mode     | Left list                                             | Single tag on the right               |
+|----------|-------------------------------------------------------|---------------------------------------|
+| Aliases  | Alternate spellings such as `cat_ears` and `cat-ears` | Final tag such as `cat ears`          |
+| Parents  | Parents to add                                        | Child that inherits those parents     |
+| Children | Children to update                                    | Parent they inherit                   |
+| Siblings | Tags to suppress                                      | Tag that suppresses them when present |
 
-The optional tester on the right starts with the selected tag. Choose **Keep**
-to include it alongside the next tag you select. Kept tags follow you across
-domains. Change the sets to compare a preview with the domain's applied sets. **Domain only** excludes shared rules.
-**Reset to applied sets** restores the
-domain's configuration in the tester. These choices never change saved rules.
+Click search results on the left to toggle them. Enter adds the first unselected result and selects the search
+text for your next query. The list stays in place across searches. Click a selected tag to remove it.
 
-A preview accepts up to 64 tags and 128 sets. A custom selection can take
-several seconds to compile on a large domain. The two-stage tester requires migration
-`0002.0016` and the matching server. It shows visible domain tags first, then
-the outcome of the selected sets. Reversals across stages are permitted.
-Conflicts within a selection show the failing path. Search matches final
-visible tags exactly and includes missing files with file metadata by default.
+In **Domains**, both searches find tags stored or displayed in the selected domain, including alias sources and
+destinations.
+Each result shows the larger of the two counts. **Include tags unused in this domain** also finds tags with
+zero stored and displayed records. It starts enabled on the right.
+
+Choose one tag on the right to see its direct relationships in the chosen domain or set. Click a related tag to make it
+the new
+destination or use **Back** to return. **Change** lets you search for another destination.
+
+**Add relationships** saves all new pairs in one request and keeps the right-hand tag selected. Existing links
+are skipped. If an alias already points elsewhere, remove it from the list before retrying. The **Domains** tab excludes
+links inherited
+from shared sets.
+
+### Shared sets
+
+In **Sets**, choose an existing set or select **New set**. Both searches cover all domains and include unused
+tags by default. Use **Remove** beside a direct relationship to delete that link. Changes affect every domain
+using the set.
+
+Check the domains that should use the set and clear those that should stop using it. Select **Apply** to
+save changed assignments. If a change fails, its checkbox stays pending so you can retry. Clear all domains
+and apply before deleting a set.

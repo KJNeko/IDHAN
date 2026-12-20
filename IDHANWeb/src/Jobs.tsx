@@ -98,6 +98,7 @@ export function Jobs({rev}: { rev: number }) {
 		if (task === 'all' && !confirm('Rescan metadata for every file in the archive?')) return;
 
 		function submit() {
+			if (task === 'vacuum') return api.vacuumDatabase();
 			if (task === 'urls') return api.deduplicateUrls();
 			if (task === 'all') return api.rescanMetadata('all');
 			if (task === 'records') {
@@ -132,10 +133,13 @@ export function Jobs({rev}: { rev: number }) {
 					<option value="records">Rescan metadata for record IDs</option>
 					<option value="all">Rescan all metadata</option>
 					<option value="urls">Deduplicate URLs</option>
+					<option value="vacuum">Vacuum and analyze database</option>
 				</select></label>
 				{task === 'thumbnails' && <label>Size <select name="size" defaultValue="256" key={sizes.data?.join()}>
 					{(sizes.data ?? [256]).map(size => <option key={size} value={size}>{size}px</option>)}
 				</select></label>}
+				{task === 'vacuum' &&
+                    <small>Refreshes statistics for all IDHAN tables. May increase disk activity.</small>}
 				{task === 'records' && <input name="records" aria-label="Record IDs" placeholder="12, 34, 56" required/>}
 				<button className="primary" disabled={busy || (task === 'thumbnails' && sizes.data?.length === 0)}>
 					Queue job

@@ -1,9 +1,9 @@
 #include "ptr/flatten/RelationsFile.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <format>
 #include <fstream>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -26,24 +26,42 @@ bool relationLess( const RelationEvent& x, const RelationEvent& y )
 	return x.op < y.op;
 }
 
-std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events )
+std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events, RelationKind kind )
 {
 	std::ranges::sort( events, relationLess );
 
 	std::vector< CollapsedRelation > out;
 
-	std::size_t start { 0 };
-	while ( start < events.size() )
+	const auto sameSource = []( const auto& x, const auto& y ) { return x.a == y.a; };
+	const auto sameTarget = []( const auto& x, const auto& y ) { return x.b == y.b; };
+	for ( const auto source : events | std::views::chunk_by( sameSource ) )
 	{
-		std::size_t end { start };
-		while ( end < events.size() && events[ end ].a == events[ start ].a && events[ end ].b == events[ start ].b )
-			++end;
+		// Replacing an alias retires the old target even if the replacement is later deleted.
+		// Keep removals for every retired pair so existing domains can be updated too.
+		std::uint16_t latest_add {};
+		if ( kind == RelationKind::Alias )
+			for ( const auto& event : source )
+				if ( static_cast< EventOp >( event.op ) == EventOp::Add )
+					latest_add = std::max( latest_add, event.update_index );
 
-		// The final event wins, including a delete at the same update index.
-		const auto& last = events[ end - 1 ];
-		out.push_back( { last.a, last.b, static_cast< EventOp >( last.op ) } );
-
-		start = end;
+		const auto first = out.size();
+		for ( const auto pair : source | std::views::chunk_by( sameTarget ) )
+		{
+			// Delete sorts last for a pair at the same update index.
+			const auto& last = pair.back();
+			auto op = static_cast< EventOp >( last.op );
+			if ( kind == RelationKind::Alias && op == EventOp::Add )
+			{
+				if ( last.update_index < latest_add )
+					op = EventOp::Delete;
+				else
+				{
+					// For simultaneous adds retain the highest target ID, as in the prior batch order.
+					for ( auto i = first; i < out.size(); ++i ) out[ i ].op = EventOp::Delete;
+				}
+			}
+			out.push_back( { last.a, last.b, op } );
+		}
 	}
 
 	return out;

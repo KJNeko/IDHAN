@@ -47,24 +47,9 @@ export type SearchOptions = ({ tags?: string[], tag_ids?: never } | { tag_ids: T
 	sort?: { by?: SearchSort, order?: 'asc' | 'desc' };
 	limit?: number;
 	offset?: number;
-	return?: ('ids' | 'hashes')[];
-	debug?: boolean;
 };
 
-export interface SearchResult {
-	record_ids?: RecordID[];
-	hashes?: string[];
-	count: number;
-	truncated: boolean;
-	query_ms: bigint;
-	stats?: {
-		step: string;
-		kind: string;
-		inverted: boolean;
-		rows: bigint;
-		micros?: bigint;
-	}[];
-}
+export type SearchResult = RecordID[];
 
 export interface TagDomain {
 	tag_domain_id: TagDomainID;
@@ -123,7 +108,7 @@ export interface AutocompleteOptions {
 	limit?: number;
 	include_unused?: boolean;
 	tag_domains?: TagDomainID[];
-	tag_display_type?: 'storage' | 'display';
+	tag_display_type?: 'storage' | 'display' | 'combined';
 }
 
 export interface TagMatch {

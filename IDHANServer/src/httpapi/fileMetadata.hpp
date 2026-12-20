@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,12 @@ struct RecordInfoBatchResponse
 	std::vector< RecordInfoResponse > records;
 	std::vector< RecordID > missing;
 };
+
+inline constexpr std::size_t maxMetadataBatchSize { 1000 };
+
+[[nodiscard]] http::HTTPTask< RecordInfoBatchResponse > collectRecordMetadataBatch(
+	db::DBContext& db,
+	std::span< const RecordID > ids );
 
 struct FetchRecordMetadataBatchBody
 {

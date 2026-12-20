@@ -87,6 +87,11 @@ QFuture< std::vector< RecordID > > IDHANClient::storedRecords( const std::vector
 	return requestRecordIds( hashes, QStringLiteral( "/records/stored" ) );
 }
 
+QFuture< std::vector< RecordID > > IDHANClient::lookupRecords( const std::vector< std::string >& hashes )
+{
+	return requestRecordIds( hashes, QStringLiteral( "/records/lookup" ) );
+}
+
 QFuture< std::vector< RecordID > > IDHANClient::requestRecordIds(
 	const std::vector< std::string >& hashes,
 	const QString& path )

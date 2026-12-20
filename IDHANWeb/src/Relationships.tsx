@@ -1,331 +1,324 @@
-import {useMemo, useState} from 'react';
-import {IDHANApiError, IDHANLibrary, type RelationshipSet, type RelationshipStep} from '@idhan/client';
-import {Status, useArchive, useLoad} from './ui';
+import {useState} from 'react';
+import type {DirectTagRelationships, RelationshipEdit, RelationshipOwner, TagMatch} from '@idhan/client';
+import {message, Status, useArchive, useLoad} from './ui';
+import {SetManager} from './SetManager';
 import './Relationships.css';
 
-type Tag = { tag_id: number; tag_text: string };
-const related = (step: RelationshipStep): Tag => ({tag_id: step.related_id, tag_text: step.related_text});
+type Tag = Pick<TagMatch, 'tag_id' | 'tag_text'>;
+type Choose = (tag: Tag) => void;
+type Links = keyof DirectTagRelationships;
 
-// React Fast Refresh preserves the signed-in client even when its class changes.
-// Use the current HTTP implementation without opening a second event stream.
-function useRelationshipClient() {
-	const {client} = useArchive();
-	return useMemo(() => new IDHANLibrary({host: client.host, api_key: client.api_key ?? ''}),
-		[client.host, client.api_key, IDHANLibrary]);
-}
+const groups = {
+	aliases: 'Aliases to',
+	aliased: 'Aliases for this tag',
+	parents: 'Parents',
+	children: 'Children',
+	younger_siblings: 'Suppresses',
+	older_siblings: 'Suppressed by',
+} satisfies Record<Links, string>;
 
-function Lookup({choose, focus}: { choose: (tag: Tag) => void; focus?: Tag }) {
+function Lookup({domain, choose, label, selected}: {
+	domain?: number; choose: Choose; label: string; selected?: Set<number>;
+}) {
 	const {client} = useArchive();
-	const [term, setTerm] = useState('');
-	const {data, error} = useLoad(term, async (signal) => {
-		if (!term.trim()) return [];
+	const [text, setText] = useState('');
+	const [unused, setUnused] = useState(domain === undefined || !selected);
+	const term = text.trim();
+	const {data, error} = useLoad(JSON.stringify([domain, term, unused]), async signal => {
+		if (!term) return [];
 		await new Promise(resolve => setTimeout(resolve, 220));
 		signal.throwIfAborted();
-		return client.autocomplete(term.trim(), {limit: 24, include_unused: true}, signal);
+		return client.autocomplete(term, {
+			tag_domains: domain === undefined ? undefined : [domain],
+			tag_display_type: 'combined', include_unused: unused, limit: 100,
+		}, signal);
 	});
 	return <>
-		<h2>Find a tag</h2>
-		<p className="rule-hint">All domains · Record counts across the library</p>
-		<input type="search" placeholder="Search tags…" aria-label="Find a tag"
-			   value={term} onChange={e => setTerm(e.target.value)}
+		<input type="search" aria-label={label}
+			   placeholder={label + '…'}
+			   value={text} onChange={e => setText(e.target.value)}
 			   onKeyDown={e => {
-				   if (e.key === 'Enter' && data?.[0]) choose(data[0]);
+				   if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+				   const first = data?.find(tag => !selected?.has(tag.tag_id));
+				   if (first) {
+					   choose(first);
+					   e.currentTarget.select();
+				   }
 			   }}/>
-		<Status error={error} loading={!data} empty={term.trim() && !data?.length && 'No matching tags'}/>
-		<div className="rule-matches">{data?.map(t =>
-			<button className="match" aria-pressed={t.tag_id === focus?.tag_id} key={t.tag_id}
-			        onClick={() => choose(t)}>
-				<span>{t.tag_text}</span><small>{t.count.toLocaleString()}</small>
-			</button>)}</div>
+		<label className="rule-unused">
+			<input type="checkbox" checked={unused} onChange={e => setUnused(e.target.checked)}/>
+			{domain === undefined ? 'Include unused tags' : 'Include tags unused in this domain'}
+		</label>
+		{term && <>
+            <Status error={error} loading={!data} empty={!data?.length && 'No matching tags.'}/>
+			{!!data?.length &&
+                <small>{data.length === 100 ? 'Top 100 matches' : 'Matches'} · Higher of stored and displayed
+                    counts</small>}
+            <div className="rule-matches">{data?.map(tag =>
+				<button className="match" key={tag.tag_id} aria-pressed={selected?.has(tag.tag_id)}
+						onClick={() => choose(tag)}>
+					{selected?.has(tag.tag_id) && '✓ '}<span
+					title={tag.tag_text}>{tag.tag_text}</span><small>{tag.count.toLocaleString()}</small>
+				</button>)}</div>
+        </>}
 	</>;
 }
 
-function Edge({step, choose}: { step: RelationshipStep; choose: (tag: Tag) => void }) {
-	const label = {alias: 'aliases to', parent: 'adds parent', suppresses: 'suppresses', visible: '', removed: ''};
-	return <div className={'rule-edge ' + step.kind}>
-		<button onClick={() => choose(step)}>{step.tag_text}</button>
-		<span>{label[step.kind]} →</span>
-		<button onClick={() => choose(related(step))}>{step.related_text}</button>
-	</div>;
-}
-
-type Selection = { tag_domain_id: number; set_ids: number[] };
-type InspectProps = { selection: Selection; choose: (t: Tag) => void; rev: number };
-
-// Older servers return IDs without rule sources. Resolve only the visible page.
-async function domainEdges(client: IDHANLibrary, domain: number, focus: Tag, offset: number, signal: AbortSignal) {
-	const raw = await client.tagRelationships(domain, focus.tag_id, signal);
-	const links = [
-		['aliases', 'alias', false], ['aliased', 'alias', true],
-		['parents', 'parent', false], ['children', 'parent', true],
-		['older_siblings', 'suppresses', true], ['younger_siblings', 'suppresses', false],
-	] as const;
-	const edges = links.flatMap(([field, kind, incoming]) =>
-		raw[field].map(id => ({id, kind, incoming})));
-	const page = edges.slice(offset, offset + 24);
-	const rows: RelationshipStep[] = [];
-	for (let i = 0; i < page.length; i += 6) {
-		signal.throwIfAborted();
-		rows.push(...await Promise.all(page.slice(i, i + 6).map(async ({id, kind, incoming}) => {
-			let text = '#' + id;
-			try {
-				const info = await client.tagInfo(id, signal);
-				text = [info.namespace.text, info.subtag.text].filter(Boolean).join(':');
-			} catch {
-				signal.throwIfAborted();
-			}
-			const other = {tag_id: id, tag_text: text};
-			const [from, to] = incoming ? [other, focus] : [focus, other];
-			return {
-				kind, tag_id: from.tag_id, tag_text: from.tag_text,
-				related_id: to.tag_id, related_text: to.tag_text, set_id: 0
-			};
-		})));
-	}
-	return {rows, more: edges.length > offset + 24};
-}
-
-function Inspector({selection, choose, rev, focus, sets}: InspectProps & { focus: Tag; sets?: RelationshipSet[] }) {
-	const client = useRelationshipClient();
-	const [offset, changePage] = useState(0);
-	const size = sets ? 500 : 24;
-	const {data, error} = useLoad(JSON.stringify([selection, focus.tag_id, rev, offset, size]), async signal => {
-		if (!sets) return domainEdges(client, selection.tag_domain_id, focus, offset, signal);
-		const rows = await client.previewRelationships({
-			...selection,
-			tag_ids: [focus.tag_id],
-			inspect: true,
-			offset
-		}, signal);
-		return {rows: rows.slice(0, size), more: rows.length > size};
+function Inspector({links, choose, remove}: {
+	links: DirectTagRelationships; choose: Choose; remove?: (field: Links, tag: Tag) => void;
+}) {
+	const {client} = useArchive();
+	const [offset, page] = useState(0);
+	const edges = (Object.keys(groups) as Links[]).flatMap(field => links[field].map(id => ({field, id})));
+	const size = 24;
+	const {data, error} = useLoad(String(offset), async signal => {
+		const names = new Map<number, string>();
+		const ids = [...new Set(edges.slice(offset, offset + size).map(edge => edge.id))];
+		for (let i = 0; i < ids.length; i += 6) {
+			signal.throwIfAborted();
+			await Promise.all(ids.slice(i, i + 6).map(async id => {
+				try {
+					const info = await client.tagInfo(id, signal);
+					names.set(id, [info.namespace.text, info.subtag.text].filter(Boolean).join(':'));
+				} catch {
+					signal.throwIfAborted();
+					names.set(id, '#' + id);
+				}
+			}));
+		}
+		return names;
 	});
-	const categories = [
-		['alias', 'Aliases to', 'Aliases for this tag'],
-		['parent', 'Parents', 'Children'],
-		['suppresses', 'Suppresses', 'Suppressed by'],
-	] as const;
+	if (!edges.length) return <Status
+		empty={remove ? 'No direct relationships in this set.' : 'No direct relationships in this domain.'}/>;
 	return <>
-		{(offset > 0 || data?.more) && <div className="rule-heading">
-            <button disabled={!offset} onClick={() => changePage(offset - size)}>Previous</button>
-			{data && data.rows.length > 0 && <small>Relationships {offset + 1}–{offset + data.rows.length}</small>}
-            <button disabled={!data?.more} onClick={() => changePage(offset + size)}>Next</button>
+		{edges.length > size && <div className="rule-heading">
+            <button disabled={!offset} onClick={() => page(offset - size)}>Previous</button>
+            <small>{offset + 1}–{Math.min(offset + size, edges.length)} of {edges.length}</small>
+            <button disabled={offset + size >= edges.length} onClick={() => page(offset + size)}>Next</button>
         </div>}
-		<Status error={error} loading={!data}
-		        empty={!data?.rows.length && 'No direct relationships for this tag in this domain.'}/>
-		{data && categories.flatMap(([kind, outgoing, incoming]) => [outgoing, incoming].map(label => {
-			const edges = data.rows.filter(s => s.kind === kind && (s.tag_id === focus.tag_id) === (label === outgoing));
-			if (!edges.length) return null;
-			return <section className="rule-group" key={label}>
-				<h3>{label} · {edges.length}</h3>
-				{edges.map(step => {
-					const other = label === outgoing ? related(step) : step;
-					const source = step.set_id ? sets?.find(s => s.set_id === step.set_id)?.name : 'Domain';
-					return <button className="match" key={other.tag_id + '-' + step.set_id}
-					               onClick={() => choose(other)}>
-						<span>{other.tag_text}</span>{sets && <small>{source}</small>}
+		<Status error={error} loading={!data}/>
+		{data && (Object.keys(groups) as Links[]).map(field => {
+			const rows = edges.slice(offset, offset + size).filter(edge => edge.field === field);
+			if (!rows.length) return null;
+			return <section key={field} className="rule-group">
+				<h3>{groups[field]} · {links[field].length}</h3>
+				{rows.map(({id}) => {
+					const tag_text = data.get(id) ?? '#' + id;
+					const tag = {tag_id: id, tag_text};
+					const link = <button className="match" key={id} onClick={() => choose(tag)}>
+						{tag_text}<small>#{id}</small>
 					</button>;
+					if (!remove) return link;
+					return <div className="rule-link" key={id}>
+						{link}
+						<button aria-label={`Remove ${groups[field]} · ${tag_text}`}
+								onClick={() => remove(field, tag)}>Remove
+						</button>
+					</div>;
 				})}
 			</section>;
-		}))}
-	</>;
-}
-
-function Comparison({selection, choose, rev, ids, visible}: InspectProps & { ids: number[]; visible: Tag[] }) {
-	const client = useRelationshipClient();
-	const {data, error} = useLoad(JSON.stringify([selection, ids, rev]), signal =>
-		client.previewRelationships({...selection, tag_ids: ids}, signal));
-	if (!data) return <Status error={error && 'Comparison with applied sets failed. ' + error} loading/>;
-	const appliedStage = selection.set_ids.length > 0 && data.some(s => s.stage !== undefined);
-	const baseline = data.filter(s => s.kind === 'visible' && (!appliedStage || s.stage === 'sets'));
-	const added = visible.filter(t => !baseline.some(b => b.tag_id === t.tag_id));
-	const lost = baseline.filter(b => !visible.some(t => t.tag_id === b.tag_id));
-	return <>
-		<h3>Compared with applied sets</h3>
-		<div className="row">
-			{added.map(t => <button className="rule-gain" key={t.tag_id}
-			                        onClick={() => choose(t)}>+ {t.tag_text}</button>)}
-			{lost.map(t => <button className="rule-loss" key={t.tag_id}
-			                       onClick={() => choose(t)}>− {t.tag_text}</button>)}
-			{!added.length && !lost.length && <small>Same visible tags</small>}
-		</div>
-	</>;
-}
-
-function Results({selection, choose, rev, ids, applied}: InspectProps & { ids: number[]; applied: number[] }) {
-	const client = useRelationshipClient();
-	const {data, error} = useLoad(JSON.stringify([selection, ids, rev]), signal =>
-		client.previewRelationships({...selection, tag_ids: ids}, signal));
-	if (!data) return <Status error={error} loading/>;
-	const staged = selection.set_ids.length > 0 && data.some(s => s.stage !== undefined);
-	const domain = data.filter(s => s.stage === 'domain');
-	const final = staged ? data.filter(s => s.stage === 'sets') : data;
-	const visible = final.filter(s => s.kind === 'visible');
-	return <div aria-live="polite">
-		{staged && <StageResults title="After domain rules" steps={domain} choose={choose}/>}
-		<StageResults title={staged ? 'After relationship sets' : 'Visible tags'} steps={final} choose={choose}/>
-		{selection.set_ids.join() !== applied.join() && <Comparison
-            selection={{...selection, set_ids: applied}} {...{choose, rev, ids, visible}}/>}
-	</div>;
-}
-
-function StageResults({title, steps, choose}: { title: string; steps: RelationshipStep[]; choose: (t: Tag) => void }) {
-	const visible = steps.filter(s => s.kind === 'visible');
-	const removed = steps.filter(s => s.kind === 'removed');
-	return <section>
-		<h3>{title} · {visible.length}</h3>
-		<div className="row rule-visible">{visible.map(s =>
-			<button key={s.tag_id} onClick={() => choose(s)}>{s.tag_text}</button>)}</div>
-		{removed.length > 0 && <>
-            <h3>Removed · {removed.length}</h3>
-			{removed.map(s => <div className="rule-removed" key={s.tag_id}>
-				<button onClick={() => choose(s)}>{s.tag_text}</button>
-				<small>{steps.some(r => r.kind === 'suppresses' && r.related_id === s.tag_id)
-					? 'Suppressed' : 'No surviving child'}</small>
-			</div>)}
-        </>}
-		{(['alias', 'parent', 'suppresses'] as const).map((kind, i) => {
-			const edges = steps.filter(s => s.kind === kind);
-			return edges.length > 0 && <section key={kind} className="rule-group">
-                <h3>{['Aliases', 'Parent candidates', 'Suppression'][i]}</h3>
-				{edges.map(s => <Edge key={s.tag_id + '-' + s.related_id} step={s} choose={choose}/>)}
-            </section>;
 		})}
-		{steps.length === visible.length && <p>No rules changed these tags.</p>}
-	</section>;
+	</>;
 }
 
-export function Relationships({rev}: { rev: number }) {
-	const {domains, search} = useArchive();
-	const [selected, select] = useState<number>();
-	const [history, setHistory] = useState<Tag[]>([]);
-	const [pinned, pin] = useState<Tag[]>([]);
-	const [choices, setChoices] = useState<Record<number, number[] | undefined>>({});
-	const active = domains.find(d => d.tag_domain_id === selected) ?? domains[0];
-	const focus = history.at(-1);
-	const choose = (tag: Tag) => {
-		if (tag.tag_id !== focus?.tag_id) setHistory([...history, tag]);
-	};
-	const id = active?.tag_domain_id;
-	const inputs = focus && !pinned.some(t => t.tag_id === focus.tag_id) ? [...pinned, focus] : pinned;
-	return <div className="rule-workspace">
-		<aside className="rule-panel">
-			<Lookup choose={choose} focus={focus}/>
-		</aside>
-		<div className="rule-domains">
-			<div className="domain-tabs" role="tablist" aria-label="Tag domains">
-				{domains.map(({tag_domain_id, domain_name}, index) =>
-					<button key={tag_domain_id} role="tab" id={'domain-tab-' + tag_domain_id}
-							aria-controls={'domain-panel-' + tag_domain_id} aria-selected={tag_domain_id === id}
-							tabIndex={tag_domain_id === id ? 0 : -1} onClick={() => select(tag_domain_id)}
-							onKeyDown={event => {
-								const next: Record<string, number> = {
-									ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: domains.length - 1,
-								};
-								const pos = next[event.key];
-								if (pos === undefined) return;
-								event.preventDefault();
-								const target = domains[(pos + domains.length) % domains.length];
-								if (target) {
-									select(target.tag_domain_id);
-									document.getElementById('domain-tab-' + target.tag_domain_id)?.focus();
-								}
-							}}>{domain_name}</button>)}
-			</div>
-			{!active && <Status empty="No tag domains available."/>}
-			{domains.map(d => <div key={d.tag_domain_id} role="tabpanel" id={'domain-panel-' + d.tag_domain_id}
-								   aria-labelledby={'domain-tab-' + d.tag_domain_id} hidden={d.tag_domain_id !== id}>
-				{d.tag_domain_id === id && <DomainPanel id={id} name={d.domain_name} rev={rev}
-                                                        choose={choose} focus={focus} inputs={inputs}
-                                                        custom={choices[id]}
-                                                        change={value => setChoices({...choices, [id]: value})}
-                                                        back={history.length > 1 ? () => setHistory(history.slice(0, -1)) : undefined}
-                                                        search={search} pinned={pinned} pin={pin}/>}
-			</div>)}
-		</div>
-	</div>;
+const modes = {
+	aliases: {left: 'Aliases', right: 'Final tag', existing: 'aliased'},
+	parents: {left: 'Parents', right: 'Child', existing: 'parents'},
+	children: {left: 'Children', right: 'Parent', existing: 'children'},
+	siblings: {left: 'Suppressed siblings', right: 'Suppressing tag', existing: 'younger_siblings'},
+} as const;
+
+type Mode = keyof typeof modes;
+
+function batch(mode: Mode, ids: number[], target: number): RelationshipEdit {
+	switch (mode) {
+		case 'aliases':
+			return {kind: 'alias', pairs: ids.map(aliased_id => ({aliased_id, alias_id: target}))};
+		case 'parents':
+			return {kind: 'parents', pairs: ids.map(parent_id => ({parent_id, child_id: target}))};
+		case 'children':
+			return {kind: 'parents', pairs: ids.map(child_id => ({child_id, parent_id: target}))};
+		case 'siblings':
+			return {kind: 'siblings', pairs: ids.map(younger_id => ({younger_id, older_id: target}))};
+	}
 }
 
-type PanelProps = {
-	id: number; name: string; rev: number; focus?: Tag; choose: (t: Tag) => void;
-	inputs: Tag[]; pinned: Tag[]; pin: (tags: Tag[]) => void; back?: () => void;
-	custom?: number[]; change: (value?: number[]) => void; search: (text: string) => void;
+type EditorProps = {
+	rev: number;
+	saving: boolean;
+	setSaving: (value: boolean) => void;
 };
 
-function DomainPanel({id, name, rev, focus, choose, inputs, pinned, pin, back, custom, change, search}: PanelProps) {
-	const client = useRelationshipClient();
-	const [run, setRun] = useState('');
-	const [attempt, retry] = useState(0);
-	const [reload, refresh] = useState(0);
-	const {data: sets, error} = useLoad(JSON.stringify([id, rev, reload]), async signal => {
-		try {
-			return await client.relationshipSets(id, signal);
-		} catch (e) {
-			if (e instanceof IDHANApiError && e.status === 404) return null;
-			throw e;
-		}
+function Editor({owner, name, mode, rev, saving, setSaving}: EditorProps & {
+	owner: RelationshipOwner; name: string; mode: Mode;
+}) {
+	const {client, search} = useArchive();
+	const [list, setList] = useState<Tag[]>([]);
+	const [history, navigate] = useState<Tag[]>([]);
+	const [revision, reload] = useState(0);
+	const [failure, fail] = useState('');
+	const [success, report] = useState('');
+	const {left, right, existing} = modes[mode];
+	const target = history.at(-1);
+	const id = owner.tag_domain_id;
+	const shared = owner.set_id !== undefined;
+	const key = JSON.stringify([owner, target?.tag_id, rev, revision]);
+	const {data, error} = useLoad(key, async signal => {
+		if (target) return client.directRelationships(owner, target.tag_id, signal);
 	});
-	const applied = sets?.filter(s => s.applied ?? s.subscribed).map(s => s.set_id) ?? [];
-	const selected = custom === undefined ? applied : sets?.filter(s => custom.includes(s.set_id)).map(s => s.set_id) ?? [];
-	const selection = {tag_domain_id: id, set_ids: selected};
-	const ids = inputs.map(t => t.tag_id);
-	const key = JSON.stringify([selection, ids, rev]);
-	const kept = pinned.some(t => t.tag_id === focus?.tag_id);
-	return <div className="rule-columns">
+	const selected = new Set(list.map(tag => tag.tag_id));
+	const linked = new Set(data?.[existing]);
+	const pending = list.filter(tag => !linked.has(tag.tag_id));
+	const self = target && selected.has(target.tag_id);
+
+	function toggle(tag: Tag) {
+		fail('');
+		report('');
+		setList(selected.has(tag.tag_id) ? list.filter(t => t.tag_id !== tag.tag_id) : [...list, tag]);
+	}
+
+	function changeTarget(next: Tag[]) {
+		fail('');
+		report('');
+		navigate(next);
+	}
+
+	async function write(change: () => Promise<void>) {
+		setSaving(true);
+		fail('');
+		report('');
+		try {
+			await change();
+			reload(n => n + 1);
+		} catch (e) {
+			fail(message(e));
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	async function remove(field: Links, tag: Tag) {
+		if (!target || saving) return;
+		if (!confirm(`Remove this relationship from “${name}” for every domain using the set?\n${target.tag_text} · ${groups[field]} · ${tag.tag_text}`)) return;
+
+		const other = tag.tag_id;
+		const targetId = target.tag_id;
+		// The inspector shows both directions of each stored relationship.
+		const edits = {
+			aliases: batch('aliases', [targetId], other),
+			aliased: batch('aliases', [other], targetId),
+			parents: batch('parents', [other], targetId),
+			children: batch('children', [other], targetId),
+			younger_siblings: batch('siblings', [other], targetId),
+			older_siblings: batch('siblings', [targetId], other),
+		};
+		await write(async () => {
+			await client.editRelationships(owner, 'remove', edits[field]);
+			report(`Removed relationship with ${tag.tag_text} from ${name}`);
+		});
+	}
+
+	async function save() {
+		if (!target || !data || self || !pending.length || saving) return;
+		await write(async () => {
+			// Check every source before the single write. The API replaces existing alias targets.
+			if (mode === 'aliases') {
+				for (let i = 0; i < pending.length; i += 6) {
+					await Promise.all(pending.slice(i, i + 6).map(async tag => {
+						const current = await client.directRelationships(owner, tag.tag_id);
+						if (current.aliases.length) throw Error(tag.tag_text + ' already has an alias destination. Remove it from the list and retry.');
+					}));
+				}
+			}
+			await client.editRelationships(owner, 'create', batch(mode, pending.map(tag => tag.tag_id), target.tag_id));
+			report(`Saved ${pending.length} in ${name} · ${left} → ${target.tag_text}`);
+			setList([]);
+		});
+	}
+
+	return <>
 		<section className="rule-panel">
-			<h2>Relationships in {name}</h2>
-			{focus ? <>
+			<h2>{left} · {list.length}
+				{!!list.length && <button onClick={() => {
+					setList([]);
+					fail('');
+				}}>Clear list</button>}
+			</h2>
+			{!!list.length && <div className="rule-list">
+				{list.map(tag => <button key={tag.tag_id} onClick={() => toggle(tag)}
+										 aria-label={'Remove ' + tag.tag_text}>
+					{tag.tag_text}{linked.has(tag.tag_id) && <small>Already linked</small>} ×
+				</button>)}
+            </div>}
+			<Lookup domain={id} label={'Find ' + left.toLowerCase()} selected={selected} choose={toggle}/>
+		</section>
+		<span className="rule-arrow" aria-hidden="true">→</span>
+		<section className="rule-panel">
+			<h2>{right}</h2>
+			{target ? <>
 				<div className="rule-heading">
-					{back && <button onClick={back}>← Back</button>}
-					<strong>{focus.tag_text}</strong>
-					<button onClick={() => search(focus.tag_text)}>Search library</button>
+					{history.length > 1 && <button onClick={() => changeTarget(history.slice(0, -1))}>← Back</button>}
+					<strong>{target.tag_text}</strong>
+					<small>#{target.tag_id}</small>
+					<button onClick={() => changeTarget([])}>Change</button>
 				</div>
-				<p className="rule-hint">Direct rules in this domain. Select a related tag to follow it.</p>
-				<Inspector key={[id, rev, focus.tag_id, ...applied, Boolean(sets)].join()}
-						   selection={{tag_domain_id: id, set_ids: applied}} sets={sets ?? undefined} {...{
-					choose,
-					rev,
-					focus
-				}}/>
-			</> : <p className="empty">Select a tag to see its relationships.</p>}
+				{self && <p role="alert">Remove {target.tag_text} from the left list to avoid linking it to itself.</p>}
+				<button className="primary rule-save" disabled={!data || !!self || !pending.length || saving}
+				        onClick={save}>
+					{saving ? 'Saving…' : `Add ${pending.length} ${pending.length === 1 ? 'relationship' : 'relationships'} to ${shared ? 'set ' : ''}${name}`}
+				</button>
+				{failure && <p role="alert">{failure}</p>}
+				{success && <p role="status" className="rule-success">{success}</p>}
+				<div className="rule-heading">
+					<h3>Direct relationships</h3>
+					<button onClick={() => search(target.tag_text)}>Search library</button>
+				</div>
+				<Status error={error} loading={!data}/>
+				{error && <button onClick={() => reload(n => n + 1)}>Retry</button>}
+				{data && <Inspector remove={shared ? remove : undefined} key={key} links={data}
+                                    choose={tag => changeTarget([...history, tag])}/>}
+			</> : <Lookup domain={id} label={'Find a ' + right.toLowerCase()} choose={tag => changeTarget([tag])}/>}
 		</section>
-		<section className="rule-panel">
-			<h2>Test tags <small>Optional</small></h2>
-			{sets === null || error ? <div>
-				{sets === null ?
-					<p className="rule-hint">Previews are unavailable on this server. You can still browse direct
-						relationships.</p> :
-					<p role="alert">Could not load relationship sets. {error}</p>}
-				<button onClick={() => refresh(n => n + 1)}>Retry</button>
-			</div> : !sets ? <Status loading/> : !focus ?
-				<p className="empty">Select a tag to preview which tags would appear on a record.</p> : <>
-					<p className="rule-hint">Preview only. Keep a tag to test it alongside the next tag you select.</p>
-					<div className="row rule-inputs">
-						{pinned.map(t => <button key={t.tag_id} aria-label={'Stop keeping ' + t.tag_text}
-												 onClick={() => pin(pinned.filter(i => i.tag_id !== t.tag_id))}>{t.tag_text} ×</button>)}
-						{!kept && <strong>{focus.tag_text}</strong>}
-					</div>
-					{!kept && <button disabled={pinned.length >= 63}
-                                      onClick={() => pin(inputs)}>Keep {focus.tag_text}</button>}
-					{pinned.length > 0 && <button onClick={() => pin([])}>Clear kept tags</button>}
-					<h3>Relationship sets · {selected.length}</h3>
-					<small>{sets.length ? 'Domain rules apply first. Change sets for this test only.' : 'Only domain rules are available.'}</small>
-					{sets.map(s => <label key={s.set_id}>
-						<input type="checkbox" checked={selected.includes(s.set_id)}
-							   onChange={e => change(e.target.checked ? [...selected, s.set_id] : selected.filter(x => x !== s.set_id))}/>
-						{s.name} {(s.applied ?? s.subscribed) && <small>Applied</small>}
-					</label>)}
-					{sets.length > 0 && <div className="row">
-                        <button onClick={() => change()}>Reset to applied sets</button>
-                        <button onClick={() => change([])}>Domain only</button>
-                    </div>}
-					<button className="primary rule-run" onClick={() => {
-						setRun(key);
-						retry(n => n + 1);
-					}}>
-						Test {ids.length} {ids.length === 1 ? 'tag' : 'tags'}
-					</button>
-					{key === run && <Results key={attempt} {...{selection, choose, rev, ids, applied}}/>}
-				</>}
-		</section>
-	</div>;
+	</>;
+}
+
+export function Tags({rev}: { rev: number }) {
+	const {domains} = useArchive();
+	const [shared, setShared] = useState(false);
+	const [selected, select] = useState<number>();
+	const [mode, setMode] = useState<Mode>('aliases');
+	const [saving, setSaving] = useState(false);
+	const active = domains.find(d => d.tag_domain_id === selected) ?? domains[0];
+	const props = {rev, saving, setSaving};
+
+	function editor(owner: RelationshipOwner, name: string) {
+		return <>
+			<div className="rule-toolbar">
+				{!shared && active &&
+                    <label>Tag domain
+                        <select value={active.tag_domain_id} onChange={e => select(Number(e.target.value))}>
+							{domains.map(d => <option key={d.tag_domain_id}
+							                          value={d.tag_domain_id}>{d.domain_name}</option>)}
+                        </select>
+                    </label>}
+				<div className="rule-types">
+					{(Object.keys(modes) as Mode[]).map(key =>
+						<button key={key} aria-pressed={mode === key} onClick={() => setMode(key)}>
+							{key === 'siblings' ? 'Siblings' : modes[key].left}
+						</button>)}
+				</div>
+			</div>
+			<Editor key={JSON.stringify([owner, mode])} owner={owner} name={name} mode={mode} {...props}/>
+		</>;
+	}
+
+	return <fieldset className="rule-workspace" disabled={saving} aria-label="Tag relationships">
+		<nav className="rule-types" aria-label="Relationship scope">
+			<button aria-pressed={!shared} onClick={() => setShared(false)}>Domains</button>
+			<button aria-pressed={shared} onClick={() => setShared(true)}>Sets</button>
+		</nav>
+		{shared ? <SetManager key={rev} setSaving={setSaving}>{editor}</SetManager> : active ?
+			editor({tag_domain_id: active.tag_domain_id}, active.domain_name) :
+			<Status empty="No tag domains available."/>}
+	</fieldset>;
 }

@@ -42,6 +42,8 @@ QVariant PTRHistoryModel::data( const QModelIndex& index, int role ) const
 		case Step:
 			if ( entry.step == ImportStep::Dictionary ) return tr( "Dictionary index" );
 			if ( entry.step == ImportStep::Relationships ) return tr( "Relationships" );
+			if ( entry.step == ImportStep::ChunkRemovals )
+				return tr( "Chunk %1 deletions" ).arg( number( entry.update_index ) );
 			return ( entry.step == ImportStep::Chunk ? tr( "Chunk %1" ) : tr( "Update %1" ) )
 			    .arg( number( entry.update_index ) );
 		case FileCount:

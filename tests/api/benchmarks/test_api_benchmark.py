@@ -84,7 +84,7 @@ def test_search_records(benchmark, api_client, pytestconfig, searchable_record, 
 
     def validate():
         result = json_response(response)
-        assert (result if method == "GET" else result["record_ids"]) == [record["id"]]
+        assert result == [record["id"]]
 
     benchmark.pedantic(request, teardown=validate, rounds=pytestconfig.getoption("--api-benchmark-rounds"),
                        warmup_rounds=1)

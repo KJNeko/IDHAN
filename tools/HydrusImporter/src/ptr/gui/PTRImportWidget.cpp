@@ -172,6 +172,14 @@ PTRImportWidget::PTRImportWidget( QWidget* parent ) :
   m_history_model( new PTRHistoryModel( this ) )
 {
 	ui->setupUi( this );
+	ui->relationshipRow->hide();
+	for ( auto* label : { ui->sourceTag, ui->targetTag } )
+	{
+		label->setTextFormat( Qt::PlainText );
+		label->setSizePolicy( QSizePolicy::Ignored, QSizePolicy::Preferred );
+		label->setWordWrap( true );
+		emphasize( label, 1 );
+	}
 	ptrui::apply( this, ui->importButton, ui->statusLabel );
 	ui->corpusNoteLabel->setTextFormat( Qt::PlainText );
 	ui->warningLabel->setStyleSheet(
@@ -265,6 +273,7 @@ void PTRImportWidget::resetRun()
 	ui->historyCount->clear();
 	ui->clockLabel->setText( tr( "Elapsed  0:00:00" ) );
 	ui->overallTitle->setText( tr( "Overall" ) );
+	ui->relationshipRow->hide();
 	ui->statusLabel->setText( tr( "Ready to import" ) );
 	ui->fileCountLabel->setText( "—" );
 	ui->batchTitle->setText( tr( "Current step" ) );
@@ -306,7 +315,9 @@ void PTRImportWidget::updateCorpusNote()
 					QLocale().toString( static_cast< qulonglong >( manifest.stats.mappings_after_collapse ) ),
 					manifest.discard_terminal_deletes ? tr( "Tag additions only" ) : tr( "Includes tag removals" ) ) );
 		ui->overallTitle->setText( tr( "Overall" ) );
-		onFileProcessed( 0, static_cast< int >( manifest.chunks.size() + m_relationships_pending ) );
+		const bool removals = !manifest.discard_terminal_deletes && manifest.stats.terminal_deletes != 0;
+		const auto steps = manifest.chunks.size() * ( removals ? 2 : 1 ) + m_relationships_pending;
+		onFileProcessed( 0, static_cast< int >( steps ) );
 		updateTotals();
 	}
 	catch ( const std::exception& e )
@@ -393,7 +404,8 @@ void PTRImportWidget::showPlan( int chunks, bool hasRelationships, int resumed, 
 	else if ( !chunks )
 		ui->corpusNoteLabel->setToolTip( tr( "This import contains only parents and aliases." ) );
 	else
-		ui->corpusNoteLabel->setToolTip( tr( "Parents and aliases are applied before record mappings." ) );
+		ui->corpusNoteLabel->setToolTip(
+			tr( "All deletions run first, followed by parent and alias additions, then record mapping additions." ) );
 
 	if ( resumed )
 		ui->corpusNoteLabel->setText(
@@ -406,6 +418,7 @@ void PTRImportWidget::onCancel()
 	if ( !m_importing || m_cancelled ) return;
 	m_cancelled = true;
 	ui->cancelButton->setEnabled( false );
+	ui->relationshipRow->hide();
 	ui->statusLabel->setText( tr( "Cancelling after pending requests…" ) );
 	m_worker->requestCancel();
 }
@@ -413,6 +426,7 @@ void PTRImportWidget::onCancel()
 void PTRImportWidget::onProgress( const QString& status )
 {
 	if ( m_cancelled ) return;
+	ui->relationshipRow->hide();
 	ui->statusLabel->setText( status );
 	ui->batchTitle->setText( tr( "Current step" ) );
 	ui->requestLabel->hide();
@@ -421,9 +435,23 @@ void PTRImportWidget::onProgress( const QString& status )
 	ui->subProgressBar->setValue( 0 );
 }
 
-void PTRImportWidget::onSubProgress( int current, int total, const QString& status, const QString& path )
+void PTRImportWidget::onSubProgress(
+	int current,
+	int total,
+	const QString& status,
+	const QString& path,
+	const QString& source,
+	const QString& target )
 {
-	showStep( current, total, status, tr( "Batches completed" ), QStringLiteral( "POST " ) + path );
+	const bool relationship = !source.isEmpty() || !target.isEmpty();
+	showStep(
+		current,
+		total,
+		status,
+		relationship ? tr( "Pairs completed" ) : tr( "Batches completed" ),
+		QStringLiteral( "POST " ) + path,
+		source,
+		target );
 }
 
 void PTRImportWidget::onTagProgress(
@@ -435,13 +463,13 @@ void PTRImportWidget::onTagProgress(
 	qint64 cached,
 	qint64 last_size )
 {
-	auto details = tr( "POST /tags/create   ·   %1 requests submitted   ·   %2 tags sent   ·   %3 cache hits" )
+	auto details = tr( "%1 tag requests submitted   ·   %2 tags sent   ·   %3 cache hits" )
 	                   .arg( number( requests ), number( submitted ), number( cached ) );
 	if ( requests )
 		details += tr( "   ·   Tags in last request: %1" ).arg( number( last_size ) );
 	else if ( resolved == total )
 		details = tr( "%1 cache hits   ·   No request needed" ).arg( number( cached ) );
-	showStep( resolved, total, status, tr( "Tags resolved" ), details );
+	showStep( resolved, total, status, tr( "Tags checked" ), details );
 }
 
 void PTRImportWidget::showStep(
@@ -449,9 +477,20 @@ void PTRImportWidget::showStep(
 	int total,
 	const QString& status,
 	const QString& unit,
-	const QString& details )
+	const QString& details,
+	const QString& source,
+	const QString& target )
 {
 	if ( m_cancelled ) return;
+	// Let long underscore-separated names wrap without changing the original tag.
+	const auto showTag = []( QLabel* label, QString name )
+	{
+		label->setToolTip( name.toHtmlEscaped() );
+		label->setText( name.replace( "_", "_\u200b" ) );
+	};
+	showTag( ui->sourceTag, source );
+	showTag( ui->targetTag, target );
+	ui->relationshipRow->setVisible( !source.isEmpty() || !target.isEmpty() );
 	ui->statusLabel->setText( status );
 	ui->batchTitle->setText( unit );
 	ui->requestLabel->setText( details );
@@ -463,7 +502,7 @@ void PTRImportWidget::showStep(
 
 void PTRImportWidget::onFileProcessed( int current, int total )
 {
-	ui->overallTitle->setText( m_compact ? tr( "Chunks and relationships" ) : tr( "Overall files" ) );
+	ui->overallTitle->setText( m_compact ? tr( "Import steps" ) : tr( "Overall files" ) );
 	ui->fileCountLabel->setText( progressText( current, total ) );
 	ui->progressBar->setRange( 0, std::max( 1, total ) );
 	ui->progressBar->setValue( current );
@@ -530,6 +569,7 @@ void PTRImportWidget::onImportFinished( bool success, const QString& message )
 	m_timer.stop();
 	setRunning( false );
 	updateTiming();
+	ui->relationshipRow->hide();
 	ui->statusLabel->setText( message );
 	if ( success )
 	{

@@ -1,18 +1,17 @@
-import {Relationships} from './Relationships';
 import {memo, useEffect, useMemo, useState} from 'react';
-import type {RecordInfo, SearchOptions, SearchSort} from '@idhan/client';
+import type {SearchOptions, SearchSort} from '@idhan/client';
 import {Action, bytes, message, Domain, split, Status, TagEditor, useArchive, useLoad} from './ui';
 import {useGallery} from './useGallery';
 import {Media} from './Viewer';
 
-function Matches({term, choose, domain}: { term: string; choose: (v: string) => void; domain?: string }) {
+function Matches({term, choose, domain}: { term: string; choose: (v: string) => void; domain: string }) {
 	const {client} = useArchive();
 	const {data, error} = useLoad(JSON.stringify([term, domain]), async (s) => {
 		await new Promise((resolve) => setTimeout(resolve, 220));
 		s.throwIfAborted();
 		return client.autocomplete(
 			term,
-			{limit: domain === undefined ? 100 : 8, tag_domains: domain ? [+domain] : undefined},
+			{limit: 8, tag_domains: domain ? [+domain] : undefined},
 			s,
 		);
 	});
@@ -29,60 +28,37 @@ function Matches({term, choose, domain}: { term: string; choose: (v: string) => 
 	);
 }
 
-function TagSearch() {
-	const {domains, search} = useArchive();
-	const [term, set] = useState('');
-	return (
-		<>
-			<input
-				type="search"
-				placeholder="Search tags"
-				value={term}
-				onChange={(e) => set(e.target.value)}
-			/>
-			{term.trim() ? (
-				<Matches term={term.trim()} choose={search}/>
-			) : (
-				<>
-					<h3>Tag domains</h3>
-					{domains.map((d) => (
-						<section key={d.tag_domain_id}>
-							{d.domain_name} · #{d.tag_domain_id}
-						</section>
-					))}
-				</>
-			)}
-		</>
-	);
-}
+const tagBatchSize = 200;
 
-const ResultTags = memo(function ResultTags({records, query}: { records: RecordInfo[]; query: string }) {
+const ResultTags = memo(function ResultTags({counts, query}: {
+	counts?: { text: string; count: number }[];
+	query: string
+}) {
 	const {search} = useArchive();
 	const [filter, set] = useState('');
-	const tags = useMemo(() => {
-		const counts = new Map<string, number>();
-		for (const record of records) {
-			for (const tag of new Set(record.tags.map((t) => t.text))) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-		}
-		return [...counts].sort(([a, n], [b, m]) => m - n || a.localeCompare(b));
-	}, [records]);
+	const [limit, show] = useState(tagBatchSize);
+	const tags = useMemo(() =>
+		counts?.toSorted((a, b) => b.count - a.count || a.text.localeCompare(b.text)) ?? [], [counts]);
+	const term = filter.toLowerCase();
+	const matches = term ? tags.filter(({text}) => text.toLowerCase().includes(term)) : tags;
 	const active = split(query);
 	return (
 		<>
 			<h3>
-				Result tags <span>{tags.length}</span>
+				Result tags <span>{counts ? tags.length : '…'}</span>
 			</h3>
 			<input
 				type="search"
 				aria-label="Filter result tags"
 				placeholder="Filter tags"
 				value={filter}
-				onChange={(e) => set(e.target.value)}
+				onChange={(e) => {
+					set(e.target.value);
+					show(tagBatchSize);
+				}}
 			/>
 			<div className="taglist">
-				{tags
-				.filter(([t]) => t.toLowerCase().includes(filter.toLowerCase()))
-				.map(([t, n]) => (
+				{matches.slice(0, limit).map(({text: t, count: n}) => (
 					<button
 						key={t}
 						className="match"
@@ -96,6 +72,9 @@ const ResultTags = memo(function ResultTags({records, query}: { records: RecordI
 						<small>{n}</small>
 					</button>
 				))}
+				{matches.length > limit && (
+					<button onClick={() => show(limit + tagBatchSize)}>Show more ({matches.length - limit})</button>
+				)}
 			</div>
 		</>
 	);
@@ -126,9 +105,22 @@ export function Gallery({query, rev, sequence}: {
 		include_deleted: deleted,
 		sort: {by: sort, order: asc ? 'asc' : 'desc'},
 	}), [query, domain, deleted, sort, asc, rev]);
-	const {ids, records, metadata, visible, container, rowStyle, paddingTop, paddingBottom, loading, error, retry} =
+	const {
+		ids,
+		missing,
+		loaded,
+		tagCounts,
+		metadata,
+		visible,
+		container,
+		rowStyle,
+		paddingTop,
+		paddingBottom,
+		loading,
+		error,
+		retry
+	} =
 		useGallery(options, rev, list, tileSize);
-	const missing = metadata.size - records.length;
 
 	const selection = useMemo(() => new Set(selected), [selected]);
 
@@ -172,7 +164,12 @@ export function Gallery({query, rev, sequence}: {
 	return (
 		<>
 			<div className="workspace">
-				<aside><ResultTags records={records} query={query}/></aside>
+				<aside>
+					{loaded < ids.length && (
+						<small>Loading metadata · {loaded.toLocaleString()} / {ids.length.toLocaleString()}</small>
+					)}
+					<ResultTags counts={tagCounts ?? (loading ? undefined : [])} query={query}/>
+				</aside>
 				<div className="results">
 					<div className="filters">
 						<form
@@ -273,7 +270,8 @@ export function Gallery({query, rev, sequence}: {
 							{ids.length.toLocaleString()} records
 							{missing > 0 && ' · ' + missing + ' missing'}
 						</span>
-						<button disabled={!records.length} onClick={() => select(records.map(({id}) => id))}>Select loaded</button>
+						<button disabled={!metadata.size} onClick={() => select([...metadata.keys()])}>Select loaded
+						</button>
 						<button aria-pressed={list} onClick={() => layout(true)}>
 							Details
 						</button>
@@ -319,7 +317,7 @@ export function Gallery({query, rev, sequence}: {
 						<div className={list ? 'records' : 'grid'} style={rowStyle}>
 							{visible.map((id) => {
 								const {file, media, tags, kind} = metadata.get(id) ?? {};
-								const names = list ? tags?.map((t) => t.text).join(', ') : '';
+								const names = list ? tags?.join(', ') : '';
 								const dimensions = media && 'width' in media ? media.width + ' × ' + media.height : '—';
 								return (
 									<article key={id}>
@@ -356,19 +354,6 @@ export function Gallery({query, rev, sequence}: {
 					{!error && <Status loading={loading} empty={!ids.length && (query ? 'No matches.' : 'No records found.')}/>}
 				</div>
 			</div>
-		</>
-	);
-}
-
-export function Tags({rev}: { rev: number }) {
-	const [relationships, show] = useState(false);
-	return (
-		<>
-			<nav className="toolbar" aria-label="Tag tools">
-				<button aria-pressed={!relationships} onClick={() => show(false)}>Find tags</button>
-				<button aria-pressed={relationships} onClick={() => show(true)}>Relationships</button>
-			</nav>
-			{relationships ? <Relationships rev={rev}/> : <TagSearch/>}
 		</>
 	);
 }

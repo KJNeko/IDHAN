@@ -31,7 +31,6 @@
 namespace idhan::httpapi
 {
 
-constexpr std::size_t max_record_ids { 1000 };
 constexpr std::size_t metadata_concurrency { 8 };
 
 RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
@@ -131,13 +130,20 @@ http::HTTPTask< http::JsonResult< RecordInfoBatchResponse > > fetchRecordMetadat
 	db::DBContext& db,
 	http::JsonBody< FetchRecordMetadataBatchBody > body )
 {
-	if ( body.value.record_ids.size() > max_record_ids )
+	if ( body.value.record_ids.size() > maxMetadataBatchSize )
 		co_return http::Response::error(
-			400, std::format( "Too many record_ids: {} (max {})", body.value.record_ids.size(), max_record_ids ) );
+			400,
+			std::format( "Too many record_ids: {} (max {})", body.value.record_ids.size(), maxMetadataBatchSize ) );
 
+	auto response { co_await collectRecordMetadataBatch( db, body.value.record_ids ) };
+	co_return http::JsonResponse< RecordInfoBatchResponse > { std::move( response ) };
+}
+
+http::HTTPTask< RecordInfoBatchResponse > collectRecordMetadataBatch(
+	db::DBContext& db,
+	std::span< const RecordID > ids )
+{
 	// Share a lookup for repeated IDs, then replay the original request order.
-	const auto& ids { body.value.record_ids };
-
 	struct Lookup
 	{
 		std::size_t index;
@@ -145,16 +151,31 @@ http::HTTPTask< http::JsonResult< RecordInfoBatchResponse > > fetchRecordMetadat
 	};
 
 	std::unordered_map< RecordID, Lookup > lookups;
+	std::vector< RecordID > unique_ids;
+	unique_ids.reserve( ids.size() );
 	std::vector< runtime::Task< std::optional< metadata::RecordInfoEntry > > > tasks;
 	tasks.reserve( ids.size() );
 	for ( const auto id : ids )
 	{
 		const auto [ it, inserted ] { lookups.try_emplace( id, Lookup { tasks.size() } ) };
-		if ( inserted ) tasks.push_back( metadata::collectRecordInfo( id, db ) );
+		if ( inserted )
+		{
+			unique_ids.push_back( id );
+			tasks.push_back( metadata::collectRecordFields( id, db ) );
+		}
 		++it->second.remaining;
 	}
 
-	auto entries { co_await folly::coro::collectAllWindowed( std::move( tasks ), metadata_concurrency ) };
+	// Tag resolution depends only on IDs. Join both independent reads before replaying duplicates.
+	auto [ tags, entries ] = co_await folly::coro::collectAll(
+		metadata::collectBatchTags( db, unique_ids ),
+		folly::coro::collectAllWindowed( std::move( tasks ), metadata_concurrency ) );
+	for ( auto& entry : entries )
+	{
+		if ( !entry ) continue;
+		if ( auto it = tags.find( entry->record_id ); it != tags.end() ) entry->tags = std::move( it->second );
+	}
+
 	RecordInfoBatchResponse response {};
 	response.records.reserve( ids.size() );
 	for ( const auto id : ids )
@@ -170,7 +191,7 @@ http::HTTPTask< http::JsonResult< RecordInfoBatchResponse > > fetchRecordMetadat
 			response.records.push_back( recordInfoResponse( *entry ) );
 	}
 
-	co_return http::JsonResponse< RecordInfoBatchResponse > { std::move( response ) };
+	co_return response;
 }
 
 http::HTTPTask< std::expected< filesystem::VerifiedRecordPath, http::Response > > recordFilePathForScan(

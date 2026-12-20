@@ -13,21 +13,16 @@ from local_network import local_api_url
 
 def run(client, name, payload, rounds):
     times = []
-    server = []
-    response = client.post("/search", json=payload).raise_for_status().json()
-    expected = response["record_ids"]
+    expected = client.post("/search", json=payload).raise_for_status().json()
     assert len(expected) == len(set(expected)) > 0, name
-    assert not response["truncated"]
     for _ in range(rounds):
         start = perf_counter_ns()
         reply = client.post("/search", json=payload)
         times.append((perf_counter_ns() - start) / 1e6)
         data = reply.raise_for_status().json()
-        assert data["record_ids"] == expected, name
-        assert data["count"] == len(expected) and not data["truncated"]
-        server.append(data["query_ms"])
+        assert data == expected, name
     p95 = sorted(times)[math.ceil(rounds * .95) - 1]
-    print(f"{name:24} {len(expected):8} IDs   query median {median(server):7.1f} ms  "
+    print(f"{name:24} {len(expected):8} IDs   "
           f"HTTP median {median(times):7.1f} ms  p95 {p95:7.1f} ms", flush=True)
     return p95
 

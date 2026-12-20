@@ -1,6 +1,7 @@
 #include "thumbnail.hpp"
 
 #include <folly/FileUtil.h>
+#include <folly/coro/Collect.h>
 #include <folly/executors/GlobalExecutor.h>
 #include <json/reader.h>
 #include <sys/stat.h>
@@ -24,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "Config.hpp"
 #include "IDHANTypes.hpp"
 #include "apiAuth.hpp"
 #include "db/LookupCaches.hpp"
@@ -256,6 +258,11 @@ static runtime::Task< std::expected< PreparedThumbnail, ThumbnailError > > prepa
 		co_return std::unexpected(
 			ThumbnailError { 500, std::format( "Record file could not be opened: {}", input_e.error() ) } );
 
+	// Let read-ahead overlap the metadata lookup. The worker can still map the file if the hint fails.
+	constexpr std::size_t read_ahead_limit { 16 * 1024 * 1024 };
+	if ( input_e->size() > 0 && input_e->size() < read_ahead_limit )
+		(void)::posix_fadvise( input_e->fd(), 0, static_cast< off_t >( input_e->size() ), POSIX_FADV_WILLNEED );
+
 	auto extra_e { parseExtra( metadata_document ) };
 	if ( !extra_e ) co_return std::unexpected( ThumbnailError { 500, extra_e.error() } );
 
@@ -342,54 +349,122 @@ http::HTTPTask< http::EncodedResult< http::RequestBody, "image/webp" > > fetchTh
 		co_await recordThumbnailResponse( db, context, record_id, query.value ) );
 }
 
+enum class ThumbnailOutcome
+{
+	Cached,
+	Generated,
+	Skipped,
+	Failed
+};
+
 class ThumbnailProgress final : public JobProgress
 {
 	mutable std::mutex m_mutex {};
-	Json::Value m_snapshot {};
+	const std::size_t m_size;
+	Json::UInt64 m_cached {}, m_generated {}, m_skipped {}, m_failed {};
+	std::string m_last_error {};
+	std::chrono::steady_clock::time_point m_updated { std::chrono::steady_clock::now() };
 
   public:
 
-	void publish( const Json::Value& counts )
+	explicit ThumbnailProgress( const std::size_t size ) noexcept : m_size( size ) {}
+
+	void record( const ThumbnailOutcome outcome, std::string error = {} )
 	{
 		{
 			std::lock_guard lock { m_mutex };
-			m_snapshot = counts;
+			switch ( outcome )
+			{
+				case ThumbnailOutcome::Cached:
+					++m_cached;
+					break;
+				case ThumbnailOutcome::Generated:
+					++m_generated;
+					break;
+				case ThumbnailOutcome::Skipped:
+					++m_skipped;
+					break;
+				case ThumbnailOutcome::Failed:
+					++m_failed;
+					m_last_error = std::move( error );
+					break;
+			}
+
+			const auto now { std::chrono::steady_clock::now() };
+			if ( now - m_updated < std::chrono::seconds( 1 ) ) return;
+			m_updated = now;
 		}
 		changed();
 	}
 
+	using JobProgress::changed;
+
 	[[nodiscard]] Json::Value snapshot() const override
 	{
 		std::lock_guard lock { m_mutex };
-		return m_snapshot;
+		Json::Value counts {};
+		counts[ "kind" ] = "thumbnail_generation";
+		counts[ "size" ] = static_cast< Json::UInt64 >( m_size );
+		counts[ "processed_count" ] = m_cached + m_generated + m_skipped + m_failed;
+		counts[ "cached_count" ] = m_cached;
+		counts[ "generated_count" ] = m_generated;
+		counts[ "skipped_count" ] = m_skipped;
+		counts[ "failed_count" ] = m_failed;
+		if ( !m_last_error.empty() ) counts[ "last_error" ] = m_last_error;
+		return counts;
 	}
 };
+
+static runtime::Task<> generateThumbnail(
+	db::DBContext& db,
+	const RecordID record_id,
+	const std::span< const std::byte > hash,
+	const std::size_t size,
+	ThumbnailProgress& progress )
+{
+	try
+	{
+		// Avoid loading metadata or opening the original for an already warm cache.
+		if ( isCachedThumbnail( thumbnailPath( SHA256::fromBuffer( hash ).hex(), size ) ) )
+		{
+			progress.record( ThumbnailOutcome::Cached );
+			co_return;
+		}
+
+		auto result { co_await prepareThumbnail( db, record_id, size, ThumbnailMode::PreGenerate ) };
+		if ( !result )
+		{
+			if ( result.error().status == 400 || result.error().status == 404 )
+				progress.record( ThumbnailOutcome::Skipped );
+			else
+				progress.record(
+					ThumbnailOutcome::Failed, std::format( "Record {}: {}", record_id, result.error().message ) );
+		}
+		else if ( result->cache_hit )
+			progress.record( ThumbnailOutcome::Cached );
+		else if ( result->path.empty() )
+			progress.record( ThumbnailOutcome::Skipped );
+		else
+			progress.record( ThumbnailOutcome::Generated );
+	}
+	catch ( const std::exception& error )
+	{
+		progress.record( ThumbnailOutcome::Failed, std::format( "Record {}: {}", record_id, error.what() ) );
+	}
+}
 
 static runtime::Task< Json::Value > generateMissingThumbnails(
 	db::DBContext& db,
 	const std::size_t size,
 	ThumbnailProgress& progress )
 {
-	Json::UInt64 cached {}, generated {}, skipped {}, failed {};
+	const auto configured { config::getSilentDefault< std::int64_t >( "thumbnails", "generation_concurrency", 64 ) };
+	const auto concurrency { static_cast< std::size_t >( std::max< std::int64_t >( 1, configured ) ) };
 	RecordID cursor {};
-	Json::Value counts {};
-	counts[ "kind" ] = "thumbnail_generation";
-	counts[ "size" ] = static_cast< Json::UInt64 >( size );
-
-	auto publish = [ & ]()
-	{
-		counts[ "processed_count" ] = cached + generated + skipped + failed;
-		counts[ "cached_count" ] = cached;
-		counts[ "generated_count" ] = generated;
-		counts[ "skipped_count" ] = skipped;
-		counts[ "failed_count" ] = failed;
-		progress.publish( counts );
-	};
-	publish();
+	progress.changed();
 
 	const auto last { co_await db.query( "SELECT COALESCE(MAX(record_id), 0) FROM file_info" ).rows< RecordID >() };
 	const auto [ last_id ] { last.row( 0 ) };
-	auto updated { std::chrono::steady_clock::now() };
 	while ( cursor < last_id )
 	{
 		db::DBBindings bindings {};
@@ -413,56 +488,25 @@ static runtime::Task< Json::Value > generateMissingThumbnails(
 		};
 		if ( rows.empty() ) break;
 
+		std::vector< runtime::Task<> > tasks;
+		tasks.reserve( rows.size() );
 		for ( const auto& [ record_id, hash ] : rows )
 		{
 			cursor = record_id;
-			try
-			{
-				// Avoid loading metadata or opening the original for an already warm cache.
-				if ( isCachedThumbnail( thumbnailPath( SHA256::fromBuffer( hash ).hex(), size ) ) )
-					++cached;
-				else
-				{
-					auto result { co_await prepareThumbnail( db, record_id, size, ThumbnailMode::PreGenerate ) };
-					if ( !result )
-					{
-						if ( result.error().status == 400 || result.error().status == 404 )
-							++skipped;
-						else
-						{
-							++failed;
-							counts[ "last_error" ] = std::format( "Record {}: {}", record_id, result.error().message );
-						}
-					}
-					else if ( result->cache_hit )
-						++cached;
-					else if ( result->path.empty() )
-						++skipped;
-					else
-						++generated;
-				}
-			}
-			catch ( const std::exception& error )
-			{
-				++failed;
-				counts[ "last_error" ] = std::format( "Record {}: {}", record_id, error.what() );
-			}
-
-			const auto now { std::chrono::steady_clock::now() };
-			if ( now - updated >= std::chrono::seconds( 1 ) )
-			{
-				publish();
-				updated = now;
-			}
+			tasks.emplace_back( generateThumbnail( db, record_id, hash, size, progress ) );
 		}
+
+		// The hash spans borrow this page. Finish every task before releasing the rows.
+		co_await folly::coro::collectAllWindowed( std::move( tasks ), concurrency );
 	}
-	publish();
-	co_return counts;
+
+	progress.changed();
+	co_return progress.snapshot();
 }
 
 static JobTask thumbnailGenerationJob( db::DBContext& db, const std::size_t size )
 {
-	const auto progress { std::make_shared< ThumbnailProgress >() };
+	const auto progress { std::make_shared< ThumbnailProgress >( size ) };
 	co_await setJobProgress( progress );
 	auto counts { co_await folly::coro::co_withExecutor(
 		getJobRuntime().executor(), generateMissingThumbnails( db, size, *progress ) ) };

@@ -3,6 +3,8 @@
 #include <bitset>
 #include <format>
 #include <span>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include "idhan/SHA256.hpp"
@@ -290,10 +292,10 @@ static runtime::Task<> fillArchiveMetadata( db::DBContext& db, RecordInfoEntry& 
 	entry.file_count = file_count;
 }
 
-static runtime::Task<> fillTags( db::DBContext& db, RecordInfoEntry& entry )
+static runtime::Task< std::vector< RecordTag > > collectTags( db::DBContext& db, RecordID id )
 {
 	db::DBBindings bindings {};
-	bindings.bind( entry.record_id );
+	bindings.bind( id );
 
 	const auto rows {
 		co_await db
@@ -315,11 +317,101 @@ static runtime::Task<> fillTags( db::DBContext& db, RecordInfoEntry& entry )
 			.rows< std::string, std::string >()
 	};
 
-	entry.tags.reserve( rows.size() );
-	for ( auto [ domain, text ] : rows ) entry.tags.push_back( { std::move( domain ), std::move( text ) } );
+	std::vector< RecordTag > tags;
+	tags.reserve( rows.size() );
+	for ( auto [ domain, text ] : rows ) tags.push_back( { std::move( domain ), std::move( text ) } );
+	co_return tags;
+}
+
+runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vector< RecordID >& ids )
+{
+	RecordTags result;
+	if ( ids.empty() ) co_return result;
+	if ( ids.size() == 1 )
+	{
+		result.emplace( ids.front(), co_await collectTags( db, ids.front() ) );
+		co_return result;
+	}
+
+	db::DBBindings mappings;
+	mappings.bind( ids );
+	const auto groups =
+		co_await db
+			.query(
+				R"SQL(
+					SELECT g.record_id, d.domain_name, g.tag_ids
+					FROM (
+					    SELECT record_id, tag_domain_id, array_agg(tag_id) AS tag_ids
+					    FROM active_tag_mappings_final
+					    WHERE record_id = ANY($1::integer[])
+					    GROUP BY record_id, tag_domain_id
+					) g JOIN tag_domains d USING (tag_domain_id)
+					ORDER BY d.domain_name
+				)SQL",
+				std::move( mappings ) )
+			.rows< RecordID, std::string, std::vector< TagID > >();
+	if ( groups.empty() ) co_return result;
+
+	// Keep groups in database domain order. Each tag ID points to the groups
+	// that need its name, so the ordered dictionary can be replayed once.
+	struct Group
+	{
+		RecordID id;
+		std::string domain;
+		std::vector< std::string_view > names;
+	};
+
+	std::vector< Group > ordered;
+	ordered.reserve( groups.size() );
+	std::unordered_map< TagID, std::vector< std::size_t > > destinations;
+	std::vector< TagID > tag_ids;
+	for ( auto [ id, domain, tags ] : groups )
+	{
+		const auto index = ordered.size();
+		ordered.push_back( { id, std::move( domain ), {} } );
+		ordered.back().names.reserve( tags.size() );
+		for ( const auto tag : tags )
+		{
+			auto [ it, inserted ] = destinations.try_emplace( tag );
+			if ( inserted ) tag_ids.push_back( tag );
+			it->second.push_back( index );
+		}
+	}
+
+	db::DBBindings names;
+	names.bind( tag_ids );
+	const auto dictionary =
+		co_await db
+			.query(
+				"SELECT tag_id, tag_text FROM tags WHERE tag_id = ANY($1::integer[]) ORDER BY tag_text",
+				std::move( names ) )
+			.rows< TagID, std::string_view >();
+	for ( const auto& [ tag, text ] : dictionary )
+	{
+		for ( const auto index : destinations.at( tag ) )
+		{
+			auto& values = ordered[ index ].names;
+			// Different tag IDs may render as the same text in a domain.
+			if ( values.empty() || values.back() != text ) values.push_back( text );
+		}
+	}
+	for ( const auto& [ id, domain, texts ] : ordered )
+	{
+		auto& tags = result[ id ];
+		tags.reserve( tags.size() + texts.size() );
+		for ( const auto text : texts ) tags.push_back( { domain, std::string { text } } );
+	}
+	co_return result;
 }
 
 runtime::Task< std::optional< RecordInfoEntry > > collectRecordInfo( const RecordID record_id, db::DBContext& db )
+{
+	auto entry = co_await collectRecordFields( record_id, db );
+	if ( entry ) entry->tags = co_await collectTags( db, record_id );
+	co_return entry;
+}
+
+runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const RecordID record_id, db::DBContext& db )
 {
 	db::DBBindings bindings {};
 	bindings.bind( record_id );
@@ -427,7 +519,6 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordInfo( const Recor
 		}
 	}
 
-	co_await fillTags( db, entry );
 	co_return entry;
 }
 

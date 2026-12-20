@@ -47,6 +47,8 @@ path = "./log"
 #cache = true
 #purge_on_boot = false
 #cacheable_sizes = [128, 256, 512]
+# Maximum records in flight during background thumbnail generation.
+#generation_concurrency = 64
 
 [modules]
 #runner_path = "/usr/bin/IDHANModuleRunner"

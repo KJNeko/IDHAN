@@ -55,6 +55,18 @@ A consolidated release has a NULL minor version in `schema_migrations`.
 It replaces its development steps. A database that ran those steps needs
 a fresh install or a manual transfer before switching to the release.
 
+## Planner statistics in 0002.0019
+
+The upgrade sets a statistics target of 1,000 for both lookup keys on all
+three tag mapping tables and their partitions. New domain partitions receive
+the same targets on creation. The upgrade also raises the targets for
+`hamming_distance.left_id` and `right_id`, `urls.url_domain_id`,
+`url_mappings.url_id` and `session_urls_status.parent_id`.
+
+Allow time for the migration to run column-specific `ANALYZE` on existing
+data. Subsequent automatic analyses may also take longer because PostgreSQL
+samples more rows. The database-wide default stays unchanged.
+
 ## Tag resolution from 0002.0016
 
 Apply the migrations with the matching server. Stop previous writers, back up

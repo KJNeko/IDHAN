@@ -12,25 +12,6 @@ class DBContext;
 namespace idhan::httpapi
 {
 
-struct SearchRecordsResponse
-{
-	struct Step
-	{
-		std::string step;
-		std::int64_t rows;
-		bool inverted;
-		std::string kind;
-		http::possiblyMissing< std::int64_t > micros {};
-	};
-
-	http::possiblyMissing< std::vector< RecordID > > record_ids {};
-	http::possiblyMissing< std::vector< std::string > > hashes {};
-	std::int64_t count {};
-	bool truncated {};
-	std::int64_t query_ms {};
-	http::possiblyMissing< std::vector< Step > > stats {};
-};
-
 struct SearchParameters
 {
 	[[= http::Minimum { 1 }]] std::vector< TagID > tag_ids {};
@@ -49,13 +30,11 @@ struct SearchPostBodySort
 
 struct SearchPostBody
 {
-	http::JsonDocument debug;
 	http::JsonDocument display;
 	http::JsonDocument include_deleted;
 	http::JsonDocument limit;
 	http::JsonDocument offset;
 
-	[[= http::Name { "return" }]] http::JsonDocument return_fields;
 	SearchPostBodySort sort;
 	http::JsonDocument tag_domains;
 	http::JsonDocument tag_ids;
@@ -65,14 +44,14 @@ struct SearchPostBody
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/search"}]]
 [[= http::Group{"Search"}]]
-[[nodiscard]] http::HTTPTask< http::JsonResult< std::vector< RecordID > > > searchRecords( db::DBContext& db, http::Query< SearchParameters > parameters );
+[[nodiscard]] http::HTTPTask< http::JsonResult< std::vector< RecordID > > > searchRecords( db::DBContext& db, http::RequestContext context, http::Query< SearchParameters > parameters );
 // clang-format on
 
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/search"}]]
 [[= http::Group{"Search"}]]
 [[= http::Input< SearchPostBody > {}]]
-[[nodiscard]] http::HTTPTask< http::JsonResult< SearchRecordsResponse > > searchPost( db::DBContext& db, http::RequestContext context );
+[[nodiscard]] http::HTTPTask< http::JsonResult< std::vector< RecordID > > > searchPost( db::DBContext& db, http::RequestContext context );
 // clang-format on
 
 } // namespace idhan::httpapi

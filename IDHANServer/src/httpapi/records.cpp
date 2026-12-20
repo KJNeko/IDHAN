@@ -221,17 +221,16 @@ static runtime::Task<> removeTagMappings(
 	bindings.bind( tag_ids );
 	bindings.bind( tag_domain_id );
 
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
+	co_await db::writeTagMappings(
+		db,
+		//language=postgresql
+		R"SQL(
 				DELETE FROM tag_mappings
 				WHERE record_id = $1
 				    AND tag_id = ANY ($2)
 				    AND tag_domain_id = $3
 			)SQL",
-			std::move( bindings ) )
-		.result();
+		std::move( bindings ) );
 }
 
 static runtime::Task< std::expected< void, http::Response > > addTagsToRecord(
@@ -345,17 +344,16 @@ static runtime::Task< std::expected< void, http::Response > > addTagsToRecords(
 		bindings.bind( flat_record_ids );
 		bindings.bind( flat_tag_ids );
 		bindings.bind( tag_domain_id );
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
+		co_await db::writeTagMappings(
+			db,
+			//language=postgresql
+			R"SQL(
 					INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
 					SELECT record_id, tag_id, $3
 					FROM UNNEST($1, $2) AS pairs (record_id, tag_id)
 					ON CONFLICT DO NOTHING
 				)SQL",
-				std::move( bindings ) )
-			.result();
+			std::move( bindings ) );
 	}
 	catch ( const std::exception& e )
 	{
@@ -1025,18 +1023,17 @@ http::HTTPTask< http::JsonResult< TagUpdateStatusResponse > > removeMultipleTags
 		bindings.bind( flat_record_ids );
 		bindings.bind( flat_tag_ids );
 		bindings.bind( tag_domain_id );
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
+		co_await db::writeTagMappings(
+			db,
+			//language=postgresql
+			R"SQL(
 					DELETE FROM tag_mappings AS m
 					USING UNNEST($1, $2) AS pairs (record_id, tag_id)
 					WHERE m.tag_domain_id = $3
 					    AND m.record_id = pairs.record_id
 					    AND m.tag_id = pairs.tag_id
 				)SQL",
-				std::move( bindings ) )
-			.result();
+			std::move( bindings ) );
 	}
 	catch ( const std::exception& e )
 	{
@@ -1119,20 +1116,57 @@ http::HTTPTask< http::JsonResult< CreatedRecordResponse > > createRecord(
 	co_return http::Response::error( 400, "Invalid json: 'sha256' must be a hex string or an array of hex strings" );
 }
 
-http::HTTPTask< http::JsonResult< std::vector< RecordID > > > storedRecords(
-	db::DBContext& db,
-	http::JsonBody< StoredRecordsBody > body )
+static std::expected< std::vector< std::vector< std::byte > >, http::Response > parseRecordHashes(
+	const StoredRecordsBody& body )
 {
 	std::vector< std::vector< std::byte > > hashes;
-	hashes.reserve( body.value.sha256.size() );
-	for ( const auto& text : body.value.sha256 )
+	hashes.reserve( body.sha256.size() );
+	for ( const auto& text : body.sha256 )
 	{
 		auto hash = parseSha256Hex( text );
-		if ( !hash ) co_return std::move( hash.error() );
+		if ( !hash ) return std::unexpected( std::move( hash.error() ) );
 		const auto& bytes = hash->data();
 		hashes.emplace_back( bytes.begin(), bytes.end() );
 	}
 
+	return hashes;
+}
+
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > lookupRecords(
+	db::DBContext& db,
+	http::JsonBody< StoredRecordsBody > body )
+{
+	auto parsed = parseRecordHashes( body.value );
+	if ( !parsed ) co_return std::move( parsed.error() );
+	const auto& hashes = *parsed;
+	std::vector< RecordID > ids( hashes.size(), 0 );
+	if ( hashes.empty() ) co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
+
+	db::DBBindings bindings;
+	bindings.bind( hashes );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+				SELECT r.record_id, input.ord
+				FROM unnest($1::bytea[]) WITH ORDINALITY AS input(sha256, ord)
+				JOIN records r USING (sha256)
+			)SQL",
+				std::move( bindings ) )
+			.rows< RecordID, std::int64_t >()
+	};
+	for ( const auto& [ id, ord ] : rows ) ids[ static_cast< std::size_t >( ord ) - 1 ] = id;
+	co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > storedRecords(
+	db::DBContext& db,
+	http::JsonBody< StoredRecordsBody > body )
+{
+	auto parsed = parseRecordHashes( body.value );
+	if ( !parsed ) co_return std::move( parsed.error() );
+	const auto& hashes = *parsed;
 	std::vector< RecordID > ids( hashes.size(), 0 );
 	if ( hashes.empty() ) co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
 

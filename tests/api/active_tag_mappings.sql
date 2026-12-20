@@ -14,6 +14,14 @@ DECLARE
     cached_row tid;
 BEGIN
     INSERT INTO tag_domains (domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO domain;
+    -- Check the parents, existing domains and the partitions just created by the trigger.
+    ASSERT NOT EXISTS (SELECT
+                       FROM unnest(ARRAY ['tag_mappings', 'active_tag_mappings', 'resolved_tag_mappings']::regclass[]) AS t
+                                CROSS JOIN LATERAL pg_partition_tree(t) AS p
+                                JOIN pg_attribute a ON a.attrelid = p.relid
+                       WHERE a.attname IN ('record_id', 'tag_id')
+                         AND a.attstattarget IS DISTINCT FROM 1000), 'unexpected mapping statistics target';
+
     INSERT INTO file_clusters (folder_path) VALUES (gen_random_uuid()::text) RETURNING cluster_id INTO cluster;
     INSERT INTO records (sha256) VALUES (sha256(uuid_send(gen_random_uuid()))) RETURNING record_id INTO a;
     INSERT INTO records (sha256) VALUES (sha256(uuid_send(gen_random_uuid()))) RETURNING record_id INTO b;

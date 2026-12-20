@@ -4,7 +4,6 @@
 #include <QDir>
 #include <QFuture>
 #include <QLocale>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTemporaryDir>
 
@@ -14,10 +13,13 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <ranges>
+#include <span>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 
@@ -28,7 +30,6 @@
 #include "ptr/flatten/ChunkFormat.hpp"
 #include "ptr/flatten/HexEncode.hpp"
 #include "ptr/flatten/Manifest.hpp"
-#include "ptr/flatten/RelationsFile.hpp"
 #include "ptr/flatten/RunFlatten.hpp"
 #include "splitTag.hpp"
 
@@ -40,16 +41,14 @@ template <
 	std::size_t batch = PTRImportWorker::BATCH_SIZE,
 	typename Launch,
 	typename Progress,
-	typename Assign = std::nullptr_t,
-	typename Recover = std::nullptr_t >
+	typename Assign = std::nullptr_t >
 static void runBatches(
 	std::size_t size,
 	const std::atomic< bool >& cancelled,
 	Launch launch,
 	Progress report,
 	Assign assign = nullptr,
-	Recover recover = nullptr,
-	bool skip_missing = false )
+	bool allow_missing = false )
 {
 	if ( !size || cancelled ) return;
 	const auto total = ( size + batch - 1 ) / batch;
@@ -90,18 +89,8 @@ static void runBatches(
 		pending.erase( ready );
 		try
 		{
-			try
-			{
-				future.waitForFinished();
-				if ( future.isCanceled() ) throw std::runtime_error( "Server request cancelled" );
-			}
-			catch ( const std::runtime_error& error )
-			{
-				if constexpr ( std::is_same_v< Recover, std::nullptr_t > )
-					throw;
-				else if ( !failure )
-					recover( start, std::min( start + batch, size ), error );
-			}
+			future.waitForFinished();
+			if ( future.isCanceled() ) throw std::runtime_error( "Server request cancelled" );
 			if ( failure ) continue;
 			if constexpr ( !std::is_same_v< Assign, std::nullptr_t > )
 			{
@@ -111,8 +100,8 @@ static void runBatches(
 					throw std::runtime_error( "Incomplete ID batch" );
 				for ( std::size_t i = 0; i < values.size(); ++i )
 				{
-					if ( skip_missing && values[ i ] == 0 ) continue;
-					if ( values[ i ] == 0 ) throw std::runtime_error( "Server returned an unresolved ID" );
+					if ( !allow_missing && values[ i ] == 0 )
+						throw std::runtime_error( "Server returned an unresolved ID" );
 					assign( start + i, values[ i ] );
 				}
 			}
@@ -132,94 +121,108 @@ static void runBatches(
 	if ( failure ) std::rethrow_exception( failure );
 }
 
-using AliasPairs = std::vector< std::pair< TagID, TagID > >;
-
-int PTRImportWorker::addAliases( TagDomainID domain, AliasPairs pairs, const QString& label )
+static void waitForRelationship( QFuture< void > request )
 {
-	// Distinct PTR tags can resolve to the same ID. One self-alias rejects the entire request.
-	m_skipped_aliases += std::erase_if(
-		pairs,
-		[ this, domain ]( const auto& pair )
-		{
-			const auto [ source, target ] = pair;
-			if ( source != target || source <= 0 ) return false;
-			reportWarning( tr( "Skipped self-alias for tag %1 in domain %2." ).arg( source ).arg( domain ) );
-			return true;
-		} );
+	request.waitForFinished();
+	if ( request.isCanceled() ) throw std::runtime_error( "Server request cancelled" );
+}
 
-	const auto skipped_before = m_skipped_aliases;
-	const auto slice = [ & ]( std::size_t start, std::size_t end )
-	{
-		return AliasPairs(
-			pairs.begin() + static_cast< std::ptrdiff_t >( start ),
-			pairs.begin() + static_cast< std::ptrdiff_t >( end ) );
-	};
-	const auto skip = [ & ]( const auto& pair )
-	{
-		++m_skipped_aliases;
-		reportWarning(
-			tr( "Skipped cyclic alias %1 → %2 in domain %3." ).arg( pair.first ).arg( pair.second ).arg( domain ) );
-	};
-	const auto recover = [ & ]( this const auto& self, AliasPairs batch, const std::runtime_error& error ) -> void
+static bool isRelationshipRejection( std::string_view message, std::span< const std::pair< TagID, TagID > > batch )
+{
+	if ( message.contains( "Cycle detected" ) || message.contains( "Conflicting alias targets" )
+	     || message.contains( "Cannot alias a tag to itself" ) || message.contains( "Cannot parent a tag to itself" ) )
+		return true;
+
+	// A missing domain must stop the import. Only recover a missing tag in this request.
+	return std::ranges::any_of(
+		batch,
+		[ message ]( const auto& pair )
+		{
+			const auto [ first, second ] = pair;
+			return message.contains( std::format( "Tag {} does not exist", first ) )
+		        || message.contains( std::format( "Tag {} does not exist", second ) );
+		} );
+}
+
+void PTRImportWorker::applyRelationships(
+	TagDomainID domain,
+	RelationKind kind,
+	EventOp op,
+	const std::vector< TagPair >& pairs,
+	ContentStats& stats,
+	const QString& prefix )
+{
+	if ( pairs.empty() || m_cancelled ) return;
+
+	const bool parents = kind == RelationKind::Parent;
+	const bool add = op == EventOp::Add;
+	const auto label = prefix
+	                 + ( parents ? ( add ? tr( "Adding parents" ) : tr( "Removing parents" ) ) :
+	                               ( add ? tr( "Adding aliases" ) : tr( "Removing aliases" ) ) );
+	const auto path = parents ? ( add ? "/tags/parents/create" : "/tags/parents/remove" ) :
+	                            ( add ? "/tags/alias/create" : "/tags/alias/remove" );
+	auto& accepted = parents ? ( add ? stats.parents_added : stats.parents_removed ) :
+	                           ( add ? stats.aliases_added : stats.aliases_removed );
+	auto& client = IDHANClient::instance();
+	int processed = 0;
+	const auto total = static_cast< int >( pairs.size() );
+	emit subProgress( processed, total, label, path );
+
+	const auto submit = [ & ]( auto& retry, std::span< const TagPair > batch ) -> void
 	{
 		if ( m_cancelled ) return;
-		const auto retry = [ & ]( AliasPairs remaining )
+
+		try
 		{
-			if ( remaining.empty() || m_cancelled ) return;
-			auto request = IDHANClient::instance().createAliasRelationship( domain, remaining );
-			try
+			std::vector< TagPair > request( batch.begin(), batch.end() );
+			if ( parents )
 			{
-				request.waitForFinished();
+				// PTR stores child first, the client expects parent first.
+				for ( auto& [ child, parent ] : request ) std::swap( child, parent );
+				waitForRelationship(
+					add ? client.createParentRelationship( domain, request ) :
+						  client.removeParentRelationship( domain, request ) );
 			}
-			catch ( const std::runtime_error& next )
+			else
+				waitForRelationship(
+					add ? client.createAliasRelationship( domain, request ) :
+						  client.removeAliasRelationship( domain, request ) );
+
+			accepted += static_cast< int >( batch.size() );
+		}
+		catch ( const std::runtime_error& error )
+		{
+			if ( !isRelationshipRejection( error.what(), batch ) ) throw;
+
+			// A rejected transaction commits nothing. Retry both halves in input order
+			// because the server may only identify the affected domain.
+			if ( batch.size() > 1 )
 			{
-				self( std::move( remaining ), next );
+				const auto middle = batch.size() / 2;
+				retry( retry, batch.first( middle ) );
+				retry( retry, batch.subspan( middle ) );
 				return;
 			}
-			if ( request.isCanceled() ) throw std::runtime_error( "Server request cancelled" );
-		};
 
-		const QString message = QString::fromUtf8( error.what() );
-		static const QRegularExpression
-			cycle( R"(Cycle detected: aliasing (\d+) to (\d+) would create an alias cycle in domain (\d+)\b)" );
-		const auto match = cycle.match( message );
-		if ( match.hasMatch() && match.capturedView( 3 ).toInt() == domain )
-		{
-			const std::pair< TagID, TagID > rejected {
-				match.capturedView( 1 ).toInt(), match.capturedView( 2 ).toInt()
-			};
-			const auto removed = std::erase( batch, rejected );
-			if ( !removed ) throw;
-			for ( std::size_t i = 0; i < removed; ++i ) skip( rejected );
-			retry( std::move( batch ) );
-			return;
+			const auto [ first, second ] = batch.front();
+			++m_skipped_relationships;
+			reportWarning( tr( "%1: skipped %2 → %3 in domain %4. %5" )
+			                   .arg( label )
+			                   .arg( first )
+			                   .arg( second )
+			                   .arg( domain )
+			                   .arg( QString::fromUtf8( error.what() ) ) );
 		}
 
-		// Resolving an alias can also close a cycle between effective parents
-		// or siblings. Neither graph validator identifies the offending pair.
-		if ( !message.contains( "Cycle detected in tag aliases" )
-		     && !message.contains( "Cycle detected in effective parent or sibling relationships" ) )
-			throw;
-		if ( batch.size() == 1 )
-		{
-			skip( batch.front() );
-			return;
-		}
-		const auto middle = batch.begin() + static_cast< std::ptrdiff_t >( batch.size() / 2 );
-		retry( AliasPairs( batch.begin(), middle ) );
-		retry( AliasPairs( middle, batch.end() ) );
+		processed += static_cast< int >( batch.size() );
+		emit subProgress( processed, total, label, path );
 	};
-	runBatches(
-		pairs.size(),
-		m_cancelled,
-		[ & ]( std::size_t start, std::size_t end )
-		{ return IDHANClient::instance().createAliasRelationship( domain, slice( start, end ) ); },
-		[ & ]( std::size_t done, std::size_t total )
-		{ emit subProgress( static_cast< int >( done ), static_cast< int >( total ), label, "/tags/alias/create" ); },
-		nullptr,
-		[ & ]( std::size_t start, std::size_t end, const std::runtime_error& error )
-		{ recover( slice( start, end ), error ); } );
-	return static_cast< int >( pairs.size() - ( m_skipped_aliases - skipped_before ) );
+
+	for ( const auto batch : pairs | std::views::chunk( BATCH_SIZE ) )
+	{
+		if ( m_cancelled ) return;
+		submit( submit, batch );
+	}
 }
 
 PTRImportWorker::PTRImportWorker(
@@ -308,9 +311,10 @@ void PTRImportWorker::run()
 
 		auto summary = m_warning_count ? tr( "PTR import completed with warnings." ) :
 		                                 tr( "PTR import completed successfully." );
-		if ( m_skipped_aliases )
-			summary += tr( " Aliases skipped: %1." )
-			               .arg( QLocale().toString( static_cast< qulonglong >( m_skipped_aliases ) ) );
+		if ( !m_relationship_summary.isEmpty() ) summary += " " + m_relationship_summary;
+		if ( m_skipped_relationships )
+			summary += tr( " Relationship changes skipped: %1." )
+			               .arg( QLocale().toString( static_cast< qulonglong >( m_skipped_relationships ) ) );
 		spdlog::info( "{}", summary.toStdString() );
 		finishRun( true, summary );
 	}
@@ -629,10 +633,6 @@ ContentStats PTRImportWorker::processSingleContentFile(
 		all_tag_ids.insert( good_id );
 	}
 
-	stats.parents_added = static_cast< int >( content.tag_parents_add.size() );
-	stats.parents_removed = static_cast< int >( content.tag_parents_delete.size() );
-	stats.aliases_removed = static_cast< int >( content.tag_siblings_delete.size() );
-
 	std::vector< std::string > hash_hexes;
 	std::vector< int > hash_ids;
 	hash_hexes.reserve( all_hash_ids.size() );
@@ -681,10 +681,10 @@ ContentStats PTRImportWorker::processSingleContentFile(
 			},
 			[ & ]( const std::size_t i, const RecordID rid )
 			{
+				if ( !rid ) return;
 				record_ids.emplace( hash_ids[ i ], rid );
 				++stats.records_created;
 			},
-			nullptr,
 			m_stored_files_only );
 	}
 	if ( m_cancelled ) return stats;
@@ -793,22 +793,26 @@ ContentStats PTRImportWorker::processSingleContentFile(
 		return std::pair { std::move( recs ), std::move( sets ) };
 	};
 
-	const auto translatePairs = [ & ]( const auto& raw, auto order )
+	const auto apply = [ & ]( const auto& raw, RelationKind kind, EventOp op )
 	{
-		std::vector< std::pair< TagID, TagID > > out;
-		out.reserve( raw.size() );
+		std::vector< TagPair > pairs;
+		pairs.reserve( raw.size() );
 		for ( const auto& [ a, b ] : raw )
 		{
+			if ( m_cancelled ) return;
 			const auto ia = tag_id_to_idhan_id.find( a );
 			const auto ib = tag_id_to_idhan_id.find( b );
 			if ( ia != tag_id_to_idhan_id.end() && ib != tag_id_to_idhan_id.end() )
-				out.push_back( order( ia->second, ib->second ) );
+				pairs.emplace_back( ia->second, ib->second );
 		}
-		return out;
+		applyRelationships( domain_id, kind, op, pairs, stats, progress_prefix + " - " );
 	};
 
-	const auto parent_order = []( const TagID child, const TagID parent ) { return std::pair { parent, child }; };
-	const auto alias_order = []( const TagID bad, const TagID good ) { return std::pair { bad, good }; };
+	apply( content.tag_parents_delete, RelationKind::Parent, EventOp::Delete );
+	apply( content.tag_siblings_delete, RelationKind::Alias, EventOp::Delete );
+	apply( content.tag_parents_add, RelationKind::Parent, EventOp::Add );
+	apply( content.tag_siblings_add, RelationKind::Alias, EventOp::Add );
+	if ( m_cancelled ) return stats;
 
 	auto add_mappings = buildRecordTagSets( hash_to_tags );
 	auto& add_recs = add_mappings.first;
@@ -816,54 +820,12 @@ ContentStats PTRImportWorker::processSingleContentFile(
 	auto del_mappings = buildRecordTagSets( hash_to_tags_delete );
 	auto& del_recs = del_mappings.first;
 	auto& del_sets = del_mappings.second;
-	auto parent_add = translatePairs( content.tag_parents_add, parent_order );
-	auto parent_del = translatePairs( content.tag_parents_delete, parent_order );
-	auto alias_add = translatePairs( content.tag_siblings_add, alias_order );
-	auto alias_del = translatePairs( content.tag_siblings_delete, alias_order );
 
 	const auto report = [ & ]( const QString& action, const QString& path )
 	{
 		return [ this, status = progress_prefix + " - " + action, path ]( std::size_t done, std::size_t total )
 		{ emit subProgress( static_cast< int >( done ), static_cast< int >( total ), status, path ); };
 	};
-
-	runBatches(
-		parent_add.size(),
-		m_cancelled,
-		[ & ]( const std::size_t s, const std::size_t e )
-		{
-			return IDHANClient::instance().createParentRelationship(
-				domain_id,
-				std::vector< std::pair< TagID, TagID > >(
-					parent_add.begin() + static_cast< std::ptrdiff_t >( s ),
-					parent_add.begin() + static_cast< std::ptrdiff_t >( e ) ) );
-		},
-		report( "adding parents", "/tags/parents/create" ) );
-	stats.aliases_added = addAliases( domain_id, std::move( alias_add ), progress_prefix + " - adding aliases" );
-	runBatches(
-		parent_del.size(),
-		m_cancelled,
-		[ & ]( const std::size_t s, const std::size_t e )
-		{
-			return IDHANClient::instance().removeParentRelationship(
-				domain_id,
-				std::vector< std::pair< TagID, TagID > >(
-					parent_del.begin() + static_cast< std::ptrdiff_t >( s ),
-					parent_del.begin() + static_cast< std::ptrdiff_t >( e ) ) );
-		},
-		report( "removing parents", "/tags/parents/remove" ) );
-	runBatches(
-		alias_del.size(),
-		m_cancelled,
-		[ & ]( const std::size_t s, const std::size_t e )
-		{
-			return IDHANClient::instance().removeAliasRelationship(
-				domain_id,
-				std::vector< std::pair< TagID, TagID > >(
-					alias_del.begin() + static_cast< std::ptrdiff_t >( s ),
-					alias_del.begin() + static_cast< std::ptrdiff_t >( e ) ) );
-		},
-		report( "removing aliases", "/tags/alias/remove" ) );
 
 	runBatches(
 		add_recs.size(),
@@ -987,13 +949,15 @@ struct PTRImportWorker::StepTags
 void PTRImportWorker::resolveStepTags(
 	const DefinitionReader& dictionary,
 	StepTags& tags,
+	bool lookup_only,
 	const QString& prefix,
 	ContentStats& stats )
 {
 	auto& missing = tags.missing;
 	// Read nearby index slots and tag strings together, regardless of record order.
 	std::ranges::sort( missing );
-	stats.tag_count = tags.reused + static_cast< int >( missing.size() );
+	const auto total = tags.reused + static_cast< int >( missing.size() );
+	stats.tag_count += total;
 	TagRequestStats tag_stats;
 	tag_stats.cached = tags.reused;
 	int resolved = tags.reused;
@@ -1001,8 +965,8 @@ void PTRImportWorker::resolveStepTags(
 	{
 		emit tagProgress(
 			resolved,
-			stats.tag_count,
-			prefix + tr( " · Resolving tags" ),
+			total,
+			prefix + ( lookup_only ? tr( " · Looking up tags" ) : tr( " · Resolving tags" ) ),
 			tag_stats.requests,
 			tag_stats.submitted,
 			tag_stats.cached,
@@ -1022,15 +986,16 @@ void PTRImportWorker::resolveStepTags(
 				if ( !text ) throw std::runtime_error( "Unknown PTR tag ID in compact file" );
 				batch.push_back( splitTag( *text ) );
 			}
-			return resolveTags( IDHANClient::instance(), batch, &tag_stats );
+			return resolveTags( IDHANClient::instance(), batch, &tag_stats, lookup_only );
 		},
 		report,
 		[ & ]( std::size_t i, TagID id )
 		{
 			m_ptr_tag_to_idhan[ missing[ i ] ] = id;
 			++resolved;
-		} );
-	stats.tags_reused = static_cast< int >( tag_stats.cached );
+		},
+		lookup_only );
+	stats.tags_reused += static_cast< int >( tag_stats.cached );
 }
 
 TagID PTRImportWorker::resolvedTag( const std::uint32_t ptr_id ) const
@@ -1043,22 +1008,31 @@ TagID PTRImportWorker::resolvedTag( const std::uint32_t ptr_id ) const
 void PTRImportWorker::importChunk(
 	const DefinitionReader& dictionary,
 	const Chunk& chunk,
+	bool remove,
 	const TagDomainID domain_id,
 	const QString& progress_prefix,
 	ContentStats& stats )
 {
+	const auto indices = remove ? &ChunkRecord::del_tag_ids : &ChunkRecord::add_tag_ids;
+	std::vector< std::size_t > rows;
+	rows.reserve( chunk.records.size() );
+	for ( std::size_t i = 0; i < chunk.records.size(); ++i )
+		if ( !( chunk.records[ i ].*indices ).empty() ) rows.push_back( i );
+	if ( rows.empty() ) return;
+
 	// Encode only the current request, avoiding a second copy of every hash.
 	std::vector< RecordID > record_ids( chunk.records.size(), RecordID( 0 ) );
 
 	{
 		runBatches< CREATE_BATCH_SIZE >(
-			chunk.records.size(),
+			rows.size(),
 			m_cancelled,
 			[ & ]( const std::size_t s, const std::size_t e )
 			{
 				std::vector< std::string > hashes;
 				hashes.reserve( e - s );
-				for ( auto i = s; i < e; ++i ) hashes.push_back( toHex( chunk.records[ i ].sha256 ) );
+				for ( auto i = s; i < e; ++i ) hashes.push_back( toHex( chunk.records[ rows[ i ] ].sha256 ) );
+				if ( remove && !m_stored_files_only ) return IDHANClient::instance().lookupRecords( hashes );
 				return resolveMappingRecords( hashes );
 			},
 			[ & ]( const std::size_t done, const std::size_t total )
@@ -1067,81 +1041,77 @@ void PTRImportWorker::importChunk(
 					static_cast< int >( done ),
 					static_cast< int >( total ),
 					progress_prefix + " · Resolving records",
-					m_stored_files_only ? "/records/stored" : "/records/create" );
+					m_stored_files_only ? "/records/stored" : ( remove ? "/records/lookup" : "/records/create" ) );
 			},
 			[ & ]( const std::size_t i, const RecordID record_id )
 			{
-				if ( i >= record_ids.size() ) return;
-				record_ids[ i ] = record_id;
-				++stats.records_created;
+				const auto row = rows[ i ];
+				record_ids[ row ] = record_id;
+				// Count records with both operations only once.
+				if ( record_id && ( !remove || chunk.records[ row ].add_tag_ids.empty() ) ) ++stats.records_created;
 			},
-			nullptr,
-			m_stored_files_only );
+			remove || m_stored_files_only );
 	}
 
 	if ( m_cancelled ) return;
 
+	std::erase_if( rows, [ & ]( auto row ) { return record_ids[ row ] == 0; } );
 	{
 		StepTags tags( m_ptr_tag_to_idhan );
-		for ( std::size_t i = 0; i < chunk.records.size(); ++i )
-		{
-			if ( record_ids[ i ] == 0 ) continue;
-			for ( const auto id : chunk.records[ i ].add_tag_ids ) tags.add( id );
-			for ( const auto id : chunk.records[ i ].del_tag_ids ) tags.add( id );
-		}
-		resolveStepTags( dictionary, tags, progress_prefix, stats );
+		for ( const auto row : rows )
+			for ( const auto id : chunk.records[ row ].*indices ) tags.add( id );
+		resolveStepTags( dictionary, tags, remove, progress_prefix, stats );
 	}
 	if ( m_cancelled ) return;
 
-	// Keep only row indices between requests. Translating all tag sets up front
-	// duplicates millions of IDs for a typical chunk.
-	std::vector< std::size_t > rows;
-	rows.reserve( chunk.records.size() );
-	const auto apply = [ & ]( bool remove )
-	{
-		if ( m_cancelled ) return;
-		rows.clear();
-		const auto indices = remove ? &ChunkRecord::del_tag_ids : &ChunkRecord::add_tag_ids;
-		for ( std::size_t i = 0; i < chunk.records.size(); ++i )
-			if ( record_ids[ i ] != 0 && !( chunk.records[ i ].*indices ).empty() ) rows.push_back( i );
-
-		auto& count = remove ? stats.mappings_removed : stats.mappings_added;
-		const auto label = progress_prefix + ( remove ? " · Removing mappings" : " · Adding mappings" );
-		runBatches(
-			rows.size(),
-			m_cancelled,
-			[ & ]( std::size_t start, std::size_t end )
+	// A lookup miss is a no-op. Leave its slot unresolved for a possible later addition.
+	if ( remove )
+		std::erase_if(
+			rows,
+			[ & ]( auto row )
 			{
-				std::vector< RecordID > records;
-				std::vector< std::vector< TagID > > sets;
-				records.reserve( end - start );
-				sets.reserve( end - start );
-				for ( auto pos = start; pos < end; ++pos )
-				{
-					const auto row = rows[ pos ];
-					records.push_back( record_ids[ row ] );
-					const auto& source = chunk.records[ row ].*indices;
-					auto& tags = sets.emplace_back();
-					tags.reserve( source.size() );
-					for ( const auto index : source ) tags.push_back( resolvedTag( index ) );
-					count += static_cast< int >( tags.size() );
-				}
-
-				auto& client = IDHANClient::instance();
-				if ( remove ) return client.removeTags( std::move( records ), domain_id, std::move( sets ) );
-				return client.addTags( std::move( records ), domain_id, std::move( sets ) );
-			},
-			[ & ]( auto current, auto total )
-			{
-				emit subProgress(
-					static_cast< int >( current ),
-					static_cast< int >( total ),
-					label,
-					remove ? "/records/tags/remove" : "/records/tags/add" );
+				return std::ranges::none_of(
+					chunk.records[ row ].del_tag_ids, [ & ]( auto id ) { return m_ptr_tag_to_idhan[ id ] != 0; } );
 			} );
-	};
-	apply( false );
-	apply( true );
+
+	auto& count = remove ? stats.mappings_removed : stats.mappings_added;
+	const auto label = progress_prefix + ( remove ? " · Removing mappings" : " · Adding mappings" );
+	runBatches(
+		rows.size(),
+		m_cancelled,
+		[ & ]( std::size_t start, std::size_t end )
+		{
+			std::vector< RecordID > records;
+			std::vector< std::vector< TagID > > sets;
+			records.reserve( end - start );
+			sets.reserve( end - start );
+			for ( auto pos = start; pos < end; ++pos )
+			{
+				const auto row = rows[ pos ];
+				records.push_back( record_ids[ row ] );
+				const auto& source = chunk.records[ row ].*indices;
+				auto& tags = sets.emplace_back();
+				tags.reserve( source.size() );
+				for ( const auto index : source )
+				{
+					if ( remove && !m_ptr_tag_to_idhan[ index ] ) continue;
+					tags.push_back( resolvedTag( index ) );
+				}
+				count += static_cast< int >( tags.size() );
+			}
+
+			auto& client = IDHANClient::instance();
+			if ( remove ) return client.removeTags( std::move( records ), domain_id, std::move( sets ) );
+			return client.addTags( std::move( records ), domain_id, std::move( sets ) );
+		},
+		[ & ]( auto current, auto total )
+		{
+			emit subProgress(
+				static_cast< int >( current ),
+				static_cast< int >( total ),
+				label,
+				remove ? "/records/tags/remove" : "/records/tags/add" );
+		} );
 }
 
 bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
@@ -1157,17 +1127,28 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 	m_checkpoint = m_ptr_directory / ( "imported-" + key.result().toHex().toStdString() + ".json" );
 	loadImportedChunks();
 	const auto& file = m_manifest.relations_file;
-	// Resume partial runs. Once complete, recheck all hashes on the next filtered import.
-	if ( m_stored_files_only && m_imported_chunks.size() == m_manifest.chunks.size() + !file.empty() )
+	// Resume partial runs as before. A repeat import can repair stale relationships without
+	// replaying additions or reimporting completed mapping chunks.
+	const auto imported = [ & ]( const auto& chunk ) { return m_imported_chunks.contains( chunk.file ); };
+	const bool complete = ( file.empty() || m_imported_chunks.contains( file ) )
+	                   && std::ranges::all_of( m_manifest.chunks, imported );
+	// A stored-only rerun can be interrupted during mapping removals, before relationships.
+	const std::string retry_key = "retry-removals:" + file;
+	const bool retry_removals = !file.empty() && ( complete || m_imported_chunks.contains( retry_key ) );
+	if ( complete && m_stored_files_only )
 	{
 		m_imported_chunks.clear();
-		if ( !file.empty() ) m_imported_chunks.insert( file );
+		if ( retry_removals ) m_imported_chunks.insert( retry_key );
 	}
-	const bool relationships_done = !file.empty() && m_imported_chunks.contains( file );
-	const auto resumed = std::ranges::count_if(
-		m_manifest.chunks, [ & ]( const auto& chunk ) { return m_imported_chunks.contains( chunk.file ); } );
-	const auto total = static_cast< int >( m_manifest.chunks.size() + !file.empty() );
-	int completed = static_cast< int >( resumed ) + relationships_done;
+	const bool relationships_done = !file.empty() && !retry_removals && m_imported_chunks.contains( file );
+	const bool remove_mappings = !m_manifest.discard_terminal_deletes && m_manifest.stats.terminal_deletes != 0;
+	const auto removalKey = []( const ChunkEntry& entry ) { return "removed:" + entry.file; };
+	const auto removed = [ & ]( const ChunkEntry& entry )
+	{ return imported( entry ) || m_imported_chunks.contains( removalKey( entry ) ); };
+	const auto steps = m_manifest.chunks.size() * ( remove_mappings ? 2 : 1 );
+	const auto total = static_cast< int >( steps + !file.empty() );
+	int completed = static_cast< int >( std::ranges::count_if( m_manifest.chunks, imported ) ) + relationships_done;
+	if ( remove_mappings ) completed += static_cast< int >( std::ranges::count_if( m_manifest.chunks, removed ) );
 	emit compactPlan( static_cast< int >( m_manifest.chunks.size() ), !file.empty(), completed, relationships_done );
 	emit fileProcessed( completed, total );
 	if ( completed == total ) return false;
@@ -1203,6 +1184,44 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 	index_entry.stats.tag_count = static_cast< int >( dictionary.definedTagCount() );
 	emit updateCompleted( index_entry );
 
+	// Keep memory bounded to one chunk while completing every deletion before additions.
+	const auto importMappings = [ & ]( bool remove )
+	{
+		int number = 0;
+		for ( const auto& entry : m_manifest.chunks )
+		{
+			if ( m_cancelled ) return;
+			++number;
+			if ( remove ? removed( entry ) : imported( entry ) ) continue;
+
+			const auto prefix = ( remove ? tr( "Chunk %1 · Deletions" ) : tr( "Chunk %1 · Additions" ) ).arg( number );
+			emit progress( prefix + tr( " · Reading records" ) );
+			const auto chunk = readChunk( m_ptr_directory / entry.file );
+			if ( chunk.records.size() != entry.records )
+				throw std::runtime_error( "Chunk record count differs from manifest" );
+
+			PTRHistoryEntry history {};
+			history.step = remove ? ImportStep::ChunkRemovals : ImportStep::Chunk;
+			history.update_index = number;
+			history.file_count = 1;
+			importChunk( dictionary, chunk, remove, domain_id, prefix, history.stats );
+			if ( m_cancelled ) return;
+
+			if ( remove )
+				m_imported_chunks.insert( removalKey( entry ) );
+			else
+			{
+				m_imported_chunks.erase( removalKey( entry ) );
+				m_imported_chunks.insert( entry.file );
+			}
+			saveImportedChunks();
+			emit updateCompleted( history );
+			emit fileProcessed( ++completed, total );
+		}
+	};
+	if ( remove_mappings ) importMappings( true );
+	if ( m_cancelled ) return true;
+
 	if ( !file.empty() && !relationships_done )
 	{
 		if ( m_cancelled ) return true;
@@ -1211,108 +1230,62 @@ bool PTRImportWorker::processCompacted( const TagDomainID domain_id )
 		PTRHistoryEntry history {};
 		history.step = ImportStep::Relationships;
 		history.file_count = 1;
-		const auto relations = readRelationsFile( m_ptr_directory / file );
+		auto relations = readRelationsFile( m_ptr_directory / file );
+		if ( retry_removals )
+		{
+			const auto added = []( const auto& record ) { return record.op == EventOp::Add; };
+			std::erase_if( relations.parents, added );
+			std::erase_if( relations.siblings, added );
+		}
+		const auto apply = [ & ]( const auto& records, RelationKind kind, EventOp op )
+		{
+			std::vector< TagPair > pairs;
+			for ( const auto& record : records )
+			{
+				if ( m_cancelled ) return;
+				if ( record.op != op ) continue;
+
+				if ( op == EventOp::Delete && ( !m_ptr_tag_to_idhan[ record.a ] || !m_ptr_tag_to_idhan[ record.b ] ) )
+					continue;
+				pairs.emplace_back( resolvedTag( record.a ), resolvedTag( record.b ) );
+			}
+			applyRelationships( domain_id, kind, op, pairs, history.stats );
+		};
+
+		// Finish both kinds of deletion before any new edge can trigger cycle validation.
+		for ( const auto op : { EventOp::Delete, EventOp::Add } )
 		{
 			StepTags tags( m_ptr_tag_to_idhan );
 			for ( const auto* pairs : { &relations.parents, &relations.siblings } )
 				for ( const auto& pair : *pairs )
 				{
+					if ( pair.op != op ) continue;
 					tags.add( pair.a );
 					tags.add( pair.b );
 				}
-			resolveStepTags( dictionary, tags, tr( "Relationships" ), history.stats );
+			if ( tags.missing.empty() && !tags.reused ) continue;
+			resolveStepTags( dictionary, tags, op == EventOp::Delete, tr( "Relationships" ), history.stats );
+			if ( m_cancelled ) return true;
+
+			apply( relations.parents, RelationKind::Parent, op );
+			apply( relations.siblings, RelationKind::Alias, op );
 		}
 		if ( m_cancelled ) return true;
-
-		const auto apply = [ & ]( const auto& records, bool parents, EventOp op )
-		{
-			if ( m_cancelled ) return;
-			const bool add = op == EventOp::Add;
-			const auto label = QString( "%1 %2" ).arg( add ? "Adding" : "Removing", parents ? "parents" : "aliases" );
-			std::vector< std::pair< TagID, TagID > > pairs;
-			for ( const auto& record : records )
-			{
-				if ( record.op != op ) continue;
-				const auto a = resolvedTag( record.a ), b = resolvedTag( record.b );
-				// Hydrus stores child first. The client expects parent first.
-				pairs.push_back( parents ? std::pair { b, a } : std::pair { a, b } );
-			}
-			if ( !parents && add )
-			{
-				history.stats.aliases_added = addAliases( domain_id, std::move( pairs ), label );
-				return;
-			}
-			runBatches(
-				pairs.size(),
-				m_cancelled,
-				[ & ]( std::size_t start, std::size_t end )
-				{
-					std::vector< std::pair< TagID, TagID > > batch(
-						pairs.begin() + static_cast< std::ptrdiff_t >( start ),
-						pairs.begin() + static_cast< std::ptrdiff_t >( end ) );
-
-					auto& client = IDHANClient::instance();
-					if ( parents )
-						return op == EventOp::Add ?
-						           client.createParentRelationship( domain_id, std::move( batch ) ) :
-						           client.removeParentRelationship( domain_id, std::move( batch ) );
-					return client.removeAliasRelationship( domain_id, std::move( batch ) );
-				},
-				[ & ]( std::size_t current, std::size_t count )
-				{
-					emit subProgress(
-						static_cast< int >( current ),
-						static_cast< int >( count ),
-						label,
-						parents ? ( add ? "/tags/parents/create" : "/tags/parents/remove" ) : "/tags/alias/remove" );
-				} );
-			auto& stats = history.stats;
-			auto& count = parents ? ( add ? stats.parents_added : stats.parents_removed ) : stats.aliases_removed;
-			count = static_cast< int >( pairs.size() );
-		};
-		for ( const auto op : { EventOp::Delete, EventOp::Add } )
-		{
-			apply( relations.parents, true, op );
-			apply( relations.siblings, false, op );
-		}
-		if ( m_cancelled ) return true;
+		m_relationship_summary =
+			tr( "Removal requests covered %1 parent pairs and %2 alias pairs." )
+				.arg(
+					QLocale().toString( history.stats.parents_removed ),
+					QLocale().toString( history.stats.aliases_removed ) );
+		spdlog::info( "{}", m_relationship_summary.toStdString() );
+		m_imported_chunks.erase( retry_key );
 		m_imported_chunks.insert( file );
 		saveImportedChunks();
 		emit updateCompleted( history );
 		emit fileProcessed( ++completed, total );
 	}
 
-	int done = 0;
-
-	for ( const auto& entry : m_manifest.chunks )
-	{
-		if ( m_cancelled ) return true;
-
-		++done;
-
-		if ( m_imported_chunks.contains( entry.file ) ) continue;
-		const auto prefix = QString( "Chunk %1" ).arg( QLocale::system().toString( done ) );
-		emit progress( prefix + " · Reading records" );
-		const auto chunk = readChunk( m_ptr_directory / entry.file );
-		if ( chunk.records.size() != entry.records )
-			throw std::runtime_error( "Chunk record count differs from manifest" );
-		ContentStats stats;
-		importChunk( dictionary, chunk, domain_id, prefix, stats );
-
-		if ( m_cancelled ) return true;
-
-		m_imported_chunks.insert( entry.file );
-		saveImportedChunks();
-
-		PTRHistoryEntry history_entry;
-		history_entry.step = ImportStep::Chunk;
-		history_entry.update_index = done;
-		history_entry.file_count = 1;
-		history_entry.stats = stats;
-		emit updateCompleted( history_entry );
-
-		emit fileProcessed( ++completed, total );
-	}
+	importMappings( false );
+	if ( m_cancelled ) return true;
 
 	spdlog::info( "Compacted import complete: {} steps", total );
 	return false;

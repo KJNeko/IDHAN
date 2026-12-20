@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <ranges>
@@ -1325,9 +1324,7 @@ runtime::Task< SearchResults > SearchQuery::query(
 	[[maybe_unused]] const bool return_ids,
 	const bool return_hashes )
 {
-	m_stats = std::make_shared< search::SearchStats >();
 	if ( impossiblePredicate() ) co_return SearchResults {};
-	const auto started = std::chrono::steady_clock::now();
 	co_await searchfetch::orderByRarity( db, m_display_mode, tag_domain_ids, m_positive_tags );
 
 	db::DBBindings bindings;
@@ -1426,9 +1423,6 @@ runtime::Task< SearchResults > SearchQuery::query(
 		result.record_ids.reserve( rows.size() );
 		for ( const auto& [ id ] : rows ) result.record_ids.push_back( id );
 	}
-	const auto elapsed =
-		std::chrono::duration_cast< std::chrono::microseconds >( std::chrono::steady_clock::now() - started );
-	m_stats->record( "Search and sort", result.size(), search::StepKind::Fetch, elapsed.count() );
 	co_return result;
 }
 } // namespace idhan::httpapi

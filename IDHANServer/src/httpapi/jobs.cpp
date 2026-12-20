@@ -13,6 +13,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <ranges>
 #include <simdjson.h>
 #include <span>
@@ -230,6 +231,64 @@ http::HTTPTask< http::JsonResult< QueuedJobResponse > > rescanMetadata(
 
 	const auto job { queueJob( rescanMetadataJob( std::move( record_ids ), db ), "Rescanning record metadata" ) };
 
+	co_return http::JsonResponse< QueuedJobResponse > { { job->id() } };
+}
+
+class VacuumJobProgress final : public JobProgress
+{
+	mutable std::mutex m_mutex {};
+	db::VacuumProgress m_progress {};
+
+  public:
+
+	void update( const db::VacuumProgress& progress )
+	{
+		{
+			std::lock_guard lock { m_mutex };
+			m_progress = progress;
+		}
+		changed();
+	}
+
+	[[nodiscard]] Json::Value snapshot() const override
+	{
+		std::lock_guard lock { m_mutex };
+		Json::Value result;
+		result[ "kind" ] = "database_vacuum";
+		result[ "total_count" ] = static_cast< Json::UInt64 >( m_progress.total );
+		result[ "completed_count" ] = static_cast< Json::UInt64 >( m_progress.completed );
+		result[ "failed_count" ] = static_cast< Json::UInt64 >( m_progress.failures.size() );
+		if ( !m_progress.current_table.empty() ) result[ "phase" ] = m_progress.current_table;
+		for ( const auto& failure : m_progress.failures ) result[ "failures" ].append( failure );
+		return result;
+	}
+};
+
+static JobTask databaseVacuumJob( db::DBContext& db )
+{
+	const auto progress = std::make_shared< VacuumJobProgress >();
+	co_await setJobProgress( progress );
+	co_await folly::coro::co_withExecutor(
+		getJobRuntime().executor(),
+		db.vacuumAnalyze( [ &progress ]( const db::VacuumProgress& state ) { progress->update( state ); } ) );
+	auto result = progress->snapshot();
+	const bool failed = result.isMember( "failures" );
+	co_await setJobResponse( std::move( result ) );
+	if ( failed ) throw std::runtime_error( "Some tables could not be vacuumed. See job details." );
+}
+
+http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueDatabaseVacuum(
+	db::DBContext& db,
+	[[maybe_unused]] http::RequestContext context )
+{
+	static std::mutex mutex;
+	static std::weak_ptr< JobContext > active;
+	std::lock_guard lock { mutex };
+	if ( const auto current = active.lock(); current && !current->done() )
+		co_return http::Response::error( 409, "Database vacuum is already running" );
+
+	const auto job = queueJob( databaseVacuumJob( db ), "Vacuum and analyze database" );
+	active = job;
 	co_return http::JsonResponse< QueuedJobResponse > { { job->id() } };
 }
 

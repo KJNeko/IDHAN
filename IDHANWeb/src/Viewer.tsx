@@ -291,15 +291,15 @@ function ArchiveLookup({id}: { id: number }) {
 		const {signal} = controller;
 		const limit = 64;
 		for (let offset = 0; ; offset += limit) {
-			const result = await client.search({tags: ['system:is archive'], limit, offset}, signal);
-			if (!result.record_ids?.length) break;
-			const {records} = await client.metadata(result.record_ids, signal);
+			const ids = await client.search({tags: ['system:is archive'], limit, offset}, signal);
+			if (!ids.length) break;
+			const {records} = await client.metadata(ids, signal);
 			const parent = records.find((record) => record.archive?.id === id);
 			if (parent) {
 				if (!signal.aborted) open(parent.id);
 				return;
 			}
-			if (!result.truncated) break;
+			if (ids.length < limit) break;
 		}
 		throw Error(`No containing record found for archive ${id}.`);
 	}

@@ -42,6 +42,8 @@ target_compile_options(IDHANOpenAPIDocument PRIVATE "$<TARGET_PROPERTY:IDHANServ
 target_compile_options(IDHANOpenAPIDocument PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-fno-lto>)
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 	target_compile_options(IDHANOpenAPIDocument PRIVATE -fconstexpr-steps=10000000)
+elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+	target_compile_options(IDHANOpenAPIDocument PRIVATE -fconstexpr-ops-limit=67108864)
 endif ()
 add_dependencies(IDHANOpenAPIDocument IDHANGeneratedRoutes)
 target_link_libraries(IDHANServer PRIVATE IDHANOpenAPIDocument)

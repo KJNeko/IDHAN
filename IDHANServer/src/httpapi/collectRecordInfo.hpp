@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "IDHANTypes.hpp"
@@ -69,6 +70,14 @@ struct RecordInfoEntry
 	std::optional< bool > encrypted {};
 	std::optional< std::int64_t > file_count {};
 };
+
+//! Batch callers resolve tags concurrently with the other fields.
+[[nodiscard]] runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields(
+	RecordID record_id,
+	db::DBContext& db );
+
+using RecordTags = std::unordered_map< RecordID, std::vector< RecordTag > >;
+[[nodiscard]] runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vector< RecordID >& ids );
 
 //! Returns no value when the record does not exist.
 [[nodiscard]] runtime::Task< std::optional< RecordInfoEntry > > collectRecordInfo(

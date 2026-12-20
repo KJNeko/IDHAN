@@ -8,6 +8,7 @@
 #include "caching/recordCaches.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/db/DBError.hpp"
 #include "idhan/db/DBTransaction.hpp"
 
 namespace idhan::db
@@ -176,27 +177,47 @@ runtime::Task< std::expected< RecordID, std::string > > ensureRecord(
 	co_return co_await createRecordWith( sha256, transaction );
 }
 
+// Only retry standalone mapping statements. A deadlock aborts the entire
+// transaction, so retrying a statement inside a caller's transaction is unsafe.
+runtime::Task<> writeTagMappings( DBContext& db, std::string sql, DBBindings bindings )
+{
+	constexpr int max_attempts = 3;
+	for ( int attempt = 1;; ++attempt )
+	{
+		try
+		{
+			co_await db.query( sql, bindings ).result();
+			co_return;
+		}
+		catch ( const DBQueryError& error )
+		{
+			if ( error.diagnostics().sqlstate != "40P01" || attempt == max_attempts ) throw;
+		}
+	}
+}
+
 runtime::Task<> addRecordTagMappings(
 	DBContext& db,
 	const RecordID record_id,
 	const std::vector< TagID >& tag_ids,
 	const TagDomainID tag_domain_id )
 {
+	if ( tag_ids.empty() ) co_return;
+
 	DBBindings bindings;
 	bindings.bind( record_id );
 	bindings.bind( tag_ids );
 	bindings.bind( tag_domain_id );
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
+	co_await writeTagMappings(
+		db,
+		//language=postgresql
+		R"SQL(
 			INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
 			SELECT $1, tag_id, $3
 			FROM UNNEST($2) AS tags(tag_id)
 			ON CONFLICT DO NOTHING
 		)SQL",
-			std::move( bindings ) )
-		.result();
+		std::move( bindings ) );
 }
 
 } // namespace idhan::db

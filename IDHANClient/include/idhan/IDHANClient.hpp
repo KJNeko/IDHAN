@@ -104,6 +104,9 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	//! One ID per hash in input order. Zero means no file on disk.
 	QFuture< std::vector< RecordID > > storedRecords( const std::vector< std::string >& hashes );
 
+	//! Return zero for missing IDs, preserving input order.
+	QFuture< std::vector< RecordID > > lookupRecords( const std::vector< std::string >& hashes );
+
 	QFuture< RecordID > getRandomActiveRecord();
 
 	QFuture< std::int64_t > setImportTimes( const std::vector< std::pair< std::string, std::int64_t > >& import_times );
@@ -113,6 +116,9 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	QFuture< std::vector< TagID > > createTags( const std::vector< std::string >& tags );
 
 	QFuture< std::vector< TagID > > createTags( const std::vector< std::pair< std::string, std::string > >& tags );
+
+	//! Return zero for missing IDs, preserving input order.
+	QFuture< std::vector< TagID > > lookupTags( const std::vector< std::pair< std::string, std::string > >& tags );
 
 	QFuture< TagID > createTag( const std::string& namespace_text, const std::string& subtag_text );
 
@@ -272,6 +278,10 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	QFuture< void > setDownloaderSecrets( const QJsonObject& updates );
 
   private:
+
+	QFuture< std::vector< TagID > > requestTagIds(
+		const std::vector< std::pair< std::string, std::string > >& tags,
+		bool lookup_only );
 
 	QFuture< std::vector< RecordID > > requestRecordIds(
 		const std::vector< std::string >& hashes,

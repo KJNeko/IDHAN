@@ -1,5 +1,6 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import type {RecordInfo, SearchOptions} from '@idhan/client';
+import type {SearchOptions} from '@idhan/client';
+import {GalleryMetadata} from './galleryMetadata';
 import {message, useArchive, useLoad} from './ui';
 
 const emptyIds: number[] = [];
@@ -69,7 +70,7 @@ function useVisibleRows(count: number, list: boolean, tileSize: number) {
 			const last = Math.min(rows, Math.ceil((offset + shift + viewport + overscan) / pitch));
 			const start = first * columns;
 			const end = Math.min(count, last * columns);
-			// Overscan reserves DOM rows only. Request metadata for rows intersecting the viewport.
+			// Prioritize metadata for rows intersecting the viewport.
 			const visibleStart = Math.floor((offset + shift) / pitch) * columns;
 			const visibleHeight = Math.max(0, viewport - Math.max(0, top));
 			const visibleEnd = Math.min(count, Math.ceil((offset + shift + visibleHeight) / pitch) * columns);
@@ -101,43 +102,49 @@ export function useGallery(options: SearchOptions, rev: number, list: boolean, t
 	const [attempt, retry] = useState(0);
 	const key = JSON.stringify([options, rev, attempt]);
 	const search = useLoad(key, (signal) => client.search(options, signal));
-	const ids = search.data?.record_ids ?? emptyIds;
+	const ids = search.data ?? emptyIds;
 	useLayoutEffect(() => window.scrollTo(0, 0), [key]);
 
 	const {container, rowStyle, start, end, visibleStart, visibleEnd, paddingTop, paddingBottom} =
 		useVisibleRows(ids.length, list, tileSize);
-	const [metadata, setMetadata] = useState(new Map<number, RecordInfo | null>());
+	const viewport = useRef(emptyIds);
+	useLayoutEffect(() => {
+		viewport.current = ids.slice(visibleStart, visibleEnd);
+	}, [ids, visibleStart, visibleEnd]);
+
+	const cache = useMemo(() => new GalleryMetadata(ids), [ids]);
+	const [progress, publish] = useState<{
+		cache: GalleryMetadata;
+		loaded: number;
+		tagCounts: { text: string; count: number }[];
+	}>();
 	const [error, fail] = useState('');
 	const [retryInfo, reload] = useState(0);
 	useEffect(() => {
-		setMetadata(new Map());
 		fail('');
-	}, [key]);
-
-	useEffect(() => {
-		const pending = ids.slice(visibleStart, visibleEnd).filter((id) => !metadata.has(id));
-		if (!pending.length) return;
+		if (!ids.length) return;
 
 		const controller = new AbortController();
 		const {signal} = controller;
-		fail('');
-		client.metadata(pending, signal).then((batch) => {
-			if (signal.aborted) return;
-			setMetadata((old) => {
-				const next = new Map(old);
-				for (const id of batch.missing) next.set(id, null);
-				for (const record of batch.records) next.set(record.id, record);
-				return next;
-			});
-		}, (reason) => {
+		let lastUpdate = -Infinity;
+		let tagCounts: { text: string; count: number }[] = [];
+		cache.load(client, () => viewport.current, signal, () => {
+			// Avoid re-sorting a large sidebar after every batch.
+			if (!cache.pending.size || performance.now() - lastUpdate >= 2000) {
+				tagCounts = Array.from(cache.counts, ([text, count]) => ({text, count}));
+				lastUpdate = performance.now();
+			}
+			publish({cache, loaded: ids.length - cache.pending.size, tagCounts});
+		}).catch((reason) => {
 			if (!signal.aborted) fail(message(reason));
 		});
 		return () => controller.abort();
-	}, [client, ids, visibleStart, visibleEnd, retryInfo]);
+	}, [client, ids, cache, retryInfo]);
 
-	const records = useMemo(() => [...metadata.values()].filter((r) => r !== null), [metadata]);
+	const current = progress?.cache === cache ? progress : undefined;
 	return {
-		ids, records, metadata, container, rowStyle, paddingTop, paddingBottom,
+		ids, metadata: cache.records, missing: cache.missing, loaded: current?.loaded ?? 0,
+		tagCounts: current?.tagCounts, container, rowStyle, paddingTop, paddingBottom,
 		visible: ids.slice(start, end),
 		loading: !search.data,
 		error: search.error || error,

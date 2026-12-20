@@ -134,6 +134,47 @@ static void writeUpdate( const std::filesystem::path& path, const std::string& j
 	REQUIRE( file.good() );
 }
 
+TEST_CASE( "PTR relationship removals survive compaction and alias replacement", "[ptr][flatten]" )
+{
+	StorageDirectory dir;
+	const auto out = dir.path / "compact";
+	std::ofstream( dir.path / "ptr_metadata.json" )
+	    << R"({"updates":[{"index":1,"hashes":["defs","adds"]},{"index":2,"hashes":["changes"]},{"index":3,"hashes":["last"]}]})";
+	writeUpdate(
+		dir.path / "defs.ptrupdate",
+		R"([36,1,[[1,[[1,"r-18g"],[2,"guro"],[3,"rating:explicit"],[4,"old"],[5,"other"]]]]])" );
+	writeUpdate(
+		dir.path / "adds.ptrupdate", R"([34,1,[[2,[[0,[[1,2],[1,3],[1,4]]]]],[1,[[0,[[1,2],[4,3],[5,3]]]]]]])" );
+	writeUpdate(
+		dir.path / "changes.ptrupdate",
+		R"([34,1,[[2,[[0,[[1,2]]],[1,[[1,2],[1,3]]]]],[1,[[1,[[1,2]]],[0,[[1,3],[4,2],[5,2]]]]]]])" );
+	writeUpdate( dir.path / "last.ptrupdate", R"([34,1,[[2,[[0,[[1,3]]]]],[1,[[1,[[5,2]]]]]]])" );
+
+	const auto result = runFlatten(
+		dir.path, out, {}, { .required_free_bytes = 0, .scan_thread_count = 3, .collapse_thread_count = 1 } );
+	INFO( result.message );
+	REQUIRE( result.success );
+	const auto relations = readRelationsFile( out / result.manifest.relations_file );
+	const auto check = []( const auto& records, unsigned a, unsigned b, EventOp op )
+	{
+		REQUIRE(
+			std::ranges::any_of( records, [ & ]( const auto& r ) { return r.a == a && r.b == b && r.op == op; } ) );
+	};
+
+	REQUIRE( relations.parents.size() == 3 );
+	check( relations.parents, 1, 2, EventOp::Delete );
+	check( relations.parents, 1, 3, EventOp::Add );
+	check( relations.parents, 1, 4, EventOp::Add );
+
+	REQUIRE( relations.siblings.size() == 6 );
+	check( relations.siblings, 1, 2, EventOp::Delete );
+	check( relations.siblings, 1, 3, EventOp::Add );
+	check( relations.siblings, 4, 3, EventOp::Delete );
+	check( relations.siblings, 4, 2, EventOp::Add );
+	check( relations.siblings, 5, 3, EventOp::Delete );
+	check( relations.siblings, 5, 2, EventOp::Delete );
+}
+
 TEST_CASE( "PTR flatten retires prior generations only after successful publication", "[ptr][flatten]" )
 {
 	StorageDirectory dir;

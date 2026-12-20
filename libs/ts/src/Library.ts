@@ -59,7 +59,7 @@ export class IDHANLibrary {
 	}
 
 	public search(options: SearchOptions = {}, signal?: AbortSignal): Promise<SearchResult> {
-		return this.#http.json('/search', jsonBody(options, signal), {keys: ['query_ms', 'rows', 'micros']});
+		return this.#http.json('/search', jsonBody(options, signal));
 	}
 
 	/** Yield results as they arrive, with at most one request in flight. */
