@@ -210,7 +210,12 @@ static runtime::Task< std::expected< PreparedThumbnail, ThumbnailError > > prepa
 					    AND file_info.cluster_id IS NOT NULL
 				)SQL",
 				std::move( bindings ) )
-			.rows< MimeID, std::optional< std::span< const std::byte > >, ClusterID, std::string, std::string >()
+			.rows<
+				std::optional< MimeID >,
+				std::optional< std::span< const std::byte > >,
+				ClusterID,
+				std::string,
+				std::string >()
 	};
 	if ( rows.empty() ) co_return std::unexpected( ThumbnailError { 404, "Record has no file information" } );
 
@@ -236,7 +241,9 @@ static runtime::Task< std::expected< PreparedThumbnail, ThumbnailError > > prepa
 		if ( hit ) co_return PreparedThumbnail { path, hex, true, {} };
 	}
 
-	const auto thumbnailers { modules::ModuleLoader::instance().getThumbnailerFor( mime_id ) };
+	if ( !mime_id ) co_return std::unexpected( ThumbnailError { 400, "Record has no known MIME type" } );
+
+	const auto thumbnailers { modules::ModuleLoader::instance().getThumbnailerFor( *mime_id ) };
 	if ( thumbnailers.empty() )
 		co_return std::unexpected( ThumbnailError { 400, "No thumbnailer is available for this file type" } );
 
@@ -278,7 +285,7 @@ static runtime::Task< std::expected< PreparedThumbnail, ThumbnailError > > prepa
 	}
 
 	auto input { std::make_shared< const modules::CallInput >( std::move( *input_e ) ) };
-	modules::RemoteCallData call { .input = std::move( input ), .mime_id = mime_id, .extra = std::move( *extra_e ) };
+	modules::RemoteCallData call { .input = std::move( input ), .mime_id = *mime_id, .extra = std::move( *extra_e ) };
 	auto thumbnail { co_await thumbnailers.front()->createThumbnailFile( std::move( call ), size, size ) };
 	if ( !thumbnail )
 		co_return std::unexpected(
