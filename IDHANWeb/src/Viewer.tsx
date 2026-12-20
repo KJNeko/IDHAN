@@ -279,6 +279,34 @@ function Related({record}: { record: IDHANRecord }) {
 	);
 }
 
+// Older servers return archive IDs without their containing record IDs.
+function ArchiveLookup({id}: { id: number }) {
+	const {client, open} = useArchive();
+	const request = useRef<AbortController | null>(null);
+	useEffect(() => () => request.current?.abort(), []);
+
+	async function findArchive() {
+		const controller = new AbortController();
+		request.current = controller;
+		const {signal} = controller;
+		const limit = 64;
+		for (let offset = 0; ; offset += limit) {
+			const result = await client.search({tags: ['system:is archive'], limit, offset}, signal);
+			if (!result.record_ids?.length) break;
+			const {records} = await client.metadata(result.record_ids, signal);
+			const parent = records.find((record) => record.archive?.id === id);
+			if (parent) {
+				if (!signal.aborted) open(parent.id);
+				return;
+			}
+			if (!result.truncated) break;
+		}
+		throw Error(`No containing record found for archive ${id}.`);
+	}
+
+	return <Action run={findArchive}>{id}</Action>;
+}
+
 function Info({
 				  data,
 				  record,
@@ -290,7 +318,7 @@ function Info({
 	done: () => void;
 	close: () => void;
 }) {
-	const {search, refresh} = useArchive();
+	const {open, search, refresh} = useArchive();
 	const [copied, set] = useState(false);
 	const {file, media, sha256, tags} = data;
 	const fields = [
@@ -298,7 +326,6 @@ function Info({
 		['Size', bytes(file?.sizeBytes)],
 		['Created', file?.createdAt?.toLocaleString()],
 		['Modified', file?.modifiedAt?.toLocaleString()],
-		['Archive IDs', data.archiveIds.join(', ')],
 		...Object.entries({...media, ...data.archive}),
 		...(data.parserFields ?? []),
 		...(data.otherFields ?? []),
@@ -316,6 +343,28 @@ function Info({
 								<td>{String(value)}</td>
 							</tr>
 						),
+				)}
+				{data.archiveIds.length > 0 && (
+					<tr>
+						<th scope="row">Archive IDs</th>
+						<td>
+							<div className="row viewer-tags">
+								{data.archiveIds.map((id) => {
+									const parents = data.archiveRecords?.filter((item) => item.archiveId === id);
+									if (!parents?.length) return <ArchiveLookup key={id} id={id}/>;
+									return parents.map(({recordId}) => (
+										<button
+											key={recordId}
+											title={`Open archive ${id} (record #${recordId})`}
+											onClick={() => open(recordId)}
+										>
+											{parents.length === 1 ? id : `${id} (#${recordId})`}
+										</button>
+									));
+								})}
+							</div>
+						</td>
+					</tr>
 				)}
 				<tr>
 					<th scope="row">SHA-256</th>

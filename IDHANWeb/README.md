@@ -41,6 +41,7 @@ origin for both connections.
 - Select a tag in **Result tags** to toggle it in the search. Counts reflect loaded records.
 - Use checkboxes or **Select loaded** to tag records together. New results stay unselected.
 - Use the left and right arrows in the viewer to move through results. Escape closes the viewer.
+- In the viewer’s **Details** tab, select an **Archive ID** to open the containing archive’s record.
 - Select **Load original** to fetch the full file. Original playback and downloads buffer the file in browser memory.
 
 ## Jobs

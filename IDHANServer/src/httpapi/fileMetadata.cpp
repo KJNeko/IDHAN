@@ -90,7 +90,31 @@ static http::HTTPTask< http::JsonResult< RecordInfoResponse > > singleRecordInfo
 	auto entry { co_await metadata::collectRecordInfo( id, db ) };
 	if ( !entry ) co_return http::Response::error( 404, "Record ID was not found" );
 
-	co_return http::JsonResponse< RecordInfoResponse > { recordInfoResponse( std::move( *entry ) ) };
+	auto response { recordInfoResponse( std::move( *entry ) ) };
+	if ( !response.archive_ids.empty() )
+	{
+		db::DBBindings bindings {};
+		bindings.bind( response.archive_ids );
+		const auto rows {
+			co_await db
+				.query(
+					//language=postgresql
+					R"SQL(
+						SELECT archive_id, record_id
+						FROM archive_metadata
+						WHERE archive_id = ANY($1)
+						ORDER BY archive_id, record_id
+					)SQL",
+					std::move( bindings ) )
+				.rows< ArchiveID, RecordID >()
+		};
+
+		auto& archives { response.archive_records.emplace() };
+		archives.reserve( rows.size() );
+		for ( const auto& [ archive_id, record_id ] : rows ) archives.push_back( { archive_id, record_id } );
+	}
+
+	co_return http::JsonResponse< RecordInfoResponse > { std::move( response ) };
 }
 
 http::HTTPTask< http::JsonResult< RecordInfoResponse > > fetchRecordInfo(

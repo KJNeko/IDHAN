@@ -35,6 +35,12 @@ struct RecordInfoResponse
 		std::string sha256;
 	};
 
+	struct ArchiveRecord
+	{
+		ArchiveID archive_id;
+		RecordID record_id;
+	};
+
 	struct Tag
 	{
 		std::string domain;
@@ -44,6 +50,8 @@ struct RecordInfoResponse
 	RecordID record_id;
 	Hashes hashes;
 	std::vector< ArchiveID > archive_ids;
+	//! Containing records for single-record lookups. Archive IDs and record IDs are distinct.
+	http::possiblyMissing< std::vector< ArchiveRecord > > archive_records {};
 	std::vector< Tag > tags;
 	std::vector< std::string > urls;
 	http::possiblyMissing< std::int64_t > size {};
