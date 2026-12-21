@@ -3,10 +3,30 @@ BEGIN;
 SET LOCAL search_path = pg_temp;
 SET LOCAL plpgsql.check_asserts = on;
 
-CREATE TEMP TABLE tag_aliases (tag_domain_id smallint, aliased_id integer, alias_id integer);
-CREATE TEMP TABLE tag_parents (tag_domain_id smallint, child_id integer, parent_id integer);
-CREATE TEMP TABLE tag_siblings (tag_domain_id smallint, older_id integer, younger_id integer);
-CREATE TEMP TABLE active_tag_mappings (record_id integer, tag_domain_id smallint, tag_id integer);
+CREATE TEMP TABLE tag_aliases
+(
+    tag_domain_id smallint,
+    aliased_id    bigint,
+    alias_id      bigint
+);
+CREATE TEMP TABLE tag_parents
+(
+    tag_domain_id smallint,
+    child_id      bigint,
+    parent_id     bigint
+);
+CREATE TEMP TABLE tag_siblings
+(
+    tag_domain_id smallint,
+    older_id      bigint,
+    younger_id    bigint
+);
+CREATE TEMP TABLE active_tag_mappings
+(
+    record_id     bigint,
+    tag_domain_id smallint,
+    tag_id        bigint
+);
 
 -- 1 -> 2 -> 3 and 4 -> 5. Mute 6 <-> 7 but preserve 8 -> 6.
 INSERT INTO tag_aliases VALUES (1,1,2), (1,2,3), (1,4,5), (1,6,7), (1,7,6), (1,8,6), (2,1,9);
@@ -34,16 +54,23 @@ BEGIN
     ASSERT EXISTS (SELECT FROM benchmark_rules WHERE (tag_domain_id, kind, src, dst) = (1,'parent',3,5));
     ASSERT EXISTS (SELECT FROM benchmark_rules WHERE (tag_domain_id, kind, src, dst) = (1,'sibling',6,3));
     ASSERT EXISTS (SELECT FROM benchmark_rules WHERE (tag_domain_id, kind, src, dst) = (2,'parent',9,4));
-    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM benchmark_active_tags WHERE tag_domain_id=1) = ARRAY[3,6,7];
+    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM benchmark_active_tags WHERE tag_domain_id = 1) =
+           ARRAY [3,6,7]::bigint[];
     ASSERT (SELECT tag_id FROM benchmark_active_tags WHERE tag_domain_id=2) = 9;
-    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY[10])
-            WHERE tag_domain_id=1) = ARRAY[6,7];
-    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY[10])
-            WHERE tag_domain_id=2) = ARRAY[4,9];
-    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY[11])) = ARRAY[20,22,25,29];
-    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY[12])) = ARRAY[20,22,25];
-    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY[13])) = ARRAY[20,22,25,26,27,28];
-    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY[14])) = ARRAY[20,22,25,26,28];
+    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id)
+            FROM pg_temp.benchmark_resolve_tags(ARRAY [10]::bigint[])
+            WHERE tag_domain_id = 1) = ARRAY [6,7]::bigint[];
+    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id)
+            FROM pg_temp.benchmark_resolve_tags(ARRAY [10]::bigint[])
+            WHERE tag_domain_id = 2) = ARRAY [4,9]::bigint[];
+    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY [11]::bigint[])) =
+           ARRAY [20,22,25,29]::bigint[];
+    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY [12]::bigint[])) =
+           ARRAY [20,22,25]::bigint[];
+    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY [13]::bigint[])) =
+           ARRAY [20,22,25,26,27,28]::bigint[];
+    ASSERT (SELECT array_agg(tag_id ORDER BY tag_id) FROM pg_temp.benchmark_resolve_tags(ARRAY [14]::bigint[])) =
+           ARRAY [20,22,25,26,28]::bigint[];
 END;
 $$;
 ROLLBACK;

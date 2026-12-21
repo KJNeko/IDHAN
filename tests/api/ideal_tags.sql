@@ -9,8 +9,8 @@ $$
         d     smallint;
         c     smallint;
         s     integer;
-        r     integer;
-        ids   integer[];
+        r   bigint;
+        ids bigint[];
         graph name;
         n     integer;
     BEGIN

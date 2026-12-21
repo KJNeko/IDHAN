@@ -678,7 +678,7 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 					DELETE FROM url_mappings m USING urls u
 					WHERE u.url = ANY ($1::text[])
 					    AND m.url_id = u.url_id
-					    AND m.record_id = ANY ($2::integer[])
+					    AND m.record_id = ANY ($2::bigint[])
 				)SQL",
 				std::move( bindings ) )
 			.result();

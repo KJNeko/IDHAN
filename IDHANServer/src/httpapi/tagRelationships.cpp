@@ -29,7 +29,7 @@ http::HTTPTask< http::JsonResult< std::vector< RelationshipStep > > > previewRel
 	bindings.bind( input.tag_domain_id );
 	bindings.bind( input.tag_ids );
 	bindings.bind( input.set_ids );
-	std::string sql { "SELECT * FROM preview_tag_rules($1::smallint,$2::integer[],$3::integer[],$4::boolean)" };
+	std::string sql { "SELECT * FROM preview_tag_rules($1::smallint,$2::bigint[],$3::integer[],$4::boolean)" };
 	if ( input.offset )
 	{
 		// Continue in the same stable order as the first page from preview_tag_rules.
@@ -39,7 +39,7 @@ http::HTTPTask< http::JsonResult< std::vector< RelationshipStep > > > previewRel
 			FROM (
 				SELECT * FROM tag_rule_sources
 				WHERE (tag_domain_id=$1 OR set_id=ANY($3::integer[]))
-				  AND (src=($2::integer[])[1] OR dst=($2::integer[])[1])
+				  AND (src=($2::bigint[])[1] OR dst=($2::bigint[])[1])
 				ORDER BY kind,set_id,src,dst LIMIT 501 OFFSET $4::integer
 			) r JOIN tags a ON a.tag_id=r.src JOIN tags b ON b.tag_id=r.dst
 			ORDER BY r.kind,r.set_id,r.src,r.dst
@@ -239,7 +239,7 @@ static std::string ruleStatement( const Rule& rule, bool shared, bool create )
 	if ( !create )
 		return std::format(
 			R"SQL(
-            DELETE FROM {} AS r USING unnest($2::integer[], $3::integer[]) p(a,b)
+            DELETE FROM {} AS r USING unnest($2::bigint[], $3::bigint[]) p(a,b)
             WHERE r.{}=$1 AND r.{}=p.a AND r.{}=p.b
         )SQL",
 			table,
@@ -252,7 +252,7 @@ static std::string ruleStatement( const Rule& rule, bool shared, bool create )
 			R"SQL(
             INSERT INTO {} AS r ({},source_tag_id,target_tag_id)
             SELECT DISTINCT ON (p.a) $1, p.a, p.b
-            FROM unnest($2::integer[], $3::integer[]) WITH ORDINALITY p(a,b,ordinal)
+            FROM unnest($2::bigint[], $3::bigint[]) WITH ORDINALITY p(a,b,ordinal)
             ORDER BY p.a,p.ordinal DESC
             ON CONFLICT ({},source_tag_id) DO UPDATE SET target_tag_id=EXCLUDED.target_tag_id
             WHERE r.target_tag_id<>EXCLUDED.target_tag_id
@@ -264,7 +264,7 @@ static std::string ruleStatement( const Rule& rule, bool shared, bool create )
 	return std::format(
 		R"SQL(
         INSERT INTO {} ({},{},{})
-        SELECT $1,p.a,p.b FROM unnest($2::integer[], $3::integer[]) p(a,b)
+        SELECT $1,p.a,p.b FROM unnest($2::bigint[], $3::bigint[]) p(a,b)
         ON CONFLICT DO NOTHING
     )SQL",
 		table,

@@ -9,8 +9,8 @@ $$
     DECLARE
         d             smallint;
         s             integer;
-        r             integer;
-        ids           integer[];
+        r   bigint;
+        ids bigint[];
         original      tid;
         edge          tid;
         g             tag_graphs;
@@ -59,7 +59,7 @@ $$
                   AND tag_id = ids[1]);
 
         -- Changes in this graph must never invoke the whole-record resolver.
-        CREATE OR REPLACE FUNCTION resolve_mapping_batch(d smallint, ids integer[], local_stage boolean, new_inputs boolean)
+        CREATE OR REPLACE FUNCTION resolve_mapping_batch(d smallint, ids bigint[], local_stage boolean, new_inputs boolean)
             RETURNS SETOF display_delta
             LANGUAGE plpgsql AS
         $guard$
@@ -136,7 +136,7 @@ $$
         INSERT INTO tag_relationship_aliases VALUES (s, ids[9], ids[2]);
         INSERT INTO tag_relationship_parents VALUES (s, ids[3], ids[4]);
         INSERT INTO tag_relationship_siblings VALUES (s, ids[5], ids[6]);
-        CREATE OR REPLACE FUNCTION edit_program(p integer, k text, keys integer[])
+        CREATE OR REPLACE FUNCTION edit_program(p integer, k text, keys bigint[])
             RETURNS void
             LANGUAGE plpgsql AS
         $guard$

@@ -19,9 +19,9 @@ $$
     DECLARE
         d       smallint;
         s       integer;
-        first_r integer;
-        other_r integer;
-        ids     integer[];
+        first_r bigint;
+        other_r bigint;
+        ids     bigint[];
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
         INSERT INTO records(sha256) VALUES (sha256(uuid_send(gen_random_uuid()))) RETURNING record_id INTO first_r;
@@ -90,8 +90,8 @@ $$
     DECLARE
         d   smallint;
         s   integer;
-        ids integer[];
-        r   integer;
+        ids bigint[];
+        r   bigint;
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
         INSERT INTO tag_relationship_sets(name) VALUES (gen_random_uuid()::text) RETURNING relationship_set_id INTO s;

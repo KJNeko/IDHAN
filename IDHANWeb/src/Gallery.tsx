@@ -151,11 +151,11 @@ export function Gallery({query, rev, sequence}: {
 		}
 		if (/^#\d+$/.test(q)) {
 			const id = Number(q.slice(1));
-			if (id > 0 && id <= 2147483647) {
+			if (Number.isSafeInteger(id) && id > 0) {
 				open(id);
 				return;
 			}
-			fail('Enter a record ID between 1 and 2147483647.');
+			fail('Enter a record ID between 1 and 9,007,199,254,740,991.');
 			return;
 		}
 		search(q);

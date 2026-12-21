@@ -8,10 +8,10 @@ $$
     DECLARE
         d        smallint;
         other    smallint;
-        r        integer;
+        r   bigint;
         s        integer;
         t        integer;
-        ids      integer[];
+        ids bigint[];
         original tid;
     BEGIN
         INSERT INTO tag_domains(domain_name)

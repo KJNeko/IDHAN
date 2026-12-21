@@ -343,7 +343,7 @@ runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vect
 					FROM (
 					    SELECT record_id, tag_domain_id, array_agg(tag_id) AS tag_ids
 					    FROM active_tag_mappings_final
-					    WHERE record_id = ANY($1::integer[])
+					    WHERE record_id = ANY($1::bigint[])
 					    GROUP BY record_id, tag_domain_id
 					) g JOIN tag_domains d USING (tag_domain_id)
 					ORDER BY d.domain_name
@@ -383,7 +383,7 @@ runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vect
 	const auto dictionary =
 		co_await db
 			.query(
-				"SELECT tag_id, tag_text FROM tags WHERE tag_id = ANY($1::integer[]) ORDER BY tag_text",
+				"SELECT tag_id, tag_text FROM tags WHERE tag_id = ANY($1::bigint[]) ORDER BY tag_text",
 				std::move( names ) )
 			.rows< TagID, std::string_view >();
 	for ( const auto& [ tag, text ] : dictionary )

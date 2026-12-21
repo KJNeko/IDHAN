@@ -30,8 +30,9 @@ Handle cancellation and network failures separately from HTTP errors.
 ## IDs and numeric precision
 
 The exported [ID types](src/ids.ts) follow the [server definitions](../../IDHAN/include/IDHANTypes.hpp).
-Use `number` for record, archive, tag, namespace, note and tag domain IDs. A record ID must be an
-integer from 1 through 2,147,483,647. `JobID` is an unsigned 64-bit value represented by `bigint`.
+Use `number` for record, archive, tag, namespace, note and tag domain IDs. The server uses signed 64-bit
+record and tag IDs. The SDK supports IDs from 1 through `Number.MAX_SAFE_INTEGER` (9,007,199,254,740,991).
+`JobID` is an unsigned 64-bit value represented by `bigint`.
 
 | SDK value                                                                     | Type             |
 |-------------------------------------------------------------------------------|------------------|

@@ -9,9 +9,9 @@ $$
         domain        SMALLINT;
         cluster       SMALLINT;
         shared_set    INTEGER;
-        ids           INTEGER[];
-        first_record  INTEGER;
-        second_record INTEGER;
+        ids           BIGINT[];
+        first_record  BIGINT;
+        second_record BIGINT;
     BEGIN
         INSERT INTO tag_domains (domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO domain;
         INSERT INTO tag_relationship_sets (name)

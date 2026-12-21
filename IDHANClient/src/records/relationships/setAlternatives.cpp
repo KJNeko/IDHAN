@@ -14,7 +14,7 @@ QFuture< void > IDHANClient::setAlternatives( std::vector< RecordID >& record_id
 
 	QJsonArray record_array {};
 
-	for ( const auto& record : record_ids ) record_array.append( record );
+	for ( const auto& record : record_ids ) record_array.append( static_cast< qint64 >( record ) );
 
 	auto promise { std::make_shared< QPromise< void > >() };
 

@@ -1,6 +1,6 @@
 export function checkRecordID(id: number): void {
-	if (!Number.isInteger(id) || id < 1 || id > 2147483647)
-		throw new RangeError('Record ID must be an integer between 1 and 2147483647');
+	if (!Number.isSafeInteger(id) || id < 1)
+		throw new RangeError('Record ID must be a positive safe integer');
 }
 
 type Container = Record<string, unknown>;

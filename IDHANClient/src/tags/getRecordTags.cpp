@@ -38,7 +38,7 @@ QFuture< std::vector< TagID > > IDHANClient::fetchRecordTagIds( const std::strin
 
 				for ( const auto& tag : tag_array )
 				{
-					results.push_back( tag.toInt() );
+					results.push_back( tag.toInteger() );
 				}
 				break;
 			}

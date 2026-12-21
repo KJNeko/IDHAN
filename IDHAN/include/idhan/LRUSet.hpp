@@ -19,7 +19,7 @@ namespace idhan::caching
 template < std::integral ID >
 class LRUSet
 {
-	static_assert( sizeof( ID ) <= sizeof( std::uint32_t ) );
+	static_assert( sizeof( ID ) <= sizeof( std::uint64_t ) );
 	using Bucket = std::array< ID, 16 >;
 
 	const std::size_t m_bucket_count;
@@ -39,8 +39,8 @@ class LRUSet
 		}
 
 		// Spread sequential IDs across buckets, including non-power-of-two budgets.
-		const std::uint32_t hash { static_cast< std::uint32_t >( id ) * 0x9e3779b9u };
-		auto& bucket { m_buckets[ ( std::uint64_t { hash } * m_buckets.size() ) >> 32 ] };
+		const auto hash { ( static_cast< std::uint64_t >( id ) * 0x9e3779b97f4a7c15ULL ) >> 32 };
+		auto& bucket { m_buckets[ ( hash * m_buckets.size() ) >> 32 ] };
 		auto position { std::ranges::find( bucket, id ) };
 		const bool found { position != bucket.end() };
 		if ( !found )

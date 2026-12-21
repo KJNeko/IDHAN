@@ -19,7 +19,7 @@ QFuture< RecordID > IDHANClient::getRandomActiveRecord()
 		const QJsonDocument doc { QJsonDocument::fromJson( data ) };
 		const auto obj = doc.object();
 
-		promise->addResult( obj[ "record_id" ].toInt() );
+		promise->addResult( obj[ "record_id" ].toInteger() );
 		promise->finish();
 
 		response->deleteLater();

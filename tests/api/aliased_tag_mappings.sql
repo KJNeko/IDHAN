@@ -9,8 +9,8 @@ $$
     DECLARE
         d         smallint;
         other     smallint;
-        r         integer;
-        ids       integer[];
+        r   bigint;
+        ids bigint[];
         shared    integer;
         untouched tid;
     BEGIN

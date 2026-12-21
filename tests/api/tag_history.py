@@ -18,8 +18,8 @@ DECLARE
     d smallint;
     s integer;
     t integer;
-    r integer;
-    tags_here integer[];
+    r bigint;
+    tags_here bigint[];
 BEGIN
     INSERT INTO tag_domains(domain_name) VALUES(gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
     INSERT INTO tag_relationship_sets(name) VALUES(gen_random_uuid()::text) RETURNING relationship_set_id INTO s;
@@ -45,7 +45,7 @@ BEGIN
     def check(expected, relation, step):
         tags = ",".join(map(tag, sorted(expected)))
         print(f"""    ASSERT ARRAY(SELECT tag_id FROM {relation} WHERE tag_domain_id=d AND record_id=r ORDER BY 1)
-        =ARRAY(SELECT unnest(ARRAY[{tags}]::integer[]) ORDER BY 1), 'seed {seed}, edit {step}, {relation}';""")
+        =ARRAY(SELECT unnest(ARRAY[{tags}]::bigint[]) ORDER BY 1), 'seed {seed}, edit {step}, {relation}';""")
 
     def toggle(table, fields, values, collection, item):
         if item in collection:

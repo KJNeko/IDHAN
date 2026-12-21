@@ -55,6 +55,17 @@ A consolidated release has a NULL minor version in `schema_migrations`.
 It replaces its development steps. A database that ran those steps needs
 a fresh install or a manual transfer before switching to the release.
 
+## Record and tag IDs in 0002.0024
+
+This migration widens record and tag IDs, their sequences and referencing columns to
+`bigint`. Subtags remain text on `tags`. Stop writers and take a backup first. Allow
+downtime and free disk space for table and index rewrites, including mapping partitions,
+embedding tables and WAL. Run `ANALYZE` after the upgrade to refresh column statistics.
+Use the matching server and rebuild C++ clients that link against the changed ID types.
+
+The graph projection still uses the existing AGE entry ID encoding (tag ID plus
+2,147,483,649 in a 48-bit field). JavaScript clients use safe integer IDs.
+
 ## Planner statistics in 0002.0019
 
 The upgrade sets a statistics target of 1,000 for both lookup keys on all

@@ -8,9 +8,9 @@ DO $$
 DECLARE
     domain smallint;
     cluster smallint;
-    a integer;
-    b integer;
-    ids integer[];
+    a   bigint;
+    b   bigint;
+    ids bigint[];
     cached_row tid;
 BEGIN
     INSERT INTO tag_domains (domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO domain;

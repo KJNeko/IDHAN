@@ -10,9 +10,9 @@ $$
         d              smallint;
         other          smallint;
         shared         integer;
-        ids            integer[];
+        ids   bigint[];
         partition_name text;
-        pairs          integer[][];
+        pairs bigint[][];
         untouched      tid;
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;

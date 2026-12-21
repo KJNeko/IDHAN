@@ -43,7 +43,7 @@ runtime::Task< std::vector< RecordID > > claimHammingBatch(
 					        SELECT
 					            record_id
 					        FROM hamming_distance_queue
-					        WHERE ($1::integer IS NULL
+					        WHERE ($1::bigint IS NULL
 					            OR record_id > $1)
 					        AND record_id <= $2
 					    ORDER BY
@@ -106,7 +106,7 @@ runtime::Task< std::vector< RecordPhash > > currentPhashes(
 					SELECT
 					    requested.record_id,
 					    i.phash
-					FROM unnest($1::integer[]) AS requested (record_id)
+					FROM unnest($1::bigint[]) AS requested (record_id)
 					    LEFT JOIN image_metadata i USING (record_id)
 				)SQL",
 				std::move( bindings ) )
@@ -136,8 +136,8 @@ runtime::Task< std::int64_t > replaceHammingPairs(
 			//language=postgresql
 			R"SQL(
 				DELETE FROM hamming_distance
-				WHERE left_id = ANY ($1::integer[])
-				    OR right_id = ANY ($1::integer[])
+				WHERE left_id = ANY ($1::bigint[])
+				    OR right_id = ANY ($1::bigint[])
 			)SQL",
 			std::move( remove ) )
 		.result();
@@ -172,7 +172,7 @@ runtime::Task< std::int64_t > replaceHammingPairs(
 					        candidate.distance,
 					        COALESCE(left_member.king_id, candidate.left_id) AS left_root,
 					        COALESCE(right_member.king_id, candidate.right_id) AS right_root
-					    FROM unnest($1::integer[], $2::integer[], $3::smallint[])
+					    FROM unnest($1::bigint[], $2::bigint[], $3::smallint[])
 					        AS candidate (left_id, right_id, distance)
 					    LEFT JOIN duplicate_members AS left_member ON left_member.record_id = candidate.left_id
 					    LEFT JOIN duplicate_members AS right_member ON right_member.record_id = candidate.right_id
@@ -261,7 +261,7 @@ runtime::Task< std::vector< MissingPhashRecord > > missingPhashBatch(
 					    AND f.cluster_id IS NOT NULL
 					    AND f.cluster_delete_time IS NULL
 					    AND f.mime_id = ANY ($4::integer[])
-					    AND ($1::integer IS NULL
+					    AND ($1::bigint IS NULL
 					        OR i.record_id > $1)
 					    AND i.record_id <= $2
 					ORDER BY

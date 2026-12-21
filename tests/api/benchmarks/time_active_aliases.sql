@@ -15,8 +15,8 @@ CREATE TEMP TABLE benchmark_timings (
 
 DO $timing$
 DECLARE
-    sample_ids integer[];
-    batch integer[];
+    sample_ids bigint[];
+    batch      bigint[];
     n integer;
     mapped integer;
     raw_count bigint;
@@ -26,11 +26,13 @@ DECLARE
     elapsed numeric;
 BEGIN
     -- Use nested batches from the same 1,000 stored files across all domains.
-    SELECT array_agg(record_id ORDER BY hashint4(record_id), record_id) INTO sample_ids
+    SELECT array_agg(record_id ORDER BY hashint8(record_id), record_id)
+    INTO sample_ids
     FROM (
         SELECT record_id FROM file_info
         WHERE cluster_id IS NOT NULL AND cluster_store_time IS NOT NULL AND cluster_delete_time IS NULL
-        ORDER BY hashint4(record_id), record_id LIMIT 1000
+        ORDER BY hashint8(record_id), record_id
+        LIMIT 1000
     ) sample;
 
     FOREACH n IN ARRAY ARRAY[1, 10, 100, 1000] LOOP

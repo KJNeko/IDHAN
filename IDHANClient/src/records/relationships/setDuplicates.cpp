@@ -21,8 +21,8 @@ QFuture< void > IDHANClient::setDuplicates( const std::vector< std::pair< Record
 	for ( const auto& [ worse_id, better_id ] : pairs )
 	{
 		QJsonObject json_pair {};
-		json_pair[ "worse_id" ] = worse_id;
-		json_pair[ "better_id" ] = better_id;
+		json_pair[ "worse_id" ] = static_cast< qint64 >( worse_id );
+		json_pair[ "better_id" ] = static_cast< qint64 >( better_id );
 
 		json_pairs.append( json_pair );
 	}

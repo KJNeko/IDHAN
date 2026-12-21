@@ -598,7 +598,7 @@ runtime::Task<> mapRecordUrls(
 				INTO url_mappings (url_id, record_id)
 				SELECT url_id, records.record_id
 				FROM resolved
-				         CROSS JOIN unnest($3::integer[]) AS records(record_id)
+				         CROSS JOIN unnest($3::bigint[]) AS records(record_id)
 				ON CONFLICT DO NOTHING;
 			)SQL",
 			std::move( bindings ) )

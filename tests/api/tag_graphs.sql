@@ -10,7 +10,7 @@ $$
         d              smallint;
         other          smallint;
         s              integer;
-        ids            integer[];
+        ids bigint[];
         local_graph    tag_graphs;
         external_graph tag_graphs;
         result         integer;

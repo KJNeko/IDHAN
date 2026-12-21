@@ -27,37 +27,37 @@ QFuture< IDHANClient::TagRelationshipInfo > IDHANClient::getTagRelationships(
 
 		for ( const auto& aliased_id : object[ "aliased" ].toArray() )
 		{
-			const auto aliased_id_int = aliased_id.toInt();
+			const auto aliased_id_int = aliased_id.toInteger();
 			results.m_aliased.emplace_back( aliased_id_int );
 		}
 
 		for ( const auto& alias : object[ "aliases" ].toArray() )
 		{
-			const auto implied_by_id_int = alias.toInt();
+			const auto implied_by_id_int = alias.toInteger();
 			results.m_aliases.emplace_back( implied_by_id_int );
 		}
 
 		for ( const auto& parent_id : object[ "parents" ].toArray() )
 		{
-			const auto parent_id_int = parent_id.toInt();
+			const auto parent_id_int = parent_id.toInteger();
 			results.m_parents.emplace_back( parent_id_int );
 		}
 
 		for ( const auto& child_id : object[ "children" ].toArray() )
 		{
-			const auto child_id_int = child_id.toInt();
+			const auto child_id_int = child_id.toInteger();
 			results.m_children.emplace_back( child_id_int );
 		}
 
 		for ( const auto& older_id : object[ "older_siblings" ].toArray() )
 		{
-			const auto older_id_int = older_id.toInt();
+			const auto older_id_int = older_id.toInteger();
 			results.m_older_siblings.emplace_back( older_id_int );
 		}
 
 		for ( const auto& younger_id : object[ "younger_siblings" ].toArray() )
 		{
-			const auto younger_id_int = younger_id.toInt();
+			const auto younger_id_int = younger_id.toInteger();
 			results.m_younger_siblings.emplace_back( younger_id_int );
 		}
 

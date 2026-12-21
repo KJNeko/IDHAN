@@ -12,8 +12,8 @@ $$
         ns_seq       REGCLASS := pg_get_serial_sequence('tag_namespaces', 'namespace_id');
         tag_before   BIGINT;
         ns_before    BIGINT;
-        expected_id  INTEGER;
-        returned_ids INTEGER[];
+        expected_id  BIGINT;
+        returned_ids BIGINT[];
     BEGIN
         SELECT tag_id INTO STRICT expected_id FROM createbatchtags(ARRAY [ns], ARRAY ['example']);
         tag_before := currval(tag_seq);

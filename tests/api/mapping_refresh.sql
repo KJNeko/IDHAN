@@ -8,8 +8,8 @@ DO
 $$
     DECLARE
         d smallint;
-        r integer;
-        t integer;
+        r bigint;
+        t bigint;
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
         INSERT INTO records(sha256) VALUES (sha256(uuid_send(gen_random_uuid()))) RETURNING record_id INTO r;
@@ -37,7 +37,7 @@ $$;
 CREATE TEMP TABLE count_writes
 (
     seq bigint GENERATED ALWAYS AS IDENTITY,
-    tag integer
+    tag bigint
 );
 CREATE FUNCTION pg_temp.capture_count_write() RETURNS trigger
     LANGUAGE plpgsql AS
@@ -57,8 +57,8 @@ DO
 $$
     DECLARE
         d   smallint;
-        r   integer;
-        ids integer[];
+        r   bigint;
+        ids bigint[];
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
         INSERT INTO records(sha256) VALUES (sha256(uuid_send(gen_random_uuid()))) RETURNING record_id INTO r;
@@ -69,7 +69,7 @@ $$
         INSERT INTO tag_domain_aliases VALUES (d, ids[3], ids[1]);
         INSERT INTO tag_domain_parents VALUES (d, ids[1], ids[2]);
 
-        CREATE OR REPLACE FUNCTION resolve_mapping_batch(d smallint, ids integer[], local_stage boolean, new_inputs boolean)
+        CREATE OR REPLACE FUNCTION resolve_mapping_batch(d smallint, ids bigint[], local_stage boolean, new_inputs boolean)
             RETURNS SETOF display_delta
             LANGUAGE plpgsql AS
         $guard$

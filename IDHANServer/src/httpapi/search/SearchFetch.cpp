@@ -27,7 +27,7 @@ runtime::Task<> orderByRarity(
 			.query(
 				format_ns::format(
 					R"SQL(
-        SELECT t.tag_id FROM unnest($1::integer[]) t(tag_id)
+        SELECT t.tag_id FROM unnest($1::bigint[]) t(tag_id)
         LEFT JOIN tag_counts c ON c.tag_id=t.tag_id
           AND (cardinality($2::smallint[])=0 OR c.tag_domain_id=ANY($2))
         GROUP BY t.tag_id ORDER BY coalesce(sum(c.{}),0),t.tag_id

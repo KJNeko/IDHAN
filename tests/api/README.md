@@ -187,6 +187,7 @@ docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d i
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/set_tag_mappings.sql
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_projections.sql
 docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/tag_sequences.sql
+docker compose -f docker-compose-test.yml exec -T postgres psql -X -U idhan -d idhan-test < tests/api/bigint_ids.sql
 ```
 
 ## Two-stage validation

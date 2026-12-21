@@ -1,7 +1,9 @@
-/** Positive signed 32-bit IDs in the native API. */
+/** Positive signed 64-bit IDs within the JavaScript safe integer range. */
 export type RecordID = number;
-export type ArchiveID = number;
 export type TagID = number;
+
+/** Positive signed 32-bit IDs. */
+export type ArchiveID = number;
 export type NamespaceID = number;
 export type NoteID = number;
 

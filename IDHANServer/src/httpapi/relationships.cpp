@@ -289,7 +289,7 @@ http::HTTPTask< http::JsonResult< RelationshipUpdatedResponse > > setBetterDupli
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    insert_duplicate_pair ($1::INTEGER[], $2::INTEGER[])
+					    insert_duplicate_pair ($1::BIGINT[], $2::BIGINT[])
 				)SQL",
 				std::move( bindings ) )
 			.result();

@@ -89,11 +89,14 @@ ANALYZE benchmark_paths;
 -- Only revisit parent support when a sibling actually removes a candidate.
 -- Recompute from all candidates so a formerly suppressed tag can return when
 -- the older tag loses its only supporting child.
-CREATE FUNCTION pg_temp.benchmark_visible(domain_id smallint, direct_ids integer[], candidates integer[])
-RETURNS integer[] LANGUAGE plpgsql STABLE AS $$
+CREATE FUNCTION pg_temp.benchmark_visible(domain_id smallint, direct_ids bigint[], candidates bigint[])
+    RETURNS bigint[]
+    LANGUAGE plpgsql
+    STABLE AS
+$$
 DECLARE
-    visible integer[] := candidates;
-    next_visible integer[];
+    visible      bigint[] := candidates;
+    next_visible bigint[];
 BEGIN
     IF NOT EXISTS (
         SELECT FROM benchmark_paths
@@ -127,8 +130,13 @@ END;
 $$;
 
 -- Restrict the mapping scan to the requested batch before expanding parents.
-CREATE FUNCTION pg_temp.benchmark_resolve_tags(record_ids integer[])
-RETURNS TABLE (record_id integer, tag_domain_id smallint, tag_id integer)
+CREATE FUNCTION pg_temp.benchmark_resolve_tags(record_ids bigint[])
+    RETURNS TABLE
+            (
+                record_id     bigint,
+                tag_domain_id smallint,
+                tag_id        bigint
+            )
 LANGUAGE sql STABLE AS $$
     WITH direct AS MATERIALIZED (
         SELECT * FROM benchmark_active_tags WHERE record_id = ANY(record_ids)

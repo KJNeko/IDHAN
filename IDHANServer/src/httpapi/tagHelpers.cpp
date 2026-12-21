@@ -162,7 +162,7 @@ runtime::Task< std::expected< void, http::Response > > validateRelationshipTags(
 					 //language=postgresql
 					 R"SQL(
 					SELECT input.tag_id
-					FROM unnest($1::INTEGER[]) AS input(tag_id)
+					FROM unnest($1::BIGINT[]) AS input(tag_id)
 					WHERE NOT EXISTS (SELECT 1 FROM tags WHERE tags.tag_id = input.tag_id)
 					ORDER BY input.tag_id
 					LIMIT 1

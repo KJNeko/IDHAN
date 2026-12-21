@@ -9,8 +9,8 @@ $$
     DECLARE
         d   smallint;
         s   integer;
-        r   integer[];
-        ids integer[];
+        r   bigint[];
+        ids bigint[];
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
         INSERT INTO tag_relationship_sets(name) VALUES (gen_random_uuid()::text) RETURNING relationship_set_id INTO s;
@@ -60,7 +60,7 @@ $$
         DELETE FROM tag_relationship_aliases WHERE relationship_set_id = s;
 
         -- Fail even if a full refresh would produce identical final rows.
-        CREATE OR REPLACE FUNCTION resolve_mapping_batch(d smallint, ids integer[], local_stage boolean, new_inputs boolean)
+        CREATE OR REPLACE FUNCTION resolve_mapping_batch(d smallint, ids bigint[], local_stage boolean, new_inputs boolean)
             RETURNS SETOF display_delta
             LANGUAGE plpgsql AS
         $guard$

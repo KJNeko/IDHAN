@@ -8,8 +8,8 @@ $$
     DECLARE
         d         smallint;
         s         integer;
-        t         integer[];
-        result    integer[];
+        t      bigint[];
+        result bigint[];
         published bigint;
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;

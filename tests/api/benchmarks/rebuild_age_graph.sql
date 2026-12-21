@@ -52,7 +52,7 @@ SELECT agtype_build_map('tag_id', tag_id)
 FROM (SELECT src AS tag_id FROM domain_rules UNION SELECT dst FROM domain_rules) tags;
 
 CREATE TEMP TABLE vertex_ids ON COMMIT DROP AS
-SELECT id, (properties::text::jsonb ->> 'tag_id')::integer AS tag_id
+SELECT id, (properties::text::jsonb ->> 'tag_id')::bigint AS tag_id
 FROM idhan_bench_13."Tag";
 ALTER TABLE vertex_ids ADD PRIMARY KEY (tag_id);
 ANALYZE vertex_ids;
@@ -75,15 +75,20 @@ ANALYZE idhan_bench_13."Tag", idhan_bench_13."PARENT", idhan_bench_13."SUPPRESSE
 
 -- Keep the AGE search path available during REFRESH MATERIALIZED VIEW.
 CREATE FUNCTION idhan_bench_13.direct_rules()
-RETURNS TABLE (kind text, src integer, dst integer)
+    RETURNS TABLE
+            (
+                kind text,
+                src  bigint,
+                dst  bigint
+            )
 LANGUAGE sql VOLATILE SET search_path = pg_catalog, ag_catalog AS $fn$
-    SELECT 'parent'::text, a::integer, b::integer
+SELECT 'parent'::text, a::bigint, b::bigint
     FROM cypher('idhan_bench_13', $$
         MATCH (child:Tag)-[:PARENT]->(parent:Tag)
         RETURN child.tag_id, parent.tag_id
     $$) AS e(a agtype, b agtype)
     UNION ALL
-    SELECT 'sibling'::text, a::integer, b::integer
+SELECT 'sibling'::text, a::bigint, b::bigint
     FROM cypher('idhan_bench_13', $$
         MATCH (older:Tag)-[:SUPPRESSES]->(younger:Tag)
         RETURN older.tag_id, younger.tag_id

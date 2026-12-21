@@ -17,9 +17,9 @@ $$
     DECLARE
         d               smallint;
         s               integer;
-        r               integer;
-        empty_record    integer;
-        ids             integer[];
+        r            bigint;
+        empty_record bigint;
+        ids          bigint[];
         revision_before bigint;
     BEGIN
         INSERT INTO tag_domains(domain_name) VALUES (gen_random_uuid()::text) RETURNING tag_domain_id INTO d;
@@ -83,7 +83,7 @@ $$
         INSERT INTO tag_domain_aliases VALUES (d, ids[3], ids[4]);
         ASSERT (SELECT revision FROM tag_graphs WHERE tag_domain_id = d) = revision_before + 1;
 
-        CREATE OR REPLACE FUNCTION refresh_mapping_records(d smallint, ids integer[], local_stage boolean, new_inputs boolean)
+        CREATE OR REPLACE FUNCTION refresh_mapping_records(d smallint, ids bigint[], local_stage boolean, new_inputs boolean)
             RETURNS void
             LANGUAGE plpgsql AS
         $guard$

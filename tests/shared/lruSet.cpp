@@ -7,6 +7,18 @@
 namespace idhan::tests
 {
 
+TEST( LRUSet, DistinguishesIdsWithMatchingLowBits )
+{
+	caching::LRUSet< RecordID > cache { 16 * sizeof( RecordID ) };
+	constexpr RecordID wide_id { 4'294'967'297 };
+
+	cache.insert( wide_id );
+	EXPECT_FALSE( cache.contains( 1 ) );
+	cache.insert( 1 );
+	EXPECT_TRUE( cache.contains( wide_id ) );
+	EXPECT_TRUE( cache.contains( 1 ) );
+}
+
 TEST( LRUSet, HitsRefreshRecencyAndDuplicateInsertsDoNotConsumeSlots )
 {
 	caching::LRUSet< RecordID > cache { 16 * sizeof( RecordID ) };

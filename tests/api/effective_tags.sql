@@ -11,8 +11,8 @@ $$
         other    smallint;
         s        integer;
         t        integer;
-        r        integer;
-        ids      integer[];
+        r   bigint;
+        ids bigint[];
         program  integer;
         baseline tid;
     BEGIN
