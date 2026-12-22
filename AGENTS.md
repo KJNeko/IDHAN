@@ -5,9 +5,9 @@ Proxygen/Folly. The desktop client library and Hydrus importer use Qt6.
 
 ## Scope of work
 
-Review and investigate by default. Report findings with file and line references. Edit files, configure or build the
-project, run tests, or change Git, database, or service state only when the user authorizes that work. Keep local
-changes outside the task intact.
+Focus on code analysis and implementation. Review and investigate by default. Report findings with file and line
+references. Edit files, configure or build the project, or change Git, database, or service state only when the user
+authorizes that work. Keep local changes outside the task intact.
 
 Treat `dependencies/` and `3rd-party/` as vendored source. Make changes in IDHAN's own code or build configuration.
 Update the source or generator for build outputs such as Hydrus headers and generated migration source.
@@ -53,16 +53,16 @@ Update the source or generator for build outputs such as Hydrus headers and gene
 - Follow the existing CMake target and dependency conventions. Put public build options in `cmake/Options.cmake` and
   target properties in the component's `CMakeLists.txt`. See [the CMake guide](cmake/README.md).
 
-## Build and verification
+## Build
 
 CMake 3.28 or newer and a C++26 toolchain are required. HTTP targets also require C++26 reflection support. For
 authorized builds, use the configured build directory when it has the required components and build the relevant target.
 
-| Suite            | Configuration and runner                                                                                                                    |
-|------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
-| Shared C++       | Enable `BUILD_IDHAN_TESTS`, build `IDHANSharedTests`, and run CTest.                                                                        |
-| Downloader       | Enable `BUILD_IDHAN_DOWNLOADER` and `IDHAN_DOWNLOADER_BUILD_TESTS`, build `IDHANDownloaderTests`, and select `^IDHANDownloader\.` in CTest. |
-| Importer storage | Enable `BUILD_PTR_CORE_TESTS` for the standalone Catch2 suite.                                                                              |
-| API integration  | Use pytest with the test services described in [tests/api/README.md](tests/api/README.md).                                                  |
+## Test suggestions
 
-Report which checks ran and any verification that remains pending.
+Never write, edit, or run tests. Do not give test commands. Suggest checks in simple language.
+For each suggestion, explain the behavior to check in three short steps.
+
+1. Describe what to set up.
+2. Say what to do.
+3. Say what should happen.
