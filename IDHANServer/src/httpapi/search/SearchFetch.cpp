@@ -4,6 +4,21 @@
 
 namespace idhan::httpapi::searchfetch
 {
+std::string FileScope::predicate( db::DBBindings& bindings ) const
+{
+	if ( all ) return "TRUE";
+
+	std::string condition = stored ? "file_is_stored(fi)" : "FALSE";
+	if ( !stored && !clusters.empty() )
+	{
+		bindings.bind( clusters );
+		condition = format_ns::format(
+			"(file_is_stored(fi) AND fi.cluster_id=ANY(${}::smallint[]))", bindings.values().size() );
+	}
+	if ( deleted ) condition = "(" + condition + " OR fi.cluster_delete_time IS NOT NULL)";
+	return condition;
+}
+
 std::string_view tagMappingTable( const HydrusDisplayType display )
 {
 	return display == HydrusDisplayType::STORED ? "active_tag_mappings" : "active_tag_mappings_final";

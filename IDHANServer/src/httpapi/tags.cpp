@@ -188,7 +188,8 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 	const std::size_t limit,
 	const bool include_unused,
 	const TagCountDisplayType display,
-	std::vector< TagDomainID > domains )
+	std::vector< TagDomainID > domains,
+	std::optional< searchfetch::FileScope > files )
 {
 	constexpr std::size_t max_limit { 256 };
 
@@ -207,20 +208,13 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 			        counts.use_count
 			    FROM tags
 			    CROSS JOIN LATERAL (
-			        SELECT COALESCE(MAX(CASE
-			            WHEN $5 THEN GREATEST(storage_count, display_count)
-			            WHEN $6 THEN storage_count
-			            ELSE display_count
-			        END), 0) AS use_count
-			        FROM tag_counts
-			        WHERE tag_counts.tag_id = tags.tag_id
-			            AND (cardinality($4::smallint[]) = 0 OR tag_domain_id = ANY ($4::smallint[]))
+			        {}
 			    ) counts
 			    WHERE tags.tag_text LIKE fold_tag_text($1)
 			)
 			SELECT tag_text, tag_id, score::double precision AS similarity, use_count
 			FROM matches
-			WHERE $7 OR use_count > 0
+			WHERE $5 OR use_count > 0
 			ORDER BY
 			    (tag_text = fold_tag_text($2)) DESC,
 			    (score * use_count) DESC,
@@ -235,11 +229,41 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 	bindings.bind( real_search_value );
 	bindings.bind( static_cast< std::int64_t >( std::min( limit, max_limit ) ) );
 	bindings.bind( domains );
-	bindings.bind( display == TagCountDisplayType::combined );
-	bindings.bind( display == TagCountDisplayType::storage );
 	bindings.bind( include_unused );
 
-	const auto rows { co_await db.query( std::string { query }, std::move( bindings ) )
+	std::string counts;
+	if ( files )
+	{
+		const auto mode =
+			display == TagCountDisplayType::storage ? HydrusDisplayType::STORED : HydrusDisplayType::DISPLAY;
+		counts = format_ns::format(
+			R"SQL(
+				SELECT COUNT(DISTINCT m.record_id) AS use_count
+				FROM {} m JOIN file_info fi USING(record_id)
+				WHERE m.tag_id = tags.tag_id
+				    AND (cardinality($4::smallint[]) = 0 OR m.tag_domain_id = ANY ($4::smallint[]))
+				    AND {}
+			)SQL",
+			searchfetch::tagMappingTable( mode ),
+			files->predicate( bindings ) );
+	}
+	else
+	{
+		bindings.bind( display == TagCountDisplayType::combined );
+		bindings.bind( display == TagCountDisplayType::storage );
+		counts = R"SQL(
+			        SELECT COALESCE(MAX(CASE
+			            WHEN $6 THEN GREATEST(storage_count, display_count)
+			            WHEN $7 THEN storage_count
+			            ELSE display_count
+			        END), 0) AS use_count
+			        FROM tag_counts
+			        WHERE tag_counts.tag_id = tags.tag_id
+			            AND (cardinality($4::smallint[]) = 0 OR tag_domain_id = ANY ($4::smallint[]))
+		)SQL";
+	}
+
+	const auto rows { co_await db.query( format_ns::format( query, counts ), std::move( bindings ) )
 	                      .rows< std::string, TagID, double, std::int64_t >() };
 
 	std::vector< SimilarTag > out {};

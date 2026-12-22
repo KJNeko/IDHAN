@@ -68,9 +68,9 @@ runtime::Task< std::vector< ServiceInfo > > listServices( db::DBContext& db )
 {
 	const auto tag_domains {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					SELECT
 					    tag_domain_id,
 					    domain_name
@@ -78,7 +78,7 @@ runtime::Task< std::vector< ServiceInfo > > listServices( db::DBContext& db )
 					ORDER BY
 					    tag_domain_id
 				)SQL" )
-				 .rows< TagDomainID, std::string >()
+			.rows< TagDomainID, std::string >()
 	};
 
 	const auto clusters { filesystem::ClusterManager::getInstance().list() };
@@ -86,14 +86,18 @@ runtime::Task< std::vector< ServiceInfo > > listServices( db::DBContext& db )
 	std::vector< ServiceInfo > services {};
 
 	for ( const auto& [ tag_domain_id, domain_name ] : tag_domains )
-		services.emplace_back(
-			makeService( tagDomainServiceKey( tag_domain_id ), domain_name, hydrus::gen_constants::LOCAL_TAG ) );
+		services
+			.emplace_back(
+				makeService( tagDomainServiceKey( tag_domain_id ), domain_name, hydrus::gen_constants::LOCAL_TAG ) )
+			.tag_domain = tag_domain_id;
 
 	for ( const auto& cluster : clusters )
-		services.emplace_back( makeService(
-			fileClusterServiceKey( cluster.id ),
-			cluster.name.value_or( cluster.path.string() ),
-			hydrus::gen_constants::LOCAL_FILE_DOMAIN ) );
+		services
+			.emplace_back( makeService(
+				fileClusterServiceKey( cluster.id ),
+				cluster.name.value_or( cluster.path.string() ),
+				hydrus::gen_constants::LOCAL_FILE_DOMAIN ) )
+			.cluster = cluster.id;
 
 	for ( const auto& fixed : FIXED_SERVICES )
 		services.emplace_back(

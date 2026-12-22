@@ -10,6 +10,7 @@
 #include "TagResponses.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
 #include "idhan/http/routing/RouteSpec.hpp"
+#include "search/SearchFetch.hpp"
 #include "tagHelpers.hpp"
 
 namespace idhan::db
@@ -33,7 +34,8 @@ enum class TagCountDisplayType
 	std::size_t limit,
 	bool include_unused,
 	TagCountDisplayType display = TagCountDisplayType::display,
-	std::vector< TagDomainID > domains = {} );
+	std::vector< TagDomainID > domains = {},
+	std::optional< searchfetch::FileScope > files = {} );
 
 struct GetTagInfoFromPathQuery
 {

@@ -11,6 +11,16 @@
 
 namespace idhan::httpapi::searchfetch
 {
+struct FileScope
+{
+	bool stored { true };
+	bool deleted {};
+	bool all {};
+	std::vector< ClusterID > clusters {};
+
+	[[nodiscard]] std::string predicate( db::DBBindings& bindings ) const;
+};
+
 struct PredicateSource
 {
 	std::string joins {};

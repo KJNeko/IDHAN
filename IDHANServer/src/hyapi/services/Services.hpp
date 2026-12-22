@@ -26,6 +26,8 @@ struct ServiceInfo
 	std::string name;
 	std::size_t type;
 	std::string_view type_pretty;
+	std::optional< TagDomainID > tag_domain {};
+	std::optional< ClusterID > cluster {};
 };
 
 runtime::Task< std::vector< ServiceInfo > > listServices( db::DBContext& db );
