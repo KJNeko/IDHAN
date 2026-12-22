@@ -20,6 +20,11 @@ namespace idhan::httpapi
 
 static std::atomic< downloader::ServerDownloadSessions* > download_service {};
 
+bool downloadServiceAvailable() noexcept
+{
+	return download_service.load() != nullptr;
+}
+
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept
 {
 	download_service = service;

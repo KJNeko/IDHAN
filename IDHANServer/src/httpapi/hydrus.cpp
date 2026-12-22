@@ -36,6 +36,7 @@
 #include "hydrus/HydrusConstants_gen.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/ParserRegistry.hpp"
 #include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "jsonBody.hpp"
@@ -821,6 +822,27 @@ static http::HTTPTask< http::JsonResult< HydrusAddedUrlResponse > > addUrl( http
 	co_return http::JsonResponse< HydrusAddedUrlResponse > { { "URL queued for download", std::move( *canonical ) } };
 }
 
+static std::optional< ParserInfo > importableUrl( const std::string& url, ParserRegistry& registry )
+{
+	if ( !downloadServiceAvailable() ) return std::nullopt;
+
+	const auto parsed { downloader::tryParseHttpUrl( url ) };
+	if ( !parsed ) return std::nullopt;
+
+	auto match { registry.tryParseUrl( *parsed ) };
+	if ( !match ) return std::nullopt;
+
+	const auto& generator { match->match.generator };
+	if ( generator )
+	{
+		if ( !match->registered || !match->registered->manifest.findHandler( *generator ) ) return std::nullopt;
+	}
+	else if ( match->match.identity.type != downloader::URLType::file )
+		return std::nullopt;
+
+	return match;
+}
+
 static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQuery > parameters )
 {
 	if ( !parameters.value.url ) co_return http::Response::error( 400, "Must provide url parameter" );
@@ -830,13 +852,8 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 	auto canonical { canonicalRequestUrl( url, registry ) };
 	if ( !canonical ) co_return std::move( canonical.error() );
 
-	std::optional< ParserInfo > match;
-	if ( registry )
-	{
-		match = registry->tryParseUrl( url );
-		if ( !match && *canonical != url ) match = registry->tryParseUrl( *canonical );
-	}
-
+	// Hydrus Companion uses url_type alone to decide whether a URL is recognized.
+	const auto match { registry ? importableUrl( url, *registry ) : std::nullopt };
 	const auto type { match ? match->match.identity.type : downloader::URLType::unknown };
 	auto hydrus_type { static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_UNKNOWN ) };
 	std::string_view type_name { "unknown url" };
@@ -858,15 +875,12 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 			break;
 	}
 
-	const bool can_parse { match && match->registered };
+	const bool can_parse { match && match->match.generator.has_value() };
 	const std::string_view match_name { match ? std::string_view { match->match.url_class } : "unknown url" };
-	const std::string_view cannot_parse_reason {
-		match ? "no parser registered for this URL class" : "unknown url class"
-	};
 
 	simdjson::builder::string_builder builder;
 	builder.start_object();
-	builder.append_key_value( "request_url", url );
+	builder.append_key_value( "request_url", match ? match->match.identity.normalized : url );
 	builder.append_comma();
 	builder.append_key_value( "normalised_url", *canonical );
 	builder.append_comma();
@@ -877,8 +891,12 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 	builder.append_key_value( "match_name", match_name );
 	builder.append_comma();
 	builder.append_key_value( "can_parse", can_parse );
-	builder.append_comma();
-	builder.append_key_value( "cannot_parse_reason", can_parse ? std::string_view {} : cannot_parse_reason );
+	if ( !can_parse )
+	{
+		const std::string_view reason { match ? "direct file url" : "unknown url class" };
+		builder.append_comma();
+		builder.append_key_value( "cannot_parse_reason", reason );
+	}
 	co_return hyResponse( builder );
 }
 

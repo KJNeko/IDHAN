@@ -257,6 +257,7 @@ struct UpdateSubscriptionRecommendationRequest
 	bool disabled;
 };
 
+[[nodiscard]] bool downloadServiceAvailable() noexcept;
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept;
 
 // clang-format off
