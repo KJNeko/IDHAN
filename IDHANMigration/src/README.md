@@ -117,9 +117,12 @@ VACUUM (ANALYZE) idhan.resolved_tag_mappings;
 ### Inputs and search
 
 Write explicit assignments to `tag_mappings`. A matching `file_info` row
-makes a record searchable even before storage completes or after a file
-disappears. Removing that metadata removes the derived rows and preserves
-the assignments. Storage search reads the original tag ID from
+with a NULL `cluster_delete_time` makes those assignments active even before
+storage completes or when a file goes missing. Marking the file deleted or
+removing its metadata withdraws the active mappings, derived tags and their
+counts. The explicit assignments remain available for reimport. Clearing
+the deletion timestamp reapplies the current rules to those assignments.
+Storage search reads the original tag ID from
 `active_tag_mappings`. Its nullable `ideal_id` contains only the local
 alias result. Display search matches exact visible IDs in
 `active_tag_mappings_final`. Neither mode rewrites the query term.

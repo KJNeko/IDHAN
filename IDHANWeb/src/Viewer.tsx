@@ -497,8 +497,8 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 				<b>Record #{id}</b>
 				{data?.file && (
 					<small className="viewer-summary">
-						{data.file.mimeType}
-						{data.media && 'width' in data.media && data.media.width + ' × ' + data.media.height}
+						{data.file.mimeType}{' '}
+						{data.media && 'width' in data.media && data.media.width + ' × ' + data.media.height + ' '}
 						{bytes(data.file.sizeBytes)}
 					</small>
 				)}
