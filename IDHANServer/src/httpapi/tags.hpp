@@ -280,7 +280,7 @@ http::HTTPTask< http::JsonResult< TagSearchResponse > > searchNativeTags( db::DB
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/autocomplete"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Description{"Search matching tags with usage counts and similarity. The tag parameter is required; limit defaults to 10 and values above 256 are rejected with status 400. tag_domains selects domains; tag_domain is its legacy singular form. Set tag_display_type=combined to use the larger of storage and display counts. With include_unused=false, either count qualifies."}]]
+[[= http::Description{"Search matching tags with usage counts and similarity. One or two characters match the start of a tag or subtag. Longer searches match substrings. The tag parameter is required; limit defaults to 10 and values above 256 are rejected with status 400. tag_domains selects domains; tag_domain is its legacy singular form. Set tag_display_type=combined to use the larger of storage and display counts. With include_unused=false, either count qualifies."}]]
 [[= http::Output< http::ErrorResponse >{404}]]
 http::HTTPTask< http::JsonResult< std::vector< SimilarTag > > > autocomplete( db::DBContext& db, http::Query< AutocompleteQuery > query );
 // clang-format on

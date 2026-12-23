@@ -193,40 +193,64 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 {
 	constexpr std::size_t max_limit { 256 };
 
-	const bool is_negative { search_value.starts_with( '-' ) };
-	const std::string real_search_value { is_negative ? search_value.substr( 1 ) : search_value };
-	const auto wrapped_search_value { format_ns::format( "%{}%", real_search_value ) };
+	if ( search_value.starts_with( '-' ) ) search_value.erase( 0, 1 );
+	if ( search_value.empty() || limit == 0 ) co_return std::vector< SimilarTag > {};
 
-	constexpr std::string_view query {
+	// An unanchored LIKE pattern needs at least three characters for a trigram lookup.
+	// Count UTF-8 leading bytes so a two-character prefix works in any script.
+	const auto characters {
+		std::ranges::count_if( search_value, []( unsigned char byte ) { return ( byte & 0xc0 ) != 0x80; } )
+	};
+	const bool prefix_search { characters < 3 };
+
+	constexpr std::string_view prefix_query {
+		//language=postgresql
+		R"SQL(
+			SELECT tag_text, tag_id, similarity(tag_text, fold_tag_text($1))::double precision, use_count
+			FROM tags
+			CROSS JOIN LATERAL (
+			    {}
+			) counts
+			WHERE (tag_text ^@ fold_tag_text($1) OR subtag_text ^@ fold_tag_text($1))
+			    AND ($4 OR use_count > 0)
+			ORDER BY
+			    (tag_text = fold_tag_text($1)) DESC,
+			    (subtag_text = fold_tag_text($1) OR subtag_text ^@ (fold_tag_text($1) || ' ')) DESC,
+			    use_count DESC,
+			    tag_id
+			LIMIT $2
+		)SQL"
+	};
+
+	constexpr std::string_view substring_query {
 		//language=postgresql
 		R"SQL(
 			WITH matches AS (
 			    SELECT
 			        tags.tag_text,
 			        tags.tag_id,
-			        similarity(tags.tag_text, fold_tag_text($2)) AS score,
+			        similarity(tags.tag_text, fold_tag_text($1)) AS score,
 			        counts.use_count
 			    FROM tags
 			    CROSS JOIN LATERAL (
 			        {}
 			    ) counts
-			    WHERE tags.tag_text LIKE fold_tag_text($1)
+			    WHERE tags.tag_text LIKE '%' || fold_tag_text($1) || '%'
 			)
 			SELECT tag_text, tag_id, score::double precision AS similarity, use_count
 			FROM matches
-			WHERE $5 OR use_count > 0
+			WHERE $4 OR use_count > 0
 			ORDER BY
-			    (tag_text = fold_tag_text($2)) DESC,
+			    (tag_text = fold_tag_text($1)) DESC,
 			    (score * use_count) DESC,
 			    similarity DESC,
 			    tag_id
-			LIMIT $3
+			LIMIT $2
 		)SQL"
 	};
 
 	db::DBBindings bindings {};
-	bindings.bind( wrapped_search_value );
-	bindings.bind( real_search_value );
+	bindings.bind( search_value );
 	bindings.bind( static_cast< std::int64_t >( std::min( limit, max_limit ) ) );
 	bindings.bind( domains );
 	bindings.bind( include_unused );
@@ -241,7 +265,7 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 				SELECT COUNT(DISTINCT m.record_id) AS use_count
 				FROM {} m JOIN file_info fi USING(record_id)
 				WHERE m.tag_id = tags.tag_id
-				    AND (cardinality($4::smallint[]) = 0 OR m.tag_domain_id = ANY ($4::smallint[]))
+				    AND (cardinality($3::smallint[]) = 0 OR m.tag_domain_id = ANY ($3::smallint[]))
 				    AND {}
 			)SQL",
 			searchfetch::tagMappingTable( mode ),
@@ -253,17 +277,20 @@ http::HTTPTask< std::vector< SimilarTag > > getSimilarTags(
 		bindings.bind( display == TagCountDisplayType::storage );
 		counts = R"SQL(
 			        SELECT COALESCE(MAX(CASE
-			            WHEN $6 THEN GREATEST(storage_count, display_count)
-			            WHEN $7 THEN storage_count
+			            WHEN $5 THEN GREATEST(storage_count, display_count)
+			            WHEN $6 THEN storage_count
 			            ELSE display_count
 			        END), 0) AS use_count
 			        FROM tag_counts
 			        WHERE tag_counts.tag_id = tags.tag_id
-			            AND (cardinality($4::smallint[]) = 0 OR tag_domain_id = ANY ($4::smallint[]))
+			            AND (cardinality($3::smallint[]) = 0 OR tag_domain_id = ANY ($3::smallint[]))
 		)SQL";
 	}
 
-	const auto rows { co_await db.query( format_ns::format( query, counts ), std::move( bindings ) )
+	auto query {
+		prefix_search ? format_ns::format( prefix_query, counts ) : format_ns::format( substring_query, counts )
+	};
+	const auto rows { co_await db.query( std::move( query ), std::move( bindings ) )
 	                      .rows< std::string, TagID, double, std::int64_t >() };
 
 	std::vector< SimilarTag > out {};
