@@ -715,14 +715,17 @@ static http::HTTPTask< http::JsonResult< HydrusUrlFilesResponse > > getUrlFiles(
 	auto canonical { canonicalRequestUrl( url, helpers::urlClassRegistry() ) };
 	if ( !canonical ) co_return std::move( canonical.error() );
 
-	const auto hashes {
-		co_await db::storedRecordHashesForUrls( db, helpers::urlSpellings( std::string_view { url } ) )
-	};
+	const auto statuses { co_await db::fileStatusesForUrls( db, helpers::urlSpellings( std::string_view { url } ) ) };
 	HydrusUrlFilesResponse response { .normalised_url = std::move( *canonical ), .url_file_statuses = {} };
-	for ( const auto& hash : hashes )
+	response.url_file_statuses.reserve( statuses.size() );
+	for ( const auto& [ hash, deleted ] : statuses )
 	{
-		// Hydrus status 2 means the file is already imported.
-		response.url_file_statuses.push_back( { 2, hash.hex(), "Already in the database" } );
+		if ( deleted )
+			response.url_file_statuses.push_back(
+				{ hydrus::gen_constants::STATUS_DELETED, hash.hex(), "Previously deleted" } );
+		else
+			response.url_file_statuses.push_back(
+				{ hydrus::gen_constants::STATUS_SUCCESSFUL_BUT_REDUNDANT, hash.hex(), "Already in the database" } );
 	}
 	co_return http::JsonResponse< HydrusUrlFilesResponse > { std::move( response ) };
 }

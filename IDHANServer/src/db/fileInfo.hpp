@@ -54,7 +54,13 @@ struct ClusterRecordFile
 	DBContext& db,
 	const SHA256& hash );
 
-[[nodiscard]] runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrls(
+struct UrlFileStatus
+{
+	SHA256 hash;
+	bool deleted;
+};
+
+[[nodiscard]] runtime::Task< std::vector< UrlFileStatus > > fileStatusesForUrls(
 	DBContext& db,
 	std::vector< std::string > urls );
 

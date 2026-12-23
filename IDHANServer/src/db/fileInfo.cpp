@@ -43,7 +43,7 @@ runtime::Task< UrlRecordLookup > recordsForUrl( DBContext& db, std::string url )
 	co_return result;
 }
 
-runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrls( DBContext& db, std::vector< std::string > urls )
+runtime::Task< std::vector< UrlFileStatus > > fileStatusesForUrls( DBContext& db, std::vector< std::string > urls )
 {
 	DBBindings bindings {};
 	bindings.bind( std::move( urls ) );
@@ -53,26 +53,26 @@ runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrls( DBContext& db,
 				//language=postgresql
 				R"SQL(
 					SELECT DISTINCT
-					    r.sha256
+					    r.sha256,
+					    fi.cluster_delete_time IS NOT NULL AS deleted
 					FROM urls u
 					    JOIN url_mappings m USING (url_id)
 					    JOIN records r USING (record_id)
 					    JOIN file_info fi USING (record_id)
 					WHERE u.url = ANY ($1::text[])
-					    AND fi.cluster_id IS NOT NULL
-					    AND fi.cluster_store_time IS NOT NULL
-					    AND fi.cluster_delete_time IS NULL
+					    AND (fi.cluster_delete_time IS NOT NULL
+					         OR (fi.cluster_id IS NOT NULL AND fi.cluster_store_time IS NOT NULL))
 					ORDER BY
 					    r.sha256
 				)SQL",
 				std::move( bindings ) )
-			.rows< std::span< const std::byte > >()
+			.rows< std::span< const std::byte >, bool >()
 	};
-	std::vector< SHA256 > hashes {};
-	hashes.reserve( rows.size() );
-	for ( const auto& [ bytes ] : rows ) hashes.emplace_back( SHA256::fromBuffer( bytes ) );
+	std::vector< UrlFileStatus > statuses {};
+	statuses.reserve( rows.size() );
+	for ( const auto& [ bytes, deleted ] : rows ) statuses.emplace_back( SHA256::fromBuffer( bytes ), deleted );
 
-	co_return hashes;
+	co_return statuses;
 }
 
 runtime::Task< std::optional< RecordID > > findMissingRecordForHash( DBContext& db, const SHA256& hash )
