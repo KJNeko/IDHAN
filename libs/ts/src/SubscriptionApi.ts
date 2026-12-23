@@ -1,4 +1,4 @@
-import {Http, query} from './Http.js';
+import {Http, jsonBody, query} from './Http.js';
 import type {SubscriptionGroupSettings} from './events.js';
 import type {RecordID} from './ids.js';
 
@@ -28,7 +28,9 @@ export interface ScheduledSubscription {
 	next_run_at: number;
 }
 
-export type GroupSettingsChange = Partial<Omit<SubscriptionGroupSettings, 'generator' | 'site_id' | 'idle_until'>>;
+export type GroupSettingsChange = Partial<Omit<SubscriptionGroupSettings, 'generator' | 'site_id' | 'idle_until'>> & {
+	site_id?: string;
+};
 
 export interface ScheduledGroup {
 	id: number;
@@ -74,6 +76,29 @@ export class SubscriptionApi {
 
 	public add(groupId: number, parameters: SubscriptionRecommendation['parameters'], enabled = true): Promise<void> {
 		return this.http.update(`/subscriptions/groups/${groupId}/add`, {parameters, enabled});
+	}
+
+	public generators(signal?: AbortSignal): Promise<{
+		key: string;
+		parser: string;
+		generator: string;
+		sites: string[];
+	}[]> {
+		return this.http.json('/downloader/generators', {signal});
+	}
+
+	public createGroup(group: { name: string; parser: string; generator: string; site_id?: string }): Promise<{
+		id: number
+	}> {
+		return this.http.json('/subscriptions/groups/create', jsonBody(group));
+	}
+
+	public async deleteGroup(id: number): Promise<void> {
+		await this.http.response(`/subscriptions/groups/${id}/delete`, {method: 'DELETE'});
+	}
+
+	public async deleteSubscription(id: number): Promise<void> {
+		await this.http.response(`/subscriptions/${id}/delete`, {method: 'DELETE'});
 	}
 
 	public updateGroup(groupId: number, change: GroupSettingsChange): Promise<void> {

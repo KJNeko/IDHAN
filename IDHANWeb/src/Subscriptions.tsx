@@ -1,4 +1,4 @@
-import {useEffect, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import type {
 	ScheduledGroup,
 	ScheduledSubscription,
@@ -7,7 +7,7 @@ import type {
 	SubscriptionRecommendation,
 	GroupSettingsChange,
 } from '@idhan/client';
-import {Action, Status, useArchive, useLoad} from './ui';
+import {Action, message, Status, useArchive, useLoad} from './ui';
 import {Media} from './Viewer';
 import './Subscriptions.css';
 
@@ -15,7 +15,7 @@ import './Subscriptions.css';
 // Older servers can return only the fields guaranteed by schedule().
 type Group = ScheduledGroup & Partial<SubscriptionGroupSettings>;
 type Job = ScheduledSubscription & Partial<SubscriptionState> & { record_ids?: number[] };
-type Changed = (notice: string) => void;
+type Changed = (notice: string, clearSearch?: boolean) => void;
 
 const previewCount = 6;
 const soonSeconds = 60 * 60;
@@ -24,6 +24,10 @@ function description(parameters: SubscriptionState['parameters']) {
 	return Object.entries(parameters)
 	.map(([key, value]) => key + ' = ' + value)
 	.join(' · ');
+}
+
+function subscriptionName(job: Job) {
+	return String(Object.values(job.parameters ?? {})[0] ?? '').trim() || '#' + job.id;
 }
 
 function runOrder(job: Job, now: number) {
@@ -125,13 +129,13 @@ function SubscriptionPreview({name, parameters, info, count, records, expanded, 
 }
 
 function Subscription({job, changed, paused, now}: { job: Job; changed: Changed; paused: boolean; now: number }) {
-	const {client, subscriptionId} = useArchive();
-	const [visible, show] = useState(subscriptionId === job.id);
+	const {client} = useArchive();
+	const [visible, show] = useState(false);
 	const parameters = job.parameters ?? {};
 	return (
 		<li>
 			<SubscriptionPreview
-				name={String(Object.values(parameters)[0] ?? '') || '#' + job.id}
+				name={subscriptionName(job)}
 				parameters={parameters}
 				info={<small title={'Next check ' + timestamp(job.next_run_at)}>{timing(job, paused, now)}</small>}
 				count={job.record_count}
@@ -148,11 +152,19 @@ function Subscription({job, changed, paused, now}: { job: Job; changed: Changed;
 						<small>Last run {timestamp(job.last_finished_at)} · Imported {job.last_imported_count ?? '—'}
 							{' · '}Next
 							check {paused || job.dead || !job.enabled ? '—' : timestamp(job.next_run_at)}</small>
-						{!job.active && !job.pending && (
+						{job.enabled && !paused && !job.active && !job.pending && (
 							<Action run={async () => {
 								await client.subscriptionApi.run(job.id);
 								changed('Run requested for #' + job.id);
 							}}>Run now</Action>
+						)}
+						{!job.active && (
+							<Action className="subscription-delete" run={async () => {
+								const name = description(parameters) || subscriptionName(job);
+								if (!confirm(`Delete subscription #${job.id} (${name}) and its download session?\nImported records will be kept.`)) return;
+								await client.subscriptionApi.deleteSubscription(job.id);
+								changed('Deleted subscription #' + job.id, true);
+							}}>Delete subscription</Action>
 						)}
 					</div>
 					<Latest id={job.id}/>
@@ -169,17 +181,75 @@ const settings = [
 	['max_running', 'Concurrent runs', 1, 100],
 	['idle_seconds', 'Idle after run (s)', 0, 31536000],
 	['target_files_per_check', 'Target files per check', 1, 2147483647],
+	['death_post_count', 'Minimum posts per period (0 disables)', 0, 2147483647],
+	['death_period_seconds', 'Inactivity period (s)', 86400, 315360000],
 ] as const;
+
+function CreateGroup({created}: { created: (id: number) => void }) {
+	const {client} = useArchive();
+	const {data, error} = useLoad('generators', (signal) => client.subscriptionApi.generators(signal));
+	const [name, setName] = useState('');
+	const [key, setKey] = useState('');
+	const [site, setSite] = useState('');
+	const generator = data?.find((g) => g.key === key);
+	return (
+		<div className="subscription-entry">
+			<Status error={error} loading={!data} empty={!data?.length && 'No generators available.'}/>
+			{data && data.length > 0 && (
+				<div className="row">
+					<input aria-label="New group name" placeholder="Group name" maxLength={200}
+						   value={name} onChange={(e) => setName(e.target.value)}/>
+					<select aria-label="Generator" value={key} onChange={(e) => {
+						setKey(e.target.value);
+						setSite('');
+					}}>
+						<option value="">Choose generator</option>
+						{data.map((g) => <option key={g.key} value={g.key}>{g.key}</option>)}
+					</select>
+					{generator && generator.sites.length > 1 && (
+						<select aria-label="Site" value={site} onChange={(e) => setSite(e.target.value)}>
+							<option value="">Choose site</option>
+							{generator.sites.map((value) => <option key={value}>{value}</option>)}
+						</select>
+					)}
+					<Action className="primary" run={async () => {
+						if (!name.trim()) throw Error('Enter a group name.');
+						if (!generator) throw Error('Choose a generator.');
+						if (generator.sites.length > 1 && !site) throw Error('Choose a site.');
+						const {id} = await client.subscriptionApi.createGroup({
+							name: name.trim(),
+							parser: generator.parser,
+							generator: generator.generator,
+							site_id: site || undefined,
+						});
+						created(id);
+					}}>Create group</Action>
+				</div>
+			)}
+		</div>
+	);
+}
 
 function GroupEditor({group, changed}: { group: Group; changed: Changed }) {
 	const {client} = useArchive();
 	const [change, set] = useState<GroupSettingsChange>({});
+	const generators = useLoad('generators', (signal) => client.subscriptionApi.generators(signal));
+	const sites = generators.data?.find((g) => g.key === group.generator)?.sites ?? [];
 	return (
 		<div className="subscription-entry">
 			<div className="subscription-fields">
 				<label>
 					Group name
 					<input value={change.name ?? group.name} onChange={(e) => set({...change, name: e.target.value})}/>
+				</label>
+				<label>
+					Site
+					<input list="subscription-sites" placeholder="Automatic for a single site"
+						   value={change.site_id ?? group.site_id ?? ''}
+						   onChange={(e) => set({...change, site_id: e.target.value})}/>
+					<datalist id="subscription-sites">
+						{sites.map((site) => <option key={site} value={site}/>)}
+					</datalist>
 				</label>
 				{settings.map(
 					([key, label, min, max]) =>
@@ -218,6 +288,15 @@ function GroupEditor({group, changed}: { group: Group; changed: Changed }) {
 			>
 				Save changes
 			</Action>
+			{group.items.some((job) => job.active) ? (
+				<small> Wait for running subscriptions to finish before deleting this group.</small>
+			) : (
+				<Action className="subscription-delete" run={async () => {
+					if (!confirm(`Delete group “${group.name}”, its ${group.items.length} subscriptions and their download sessions? Imported records will be kept.`)) return;
+					await client.subscriptionApi.deleteGroup(group.id);
+					changed('Deleted group ' + group.name);
+				}}>Delete group</Action>
+			)}
 		</div>
 	);
 }
@@ -298,14 +377,68 @@ function SubscriptionList({jobs, changed, paused}: { jobs: Job[]; changed: Chang
 	);
 }
 
-function ScheduleGroup({group, changed}: { group: Group; changed: Changed }) {
+function GroupChecks({group, changed}: { group: Group; changed: Changed }) {
+	const {client} = useArchive();
+	const [progress, setProgress] = useState('');
+	const stop = useRef(false);
+	useEffect(() => () => {
+		stop.current = true;
+	}, []);
+	const idle = group.items.filter((job) => job.enabled && !job.active && !job.pending);
+
+	async function queue(jobs: ScheduledSubscription[], inactive: boolean) {
+		const kind = inactive ? 'inactive subscriptions' : 'subscriptions';
+		if (!confirm(`Queue checks for ${jobs.length} ${kind} across the entire “${group.name}” group?`)) return;
+		stop.current = false;
+		let queued = 0;
+		try {
+			for (const job of jobs) {
+				if (stop.current) break;
+				setProgress(`Queuing ${queued + 1} of ${jobs.length}`);
+				await client.subscriptionApi.run(job.id);
+				queued++;
+			}
+			changed(`Queued ${queued} of ${jobs.length} checks in ${group.name}`);
+		} catch (error) {
+			changed(`Queued ${queued} of ${jobs.length} checks in ${group.name}. ${message(error)}`);
+		} finally {
+			setProgress('');
+		}
+	}
+
+	if (progress) return (
+		<>
+			<small role="status">{progress}</small>
+			<button onClick={() => {
+				stop.current = true;
+			}}>Stop queuing
+			</button>
+		</>
+	);
+	const regular = idle.filter((job) => !job.dead);
+	const inactive = idle.filter((job) => job.dead);
+	return (
+		<>
+			{regular.length > 0 && <button onClick={() => queue(regular, false)}>Check group</button>}
+			{inactive.length > 0 &&
+                <button onClick={() => queue(inactive, true)}>Retry inactive ({inactive.length})</button>}
+		</>
+	);
+}
+
+function ScheduleGroup({group, changed, term, filter}: {
+	group: Group;
+	changed: Changed;
+	term: string;
+	filter: (value: string) => void;
+}) {
 	const {client} = useArchive();
 	const [panel, toggle] = useState('');
 	const [expanded, expand] = useState(true);
-	const [term, filter] = useState('');
 	const query = term.trim().toLowerCase();
 	const jobs = group.items.filter((job: Job) =>
-		!query || Object.values(job.parameters ?? {}).some((value) => String(value).toLowerCase().includes(query)),
+		!query || subscriptionName(job).toLowerCase().includes(query) ||
+		Object.values(job.parameters ?? {}).some((value) => String(value).toLowerCase().includes(query)),
 	);
 	return (
 		<section>
@@ -325,6 +458,7 @@ function ScheduleGroup({group, changed}: { group: Group; changed: Changed }) {
 						onChange={(e) => filter(e.target.value)}
 					/>
 				)}
+				{group.enabled && <GroupChecks group={group} changed={changed}/>}
 				{group.enabled !== undefined && (
 					<Action
 						run={async () => {
@@ -460,64 +594,71 @@ function Suggestions({groups, changed}: { groups: Group[]; changed: Changed }) {
 }
 
 export function Subscriptions({rev = 0}: { rev?: number }) {
-	const {client, subscriptionId, openSubscription} = useArchive();
+	const {client, subscriptionId} = useArchive();
 	// Defer loading until first opened, then keep selections and undo history while collapsed.
 	const [recommendations, setRecommendations] = useState<'unopened' | 'open' | 'closed'>('unopened');
 	const expanded = recommendations === 'open';
 	const [revision, refresh] = useState(0);
 	const [notice, announce] = useState('');
-	const [groupId, selectGroup] = useState<number>();
+	const [selection, select] = useState<{ groupId: number; term: string }>();
+	const [creating, setCreating] = useState(false);
 	const {
 		data,
 		error
 	} = useLoad(rev + '-' + revision, (s) => client.subscriptionApi.groupsWithRecords(s, previewCount));
-	const selected = data?.find((g) => g.id === groupId) ?? data?.[0];
+	const linkedGroup = !selection && subscriptionId !== undefined
+		? data?.find((g) => g.items.some((job) => job.id === subscriptionId))
+		: undefined;
+	const linkedJob = linkedGroup?.items.find((job) => job.id === subscriptionId);
+	const selected = data?.find((g) => g.id === selection?.groupId) ?? linkedGroup ?? data?.[0];
+	const savedTerm = selection && selection.groupId === selected?.id ? selection.term : '';
+	const term = linkedJob ? subscriptionName(linkedJob) : savedTerm;
+	const activeTab = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		activeTab.current?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+	}, [selected?.id]);
 
 	function changed(text: string) {
 		announce(text);
 		refresh((n) => n + 1);
 	}
 
-	const focusedGroup: Group | undefined = subscriptionId === undefined ? undefined :
-		data?.find((g) => g.items.some((job) => job.id === subscriptionId));
-	const focusedJob = focusedGroup?.items.find((item) => item.id === subscriptionId);
-
 	return (
 		<div className="subscriptions">
 			<section className="subscription-schedule" aria-label="Subscriptions">
-				{(subscriptionId !== undefined || notice) && (
-					<div className="row">
-						{subscriptionId !== undefined && <>
-                            <button onClick={() => openSubscription()}>All subscriptions</button>
-                            <strong>Subscription #{subscriptionId}</strong>
-                        </>}
-						{notice && <small role="status">{notice}</small>}
-					</div>
-				)}
-				<Status error={error} loading={!data} empty={subscriptionId !== undefined
-					? !focusedJob && 'Subscription no longer available.'
-					: !data?.length && 'No subscription groups.'}/>
-				{focusedGroup && focusedJob && (
-					<>
-						<div className="row subscription-group">
-							<strong>{focusedGroup.name}</strong>
-							<small>{[focusedGroup.generator, focusedGroup.site_id].filter(Boolean).join(' / ')}</small>
-						</div>
-						<SubscriptionList jobs={[focusedJob]} changed={changed}
-						                  paused={focusedGroup.enabled === false}/>
-					</>
-				)}
-				{subscriptionId === undefined && data && selected && (
+				{notice && <small role="status">{notice}</small>}
+				{data && !selection && subscriptionId !== undefined && !linkedJob &&
+                    <p role="status">Subscription #{subscriptionId} is no longer available.</p>}
+				<Status error={error} loading={!data} empty={!data?.length && 'No subscription groups.'}/>
+				{data && (
 					<>
 						<div className="subscription-tabs" role="group" aria-label="Subscription groups">
 							{data.map((g) => (
-								<button key={g.id} aria-pressed={selected.id === g.id}
-								        onClick={() => selectGroup(g.id)}>
+								<button key={g.id} ref={selected?.id === g.id ? activeTab : undefined}
+										aria-pressed={selected?.id === g.id}
+										onClick={() => select({groupId: g.id, term: ''})}>
 									{g.name} <small>{g.items.length.toLocaleString()}</small>
 								</button>
 							))}
+							<button aria-expanded={creating} onClick={() => setCreating(!creating)}>+ New group</button>
 						</div>
-						<ScheduleGroup key={selected.id} group={selected} changed={changed}/>
+						{creating && <CreateGroup created={(id) => {
+							setCreating(false);
+							select({groupId: id, term: ''});
+							changed('Group created');
+						}}/>}
+						{selected && <ScheduleGroup key={selected.id} group={selected} term={term}
+                                                    filter={(value) => select({groupId: selected.id, term: value})}
+                                                    changed={(text, clearSearch) => {
+														select((current) => {
+															if (current && current.groupId !== selected.id) return current;
+															return {
+									                            groupId: selected.id,
+									                            term: clearSearch ? '' : current?.term ?? term
+								                            };
+														});
+														changed(text);
+													}}/>}
 					</>
 				)}
 			</section>

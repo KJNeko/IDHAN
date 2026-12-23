@@ -74,13 +74,14 @@ function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 	const [rev, reload] = useState(0);
 	const tagMenu = useTagMenu(() => reload(r => r + 1));
 	const [id, view] = useState<number>();
-	const [subscriptionId, setSubscriptionId] = useState<number>();
+	const [subscription, setSubscription] = useState<{ id: number; visit: number }>();
 	const [ids, sequence] = useState<number[]>([]);
 	const domains = useLoad(String(rev), (s) => client.tagDomains(s));
 	const version = useLoad('', () => client.version());
 
 	function go(p: Page, subscription?: number) {
-		setSubscriptionId(subscription);
+		setSubscription((previous) => subscription === undefined ? undefined :
+			{id: subscription, visit: (previous?.visit ?? 0) + 1});
 		view(undefined);
 		setPage(p);
 		window.scrollTo(0, 0);
@@ -97,7 +98,7 @@ function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 				client,
 				domains: domains.data ?? [],
 				open: view,
-				subscriptionId,
+				subscriptionId: subscription?.id,
 				openSubscription: (id) => go('Subscriptions', id),
 				search,
 				refresh: () => reload((r) => r + 1),
@@ -123,7 +124,7 @@ function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 				) : page === 'Tags' ? (
 					<Tags rev={rev}/>
 				) : (
-					<Tools key={subscriptionId} page={page} rev={rev}/>
+					<Tools key={subscription?.visit} page={page} rev={rev}/>
 				)}
 			</main>
 			<footer className="statusbar">

@@ -77,6 +77,15 @@
     margin-right: auto;
 }
 
+.subscriptions .subscription-delete {
+    color: #ffaca3;
+    border-color: #88554f;
+}
+
+.subscriptions .subscription-entry > span + span {
+    margin-left: 8px;
+}
+
 .subscriptions .subscription-entry,
 .subscriptions .row + .row {
     margin: 4px 0;
