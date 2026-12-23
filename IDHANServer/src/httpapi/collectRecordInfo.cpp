@@ -1,12 +1,16 @@
 #include "collectRecordInfo.hpp"
 
+#include <algorithm>
 #include <bitset>
 #include <format>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
+#include "db/LookupCaches.hpp"
 #include "idhan/SHA256.hpp"
 #include "logging/log.hpp"
 
@@ -325,7 +329,7 @@ static runtime::Task< std::vector< RecordTag > > collectTags( db::DBContext& db,
 
 runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vector< RecordID >& ids )
 {
-	RecordTags result;
+	RecordTags result {};
 	if ( ids.empty() ) co_return result;
 	if ( ids.size() == 1 )
 	{
@@ -333,9 +337,9 @@ runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vect
 		co_return result;
 	}
 
-	db::DBBindings mappings;
+	db::DBBindings mappings {};
 	mappings.bind( ids );
-	const auto groups =
+	const auto groups {
 		co_await db
 			.query(
 				R"SQL(
@@ -349,57 +353,64 @@ runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vect
 					ORDER BY d.domain_name
 				)SQL",
 				std::move( mappings ) )
-			.rows< RecordID, std::string, std::vector< TagID > >();
+			.rows< RecordID, std::string, std::vector< TagID > >()
+	};
 	if ( groups.empty() ) co_return result;
 
-	// Keep groups in database domain order. Each tag ID points to the groups
-	// that need its name, so the ordered dictionary can be replayed once.
 	struct Group
 	{
 		RecordID id;
 		std::string domain;
-		std::vector< std::string_view > names;
+		std::vector< TagID > tag_ids;
 	};
 
-	std::vector< Group > ordered;
+	auto& cache { db::cache::tagNames() };
+	std::unordered_map< TagID, std::optional< std::string > > dictionary {};
+	std::vector< TagID > missing {};
+	std::vector< Group > ordered {};
 	ordered.reserve( groups.size() );
-	std::unordered_map< TagID, std::vector< std::size_t > > destinations;
-	std::vector< TagID > tag_ids;
-	for ( auto [ id, domain, tags ] : groups )
+	for ( auto [ id, domain, tag_ids ] : groups )
 	{
-		const auto index = ordered.size();
-		ordered.push_back( { id, std::move( domain ), {} } );
-		ordered.back().names.reserve( tags.size() );
-		for ( const auto tag : tags )
+		std::ranges::sort( tag_ids );
+		for ( const auto tag : tag_ids )
 		{
-			auto [ it, inserted ] = destinations.try_emplace( tag );
-			if ( inserted ) tag_ids.push_back( tag );
-			it->second.push_back( index );
+			auto [ it, inserted ] { dictionary.try_emplace( tag ) };
+			if ( !inserted ) continue;
+
+			it->second = cache.lookup( tag );
+			if ( !it->second ) missing.push_back( tag );
+		}
+		ordered.push_back( { id, std::move( domain ), std::move( tag_ids ) } );
+	}
+
+	if ( !missing.empty() )
+	{
+		db::DBBindings names {};
+		names.bind( missing );
+		const auto rows {
+			co_await db
+				.query( "SELECT tag_id, tag_text FROM tags WHERE tag_id = ANY($1::bigint[])", std::move( names ) )
+				.rows< TagID, std::string >()
+		};
+		for ( auto [ tag, text ] : rows )
+		{
+			cache.insert( tag, text );
+			dictionary.at( tag ) = std::move( text );
 		}
 	}
 
-	db::DBBindings names;
-	names.bind( tag_ids );
-	const auto dictionary =
-		co_await db
-			.query(
-				"SELECT tag_id, tag_text FROM tags WHERE tag_id = ANY($1::bigint[]) ORDER BY tag_text",
-				std::move( names ) )
-			.rows< TagID, std::string_view >();
-	for ( const auto& [ tag, text ] : dictionary )
+	// Different IDs can render as the same text within a record and domain.
+	std::unordered_set< std::string_view > seen {};
+	for ( const auto& [ id, domain, tag_ids ] : ordered )
 	{
-		for ( const auto index : destinations.at( tag ) )
+		seen.clear();
+		auto& tags { result[ id ] };
+		tags.reserve( tags.size() + tag_ids.size() );
+		for ( const auto tag : tag_ids )
 		{
-			auto& values = ordered[ index ].names;
-			// Different tag IDs may render as the same text in a domain.
-			if ( values.empty() || values.back() != text ) values.push_back( text );
+			const auto& text { dictionary.at( tag ) };
+			if ( text && seen.insert( *text ).second ) tags.push_back( { domain, *text } );
 		}
-	}
-	for ( const auto& [ id, domain, texts ] : ordered )
-	{
-		auto& tags = result[ id ];
-		tags.reserve( tags.size() + texts.size() );
-		for ( const auto text : texts ) tags.push_back( { domain, std::string { text } } );
 	}
 	co_return result;
 }
