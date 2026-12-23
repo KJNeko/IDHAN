@@ -164,6 +164,7 @@ struct LearnedDownloadHost
 enum class DownloadWorkStart
 {
 	started,
+	resume_metadata,
 	skipped,
 	unavailable
 };
@@ -204,11 +205,31 @@ struct FollowedUrlImport
 [[nodiscard]] runtime::Task< std::optional< std::vector< PendingDownloadWork > > > retryFailedDownloadWork(
 	DBContext& db,
 	DownloadSessionID session );
-[[nodiscard]] runtime::Task< bool > addDownloadSessionRecord(
+
+struct ImportMetadata
+{
+	std::int64_t id;
+	RecordID record;
+	Json::Value metadata;
+	std::string source_url;
+	std::optional< std::int64_t > posted_us;
+	std::optional< std::int64_t > source_us;
+	bool recommend;
+};
+
+struct SavedImport
+{
+	std::int64_t id;
+	bool linked;
+};
+
+[[nodiscard]] runtime::Task< SavedImport > addDownloadSessionRecord(
 	DBContext& db,
 	SessionUrlID item,
-	RecordID record,
+	const ImportMetadata& data,
 	bool existing );
+[[nodiscard]] runtime::Task< std::vector< ImportMetadata > > pendingImportMetadata( DBContext& db, SessionUrlID item );
+[[nodiscard]] runtime::Task<> completeImportMetadata( DBContext& db, std::int64_t id );
 [[nodiscard]] runtime::Task< std::optional< RecordID > > findDownloadSessionRecordByHash(
 	DBContext& db,
 	SessionUrlID item,

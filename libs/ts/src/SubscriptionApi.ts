@@ -44,10 +44,9 @@ export class SubscriptionApi {
 		return this.http.json('/subscriptions?include_records=false', {signal});
 	}
 
-	public groupsWithRecords(signal?: AbortSignal, record_limit?: number): Promise<{
-		id: number,
-		items: { record_ids: RecordID[] }[]
-	}[]> {
+	public groupsWithRecords(signal?: AbortSignal, record_limit?: number): Promise<(Omit<ScheduledGroup, 'items'> & {
+		items: (ScheduledSubscription & { record_ids: RecordID[] })[]
+	})[]> {
 		return this.http.json('/subscriptions' + query({include_records: true, record_limit}), {signal});
 	}
 

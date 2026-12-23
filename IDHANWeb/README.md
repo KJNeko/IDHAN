@@ -45,7 +45,8 @@ origin for both connections.
 - Use checkboxes or **Select loaded** to tag records together. New results stay unselected.
 - Use the left and right arrows in the viewer to move through results. Escape closes the viewer.
 - In the viewer’s **Details** tab, select an **Archive ID** to open the containing archive’s record.
-- Select **Load original** to fetch the full file. Original playback and downloads buffer the file in browser memory.
+- Images and animations open at full resolution. For video and audio, select **Load original** to play the file.
+  The browser buffers originals and downloads in memory.
 
 ## Jobs
 

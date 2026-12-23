@@ -1,5 +1,7 @@
 #include "ServerParserHost.hpp"
 
+#include <folly/coro/Sleep.h>
+
 #include <format>
 #include <map>
 #include <mutex>
@@ -23,6 +25,7 @@
 #include "httpapi/records.hpp"
 #include "httpapi/tagHelpers.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/db/DBError.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
@@ -41,8 +44,8 @@ static runtime::Task<> associateUrls(
 	const RecordID record,
 	const Json::Value& metadata,
 	const std::string& direct_url,
-	const std::optional< std::chrono::system_clock::time_point > posted_at,
-	const std::optional< std::chrono::system_clock::time_point > source_time )
+	const std::optional< std::int64_t > posted_at,
+	const std::optional< std::int64_t > source_time )
 {
 	std::vector< helpers::CanonicalUrl > urls;
 	std::vector< std::string > post_urls;
@@ -95,9 +98,9 @@ static runtime::Task<> associateUrls(
 
 	db::DBBindings bindings {};
 	bindings.bind( canonical_direct );
-	bindings.bind( filesystem::toMicroseconds( source_time ) );
+	bindings.bind( source_time );
 	bindings.bind( std::move( post_urls ) );
-	bindings.bind( filesystem::toMicroseconds( posted_at ) );
+	bindings.bind( posted_at );
 	co_await db
 		.query(
 			//language=postgresql
@@ -145,10 +148,7 @@ static runtime::Task<> associateTags(
 
 	if ( pairs.empty() ) co_return;
 
-	auto ids_e { co_await httpapi::createTagsFromPairs( std::move( pairs ), db ) };
-	if ( !ids_e.has_value() ) throw std::runtime_error { "Could not create downloaded file tags" };
-
-	auto& ids { *ids_e };
+	auto ids { co_await httpapi::resolveTagPairs( std::move( pairs ), db ) };
 	httpapi::deduplicateIds( ids );
 
 	const auto tag_domain { co_await httpapi::ensureTagDomain( domain, db ) };
@@ -518,6 +518,70 @@ class ServerParserHost final : public ParserHost
 	}
 };
 
+static runtime::Task<> retryImportWrite( const RecordID record, auto write )
+{
+	constexpr int max_attempts = 3;
+	for ( int attempt = 1;; ++attempt )
+	{
+		try
+		{
+			co_await write();
+			co_return;
+		}
+		catch ( const db::DBQueryError& error )
+		{
+			const auto& detail { error.diagnostics() };
+			// PostgreSQL also uses 57014 for explicit cancellation.
+			const bool timeout { detail.sqlstate == "57014" && detail.message.contains( "statement timeout" ) };
+			if ( attempt == max_attempts || ( !timeout && detail.sqlstate != "40001" && detail.sqlstate != "40P01" ) )
+				throw;
+
+			log::warn(
+				"Retrying import for record {} after {} (attempt {} of {})",
+				record,
+				detail.message,
+				attempt + 1,
+				max_attempts );
+		}
+		co_await folly::coro::sleep( std::chrono::seconds { attempt } );
+	}
+}
+
+static runtime::Task<> applyImportMetadata( db::DBContext& db, const db::ImportMetadata& data )
+{
+	// All writes are idempotent. Keep the payload until every step succeeds.
+	co_await retryImportWrite(
+		data.record,
+		[ & ]() -> runtime::Task<>
+		{
+			co_await associateUrls( db, data.record, data.metadata, data.source_url, data.posted_us, data.source_us );
+			co_await associateDomainTags( db, data.record, data.metadata[ "tags" ] );
+			if ( data.recommend )
+				co_await db::addSubscriptionRecommendations(
+					db, data.record, data.metadata[ "recommendedSubscriptions" ] );
+
+			co_await db::completeImportMetadata( db, data.id );
+		} );
+}
+
+runtime::Task<> resumeImportMetadata( db::DBContext& db, const SessionUrlID item )
+{
+	const auto pending { co_await db::pendingImportMetadata( db, item ) };
+	if ( pending.empty() ) throw std::runtime_error { "Pending import metadata disappeared during recovery" };
+
+	for ( const auto& data : pending )
+	{
+		auto path {
+			co_await filesystem::findPresentRecordFilePath( db, data.record, filesystem::MissingRecordPolicy::keep )
+		};
+		if ( !path ) throw std::runtime_error { path.error() };
+		if ( !*path ) throw std::runtime_error { std::format( "Imported record {} is missing", data.record ) };
+
+		(void)co_await ( **path ).close();
+		co_await applyImportMetadata( db, data );
+	}
+}
+
 folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	const RecordID record,
 	const bool existing,
@@ -526,8 +590,36 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	const std::optional< std::chrono::system_clock::time_point > posted_at,
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
-	const bool linked { co_await db::addDownloadSessionRecord( m_db, m_item, record, existing ) };
-	ImportOutcome outcome { .existing = existing || !linked, .record_id = record };
+	auto& tags { metadata[ "tags" ] };
+	if ( m_inherited_tags.isObject() )
+	{
+		for ( const auto& domain : m_inherited_tags.getMemberNames() )
+		{
+			const auto& inherited { std::as_const( m_inherited_tags )[ domain ] };
+			if ( !inherited.isArray() ) continue;
+
+			for ( const auto& tag : inherited ) tags[ domain ].append( tag );
+		}
+	}
+
+	db::ImportMetadata data {
+		.id = 0,
+		.record = record,
+		.metadata = std::move( metadata ),
+		.source_url = source_url,
+		.posted_us = filesystem::toMicroseconds( posted_at ),
+		.source_us = filesystem::toMicroseconds( source_time ),
+		.recommend = m_recommends_subscriptions
+	};
+	bool linked {};
+	co_await retryImportWrite(
+		record,
+		[ & ]() -> runtime::Task<>
+		{
+			const auto saved { co_await db::addDownloadSessionRecord( m_db, m_item, data, existing ) };
+			data.id = saved.id;
+			linked = saved.linked;
+		} );
 
 	if ( linked && m_subscription )
 	{
@@ -541,39 +633,15 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 		}
 	}
 
+	ImportOutcome outcome { .existing = existing || !linked, .record_id = record };
 	try
 	{
-		auto& tags { metadata[ "tags" ] };
-		if ( m_inherited_tags.isObject() )
-		{
-			for ( const auto& domain : m_inherited_tags.getMemberNames() )
-			{
-				const auto& inherited { std::as_const( m_inherited_tags )[ domain ] };
-				if ( !inherited.isArray() ) continue;
-
-				for ( const auto& tag : inherited ) tags[ domain ].append( tag );
-			}
-		}
-
-		co_await associateUrls( m_db, record, metadata, source_url, posted_at, source_time );
-		co_await associateDomainTags( m_db, record, tags );
+		co_await applyImportMetadata( m_db, data );
 	}
 	catch ( const std::exception& error )
 	{
 		outcome.metadata_error = std::format( "Import metadata for record {}: {}", record, error.what() );
 	}
-
-	if ( !m_recommends_subscriptions ) co_return outcome;
-
-	try
-	{
-		co_await db::addSubscriptionRecommendations( m_db, record, metadata[ "recommendedSubscriptions" ] );
-	}
-	catch ( const std::exception& error )
-	{
-		log::warn( "Could not save subscription recommendations for record {}: {}", record, error.what() );
-	}
-
 	co_return outcome;
 }
 

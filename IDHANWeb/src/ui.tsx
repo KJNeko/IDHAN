@@ -7,6 +7,8 @@ export const Archive = createContext<{
 	client: IDHANClient;
 	domains: TagDomain[];
 	open: (id: number) => void;
+	subscriptionId?: number;
+	openSubscription: (id?: number) => void;
 	search: (text: string) => void;
 	refresh: () => void;
 }>(null!);

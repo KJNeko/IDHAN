@@ -556,9 +556,9 @@ runtime::Task< DownloadWorkStart > startDownloadWork(
 			.query(
 				R"SQL(
 				UPDATE session_urls_status AS work
-				SET status = (CASE WHEN seen.earlier AND work.parent_id IS NOT NULL THEN 'skipped'
+				SET status = (CASE WHEN NOT seen.resume_metadata AND seen.earlier AND work.parent_id IS NOT NULL THEN 'skipped'
 				                   ELSE 'active' END)::session_url_status,
-				    finished_at = CASE WHEN seen.earlier AND work.parent_id IS NOT NULL THEN now()
+				    finished_at = CASE WHEN NOT seen.resume_metadata AND seen.earlier AND work.parent_id IS NOT NULL THEN now()
 				                       ELSE work.finished_at END
 				FROM (
 				    SELECT EXISTS (
@@ -577,17 +577,20 @@ runtime::Task< DownloadWorkStart > startDownloadWork(
 				                  AND earlier.url = ANY ($3::text[])
 				              )
 				          )
-				    ) AS earlier
+				    ) AS earlier, EXISTS (
+				        SELECT 1 FROM pending_import_metadata WHERE session_url_id = $2
+				    ) AS resume_metadata
 				) AS seen
 				WHERE work.session_id = $1 AND work.session_url_id = $2 AND work.status = 'pending'
-				RETURNING work.status = 'skipped'
+				RETURNING work.status = 'skipped', seen.resume_metadata
 			)SQL",
 				std::move( bindings ) )
-			.rows< bool >()
+			.rows< bool, bool >()
 	};
 	if ( rows.empty() ) co_return DownloadWorkStart::unavailable;
 
-	const auto [ skipped ] { rows.row( 0 ) };
+	const auto [ skipped, resume ] { rows.row( 0 ) };
+	if ( resume ) co_return DownloadWorkStart::resume_metadata;
 	co_return skipped ? DownloadWorkStart::skipped : DownloadWorkStart::started;
 }
 
@@ -941,10 +944,10 @@ runtime::Task<> requeueDownloadWork( DBContext& db, const DownloadSessionID sess
 		.result();
 }
 
-runtime::Task< bool > addDownloadSessionRecord(
+runtime::Task< SavedImport > addDownloadSessionRecord(
 	DBContext& db,
 	const SessionUrlID item,
-	const RecordID record,
+	const ImportMetadata& data,
 	const bool existing )
 {
 	auto transaction { co_await db.transaction() };
@@ -957,32 +960,82 @@ runtime::Task< bool > addDownloadSessionRecord(
 			item_bindings )
 		.result();
 
-	item_bindings.bind( record );
+	// Save the payload even if another item already linked this file.
+	item_bindings.bind( data.record );
 	item_bindings.bind( existing );
+	item_bindings.bind( secret( Json::writeString( Json::StreamWriterBuilder {}, data.metadata ) ) );
+	item_bindings.bind( secret( data.source_url ) );
+	item_bindings.bind( data.posted_us );
+	item_bindings.bind( data.source_us );
+	item_bindings.bind( data.recommend );
 	const auto rows {
 		co_await transaction
 			.query(
 				R"SQL(
 				WITH current_work AS (
 				    SELECT session_id FROM session_urls_status WHERE session_url_id = $1
+				), linked AS (
+				    INSERT INTO session_url_records (session_url_id, record_id, imported_time, existing)
+				    SELECT $1, $2, file.cluster_store_time, $3
+				    FROM current_work
+				    LEFT JOIN file_info AS file ON file.record_id = $2
+				    WHERE NOT EXISTS (
+				        SELECT 1 FROM session_urls_status AS work
+				        JOIN session_url_records AS result USING (session_url_id)
+				        WHERE work.session_id = current_work.session_id AND result.record_id = $2
+				    )
+				    ON CONFLICT (session_url_id, record_id) DO NOTHING
+				    RETURNING record_id
 				)
-					INSERT INTO session_url_records (session_url_id, record_id, imported_time, existing)
-					SELECT $1, $2, file.cluster_store_time, $3
-				FROM current_work
-				LEFT JOIN file_info AS file ON file.record_id = $2
-				WHERE NOT EXISTS (
-				    SELECT 1 FROM session_urls_status AS work
-				    JOIN session_url_records AS result USING (session_url_id)
-				    WHERE work.session_id = current_work.session_id AND result.record_id = $2
-				)
-				ON CONFLICT (session_url_id, record_id) DO NOTHING
-				RETURNING record_id
+				INSERT INTO pending_import_metadata
+				    (session_url_id, record_id, metadata, source_url, posted_us, source_us, recommend)
+				VALUES ($1, $2, $4::json, $5, $6, $7, $8)
+				RETURNING import_id, EXISTS (SELECT 1 FROM linked)
 				)SQL",
 				std::move( item_bindings ) )
-			.rows< RecordID >()
+			.rows< std::int64_t, bool >()
 	};
+
+	const auto [ id, linked ] { rows.row( 0 ) };
 	co_await transaction.commit();
-	co_return !rows.empty();
+	co_return SavedImport { id, linked };
+}
+
+runtime::Task< std::vector< ImportMetadata > > pendingImportMetadata( DBContext& db, const SessionUrlID item )
+{
+	DBBindings bindings;
+	bindings.bind( item );
+	const auto rows {
+		co_await db
+			.query(
+				R"SQL(
+				SELECT import_id, record_id, metadata::text, source_url, posted_us, source_us, recommend
+				FROM pending_import_metadata WHERE session_url_id = $1 ORDER BY import_id
+				)SQL",
+				std::move( bindings ) )
+			.rows<
+				std::int64_t,
+				RecordID,
+				std::string,
+				std::string,
+				std::optional< std::int64_t >,
+				std::optional< std::int64_t >,
+				bool >()
+	};
+
+	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
+	std::vector< ImportMetadata > pending;
+	for ( const auto& [ id, record, metadata, url, posted, source, recommend ] : rows )
+		pending.push_back( { id, record, parseStoredJson( *reader, metadata ), url, posted, source, recommend } );
+
+	co_return pending;
+}
+
+runtime::Task<> completeImportMetadata( DBContext& db, const std::int64_t id )
+{
+	DBBindings bindings;
+	bindings.bind( id );
+	co_await db.query( "DELETE FROM pending_import_metadata WHERE import_id = $1", std::move( bindings ) ).result();
 }
 
 runtime::Task< std::optional< RecordID > > findDownloadSessionRecordByHash(
@@ -1105,7 +1158,11 @@ runtime::Task< std::optional< FinishedDownloadWork > > finishDownloadWork(
 		co_await db
 			.query(
 				R"SQL(
-				WITH url_identity AS MATERIALIZED (
+				WITH outcome AS (
+				    SELECT COALESCE($3::text, CASE WHEN EXISTS (
+				        SELECT 1 FROM pending_import_metadata WHERE session_url_id = $2
+				    ) THEN 'Import metadata is still pending' END) AS failure
+				), url_identity AS MATERIALIZED (
 				    SELECT (
 				        SELECT url_id FROM urls
 				        WHERE url = $4 OR url = (
@@ -1116,10 +1173,10 @@ runtime::Task< std::optional< FinishedDownloadWork > > finishDownloadWork(
 				    ) AS url_id
 				)
 				UPDATE session_urls_status AS work
-				SET status = (CASE WHEN $3::text IS NULL THEN 'completed' ELSE 'failed_error' END)::session_url_status,
-				    finished_at = now(), error_message = $3,
+				SET status = (CASE WHEN outcome.failure IS NULL THEN 'completed' ELSE 'failed_error' END)::session_url_status,
+				    finished_at = now(), error_message = outcome.failure,
 				    url_id = COALESCE(url_identity.url_id, work.url_id)
-				FROM url_identity
+				FROM url_identity CROSS JOIN outcome
 				WHERE session_id = $1 AND session_url_id = $2 AND status IN ('pending', 'active')
 				RETURNING error_message
 			)SQL",

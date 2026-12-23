@@ -9,8 +9,8 @@ then the domain's applied relationship sets run.
 Each domain finishes its own aliases, parents and suppressions first. Its
 visible tags become independent inputs to the merged sets. For example, if
 a domain adds a parent, suppressing the child in a set leaves that parent
-intact. A set can also reverse a domain alias. Two sets that reverse each
-other's aliases cannot be applied together.
+intact. A set can also reverse a domain alias. When two sets reverse each
+other's aliases, the higher-scoring alias wins in that selection.
 
 Use the native API with your usual authentication header. The IDs below
 are examples. Use the IDs returned by your server.
@@ -27,9 +27,30 @@ are examples. Use the IDs returned by your server.
 
 Adding and removing accepts 1–128 IDs per request. Repeating an assignment
 or removal is harmless. The server checks the whole batch and publishes
-the result before success. An unknown ID returns 404. A cycle, competing
-alias targets across sets, a duplicate set name or deletion of an applied
-set returns 409. A rejected batch leaves the previous selection intact.
+the result before success. An unknown ID returns 404. A duplicate set name
+or deletion of an applied set returns 409. A rejected batch leaves the
+previous selection intact.
+
+### Scoring shared rules
+
+PostgreSQL stores one integer `score` per relationship set in
+`tag_relationship_sets`. It defaults to zero. All rules in a set inherit
+that score. Changing it recompiles affected selections without rewriting
+the source rules or AGE edges.
+
+Each selection considers rules from highest to lowest score. Identical rules
+use the highest score among their sources. Ties go to aliases first, then
+parents, then suppressions, with lower source and destination IDs first.
+An alias needs a free source and cannot collapse a dependency path into a
+cycle. Parent and suppression rules share one cycle check after following
+accepted aliases.
+
+For example, if three sets with scores 1, 2 and 3 respectively supply
+A → B, B → C and C → A, the
+compiled graph keeps B → C → A. Removing C → A lets A → B take effect again.
+Direct rule inspection and the source AGE graphs retain all proposals.
+Previews and active tags use the compiled selection. Domain-local rules
+keep their existing validation.
 
 ## Editing rules
 

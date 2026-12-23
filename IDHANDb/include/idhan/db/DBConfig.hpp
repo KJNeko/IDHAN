@@ -20,7 +20,7 @@ struct DBConfig
 	std::size_t connections { 8 };
 	std::size_t transaction_connections { 2 };
 	std::size_t worker_threads { 0 };
-	std::chrono::milliseconds statement_timeout { 60000 };
+	std::chrono::milliseconds statement_timeout { std::chrono::minutes { 10 } };
 	std::size_t diagnostic_value_bytes { 4096 };
 	std::chrono::milliseconds slow_query_threshold { 1000 };
 	bool log_secrets { false };

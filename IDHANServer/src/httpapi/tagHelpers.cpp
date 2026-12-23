@@ -1,6 +1,7 @@
 #include "tagHelpers.hpp"
 
 #include <format>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "db/LookupCaches.hpp"
@@ -181,12 +182,10 @@ runtime::Task< std::expected< void, http::Response > > validateRelationshipTags(
 	co_return {};
 }
 
-runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTagsFromPairs(
+runtime::Task< std::vector< TagID > > resolveTagPairs(
 	std::vector< std::pair< std::string, std::string > > tag_pairs,
 	db::DBContext& db )
 {
-	if ( tag_pairs.empty() ) co_return std::unexpected( http::Response::error( 400, "No tags to create" ) );
-
 	std::vector< TagID > tag_ids( tag_pairs.size() );
 	std::unordered_map< std::string, std::size_t > first_missing;
 	std::vector< std::pair< std::size_t, std::size_t > > duplicates;
@@ -221,44 +220,46 @@ runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTag
 	bindings.bind( namespaces );
 	bindings.bind( subtags );
 
-	try
-	{
-		const auto rows {
-			co_await db
-					 .query(
-						 //language=postgresql
-						 R"SQL(
-						SELECT
-						    tag_id
-						FROM createBatchTags ($1, $2)
-					)SQL",
-						 std::move( bindings ) )
-					 .rows< TagID >()
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+				SELECT tag_id FROM createBatchTags ($1, $2)
+				)SQL",
+				std::move( bindings ) )
+			.rows< TagID >()
+	};
+
+	if ( rows.size() != missing.size() )
+		throw std::runtime_error {
+			std::format( "Tag count mismatch: expected {} got {}", missing.size(), rows.size() )
 		};
 
-		if ( rows.size() != missing.size() )
-			co_return std::unexpected(
-				http::Response::error(
-					500,
-					std::format(
-						"Failed to create tags. Count mismatch: expected {} got {}", missing.size(), rows.size() ) ) );
+	std::size_t row {};
+	for ( const auto& [ tag_id ] : rows )
+	{
+		if ( tag_id <= 0 ) throw std::runtime_error { std::format( "Expected a positive tag ID, got {}", tag_id ) };
 
-		std::size_t row {};
-		for ( const auto& [ tag_id ] : rows )
-		{
-			if ( tag_id <= 0 )
-				co_return std::unexpected(
-					http::Response::error(
-						500, std::format( "Failed to create tag, got {}. Expected tag_id > 0", tag_id ) ) );
+		tag_ids[ missing[ row++ ] ] = tag_id;
+	}
 
-			tag_ids[ missing[ row++ ] ] = tag_id;
-		}
+	for ( const auto& [ key, index ] : first_missing ) tag_cache::insert( key, tag_ids[ index ] );
+	for ( const auto& [ index, first ] : duplicates ) tag_ids[ index ] = tag_ids[ first ];
 
-		for ( const auto& [ key, index ] : first_missing ) tag_cache::insert( key, tag_ids[ index ] );
-		for ( const auto& [ index, first ] : duplicates ) tag_ids[ index ] = tag_ids[ first ];
+	existingTags().insertAll( tag_ids );
+	co_return tag_ids;
+}
 
-		existingTags().insertAll( tag_ids );
-		co_return tag_ids;
+runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTagsFromPairs(
+	std::vector< std::pair< std::string, std::string > > tag_pairs,
+	db::DBContext& db )
+{
+	if ( tag_pairs.empty() ) co_return std::unexpected( http::Response::error( 400, "No tags to create" ) );
+
+	try
+	{
+		co_return co_await resolveTagPairs( std::move( tag_pairs ), db );
 	}
 	catch ( const std::exception& e )
 	{

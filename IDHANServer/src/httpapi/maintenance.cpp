@@ -62,6 +62,7 @@ static runtime::Task< http::JsonResult< CacheStatsResponse > > collectCacheStats
 	response.headers.set( "Cache-Control", "no-store" );
 
 	response.value.caches = {
+		{ "auth_keys", lookupStats( "(API key digest) -> (expiry)", db::cache::authKeys().stats() ) },
 		{ "record_exists", lookupStats( "record_id", caching::recordExistsCache().stats() ) },
 		{ "mime", lookupStats( "(mime_id) -> (name, best_extension)", db::cache::mimes().stats() ) },
 		{ "record_hashes", lookupStats( "(record_id) -> (sha256)", db::cache::recordHashes().stats() ) },

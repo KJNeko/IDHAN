@@ -39,6 +39,7 @@ RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 		.record_id = entry.record_id,
 		.hashes = { std::move( entry.sha256_hex ) },
 		.archive_ids = std::move( entry.archive_ids ),
+		.subscription_ids = std::move( entry.subscription_ids ),
 		.tags = {},
 		.urls = std::move( entry.urls ),
 	};

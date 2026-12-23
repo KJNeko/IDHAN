@@ -59,9 +59,15 @@ class LRUCache
 
 	[[nodiscard]] std::optional< Value > lookup( const Key& key )
 	{
+		return lookupIf( key, []( const Value& ) { return true; } );
+	}
+
+	// Check freshness under the lock so expired entries count as misses.
+	[[nodiscard]] std::optional< Value > lookupIf( const Key& key, auto is_fresh )
+	{
 		std::lock_guard lock { m_mutex };
 		const auto it { m_index.find( key ) };
-		if ( it == m_index.end() )
+		if ( it == m_index.end() || !is_fresh( std::as_const( it->second->value ) ) )
 		{
 			++m_counters.misses;
 			return std::nullopt;

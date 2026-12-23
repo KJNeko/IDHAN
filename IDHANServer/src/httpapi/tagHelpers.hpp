@@ -57,6 +57,11 @@ struct TagDomainCreation
 	std::vector< TagID > tag_ids,
 	db::DBContext& db );
 
+//! Preserve database exceptions for callers that can retry the operation.
+[[nodiscard]] runtime::Task< std::vector< TagID > > resolveTagPairs(
+	std::vector< std::pair< std::string, std::string > > tag_pairs,
+	db::DBContext& db );
+
 [[nodiscard]] runtime::Task< std::expected< std::vector< TagID >, http::Response > > createTagsFromPairs(
 	std::vector< std::pair< std::string, std::string > > tag_pairs,
 	db::DBContext& db );

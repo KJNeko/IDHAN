@@ -35,6 +35,7 @@ struct ParserAuthorization
 	bool enabled;
 };
 
+[[nodiscard]] runtime::Task<> resumeImportMetadata( db::DBContext& db, SessionUrlID item );
 [[nodiscard]] std::shared_ptr< ServerParserValues > createServerParserValues();
 [[nodiscard]] std::shared_ptr< ParserHost > createServerParserHost(
 	db::DBContext& db,

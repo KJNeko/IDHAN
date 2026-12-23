@@ -1,5 +1,8 @@
 #include "authKeys.hpp"
 
+#include <chrono>
+
+#include "db/LookupCaches.hpp"
 #include "idhan/db/DBContext.hpp"
 
 namespace idhan::auth
@@ -7,8 +10,16 @@ namespace idhan::auth
 
 runtime::Task< bool > keyExists( const SHA256& key_hash, db::DBContext& db )
 {
-	const auto raw { key_hash.data() };
+	using Clock = std::chrono::steady_clock;
+	auto& cache { db::cache::authKeys() };
 
+	// The stored key itself is a bearer credential. Keep only a digest in the cache.
+	const auto digest { SHA256::hash( key_hash.data() ) };
+	if ( cache.lookupIf( digest, []( const auto expiry ) { return Clock::now() < expiry; } ) ) co_return true;
+
+	// Bound the revocation delay even for slow queries and continuously used keys.
+	const auto expires_at { Clock::now() + std::chrono::seconds { 5 } };
+	const auto& raw { key_hash.data() };
 	db::DBBindings bindings {};
 	bindings.bind( std::vector< std::byte > { raw.begin(), raw.end() } );
 
@@ -27,7 +38,10 @@ runtime::Task< bool > keyExists( const SHA256& key_hash, db::DBContext& db )
 				 .rows< std::int32_t >()
 	};
 
-	co_return !rows.empty();
+	if ( rows.empty() ) co_return false;
+
+	if ( Clock::now() < expires_at ) cache.insert( digest, expires_at );
+	co_return true;
 }
 
 runtime::Task< std::size_t > keyCount( db::DBContext& db )

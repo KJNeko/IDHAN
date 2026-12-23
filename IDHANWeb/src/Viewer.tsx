@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import type {IDHANRecord, RecordInfo} from '@idhan/client';
 import {Action, bytes, message, Status, TagEditor, useArchive, useLoad} from './ui';
+import {useTagMenu} from './useTagMenu';
 import './Viewer.css';
 import landscape from './landscape.svg';
 
@@ -180,7 +181,8 @@ function StoredTag({
 	const name = data ? [data.namespace.text, data.subtag.text].filter(Boolean).join(':') : '#' + id;
 	return (
 		<div className="stored-tag">
-			<button disabled={!data} title={error ?? 'Search this tag'} onClick={() => search(name)}>
+			<button data-tag={data && name} data-tag-id={id} disabled={!data} title={error ?? 'Search this tag'}
+			        onClick={() => search(name)}>
 				{name}
 			</button>
 			<Action
@@ -328,7 +330,7 @@ function Info({
 	done: () => void;
 	close: () => void;
 }) {
-	const {open, search, refresh} = useArchive();
+	const {open, openSubscription, search, refresh} = useArchive();
 	const [copied, set] = useState(false);
 	const {file, media, sha256, tags} = data;
 	const fields = [
@@ -353,6 +355,21 @@ function Info({
 								<td>{String(value)}</td>
 							</tr>
 						),
+				)}
+				{data.subscriptionIds.length > 0 && (
+					<tr>
+						<th scope="row">Subscriptions</th>
+						<td>
+							<div className="row viewer-tags">
+								{data.subscriptionIds.map((id) => (
+									<button key={id} title={`Open subscription #${id}`}
+									        onClick={() => openSubscription(id)}>
+										#{id}
+									</button>
+								))}
+							</div>
+						</td>
+					</tr>
 				)}
 				{data.archiveIds.length > 0 && (
 					<tr>
@@ -397,7 +414,7 @@ function Info({
 			<h3>Tags ({tags.length})</h3>
 			<div className="row viewer-tags">
 				{tags.map(({text, domain}, i) => (
-					<button title={domain} key={i} onClick={() => search(text)}>
+					<button data-tag={text} title={domain} key={i} onClick={() => search(text)}>
 						{text}
 					</button>
 				))}
@@ -435,18 +452,24 @@ function Info({
 
 export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () => void }) {
 	const {client, open, refresh} = useArchive();
+	const tagMenu = useTagMenu(done);
 	const ref = useRef<HTMLDialogElement>(null);
-	const [original, set] = useState(false);
+	const [playOriginal, setPlayOriginal] = useState(false);
+	const [previousType, setPreviousType] = useState<string>();
 	const [rev, reload] = useState(0);
 	const [tab, select] = useState('Details');
 	const record = client.record(id);
 	const {data, error} = useLoad(id + '-' + rev, (s) => record.info(s));
-	const type = data?.media?.type ?? data?.file?.mimeType?.split('/')[0];
+	const type = data ? data.media?.type ?? data.file?.mimeType?.split('/')[0] : previousType;
+	const playable = type === 'video' || type === 'audio';
+	const original = type === 'image' || type === 'animation' || (playable && playOriginal);
 	const index = ids.indexOf(id);
 	const before = ids[index - 1];
 	const after = index >= 0 ? ids[index + 1] : undefined;
 
 	function done() {
+		// Keep the displayed file mounted while edits refresh the record metadata.
+		setPreviousType(type);
 		reload((n) => n + 1);
 		refresh();
 	}
@@ -462,12 +485,14 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 			ref={ref}
 			aria-label={'Record #' + id}
 			onCancel={close}
+			onContextMenu={tagMenu.onContextMenu}
 			onKeyDown={(e) => {
 				if ((e.target as HTMLElement).closest('input,textarea,select,video,audio')) return;
 				if (before && e.key === 'ArrowLeft') open(before);
 				if (after && e.key === 'ArrowRight') open(after);
 			}}
 		>
+			{tagMenu.menu}
 			<div className="viewer-head row">
 				<b>Record #{id}</b>
 				{data?.file && (
@@ -506,10 +531,14 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 			</div>
 			<div className="viewer-main">
 				<div className="viewer-stage">
-					<Media key={String(original)} id={id} preview original={original} type={type}/>
+					{data || type || testMedia ? (
+						<Media key={String(original)} id={id} preview original={original} type={type}/>
+					) : (
+						<span className="media"><small>{error || '…'}</small></span>
+					)}
 					<div className="row">
-						{!testMedia && type && ['image', 'animation', 'video', 'audio'].includes(type) && (
-							<button onClick={() => set(!original)}>
+						{!testMedia && playable && (
+							<button onClick={() => setPlayOriginal(!playOriginal)}>
 								{original ? 'Preview' : 'Load original · ' + bytes(data?.file?.sizeBytes)}
 							</button>
 						)}

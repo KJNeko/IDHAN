@@ -640,3 +640,88 @@ aside input {
     background: var(--bg);
     z-index: 3;
 }
+
+.tag-menu-root {
+    inset: 0 auto auto 0;
+    width: 0;
+    height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    color: inherit;
+}
+
+.tag-menu {
+    position: fixed;
+    width: var(--panel-width, 190px);
+    max-height: min(70dvh, 520px);
+    overflow: auto;
+    inset: auto;
+    margin: 0;
+    padding: 3px;
+    background: var(--panel);
+    color: inherit;
+    border: 1px solid var(--line);
+    box-shadow: 0 4px 12px #0008;
+}
+
+.tag-menu-links {
+    max-height: min(40dvh, 420px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+}
+
+.tag-menu-links strong {
+    display: block;
+    position: sticky;
+    top: -4px;
+    padding: 4px 0;
+    background: var(--panel);
+    color: var(--accent);
+}
+
+.tag-menu > button {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    overflow-wrap: anywhere;
+    text-align: left;
+    background: transparent;
+    border-color: transparent;
+}
+
+.selected-tag {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 6px 8px;
+    color: var(--accent);
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
+    max-height: 20dvh;
+    overflow: auto;
+}
+
+.tag-menu > button[aria-expanded]::after {
+    content: '›';
+    color: var(--muted);
+}
+
+.tag-menu > button[aria-expanded='true'] {
+    background: var(--active);
+    border-color: var(--accent);
+}
+
+.tag-menu[data-side='left'] > button[aria-expanded] {
+    flex-direction: row-reverse;
+}
+
+.tag-menu[data-side='left'] > button[aria-expanded]::after {
+    content: '‹';
+}

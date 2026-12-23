@@ -231,3 +231,116 @@
 .rule-panel .match:disabled small {
     flex: none;
 }
+
+.relationship-dialog {
+    width: min(740px, 95vw);
+    max-height: 90dvh;
+    padding: 0;
+    border: 0;
+    background: var(--panel);
+    color: inherit;
+}
+
+.relationship-dialog::backdrop {
+    background: #0009;
+}
+
+.relationship-dialog textarea {
+    display: block;
+    width: 100%;
+    margin: 5px 0 10px;
+    resize: vertical;
+}
+
+.relationship-dialog .rule-matches {
+    max-height: 25dvh;
+}
+
+.relationship-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--panel);
+    padding-top: 10px;
+    text-align: right;
+}
+
+.relationship-actions [role='alert'] {
+    text-align: left;
+}
+
+.relationship-actions button + button {
+    margin-left: 8px;
+}
+
+.relationship-dialog h2 span {
+    color: var(--muted);
+    font-weight: normal;
+}
+
+.pair-table {
+    height: clamp(130px, 26dvh, 300px);
+    overflow: auto;
+    border: 1px solid var(--line);
+    background: var(--bg);
+}
+
+.pair-table table {
+    table-layout: fixed;
+}
+
+.pair-table th {
+    position: sticky;
+    top: 0;
+    padding: 6px;
+}
+
+.pair-table :is(th, td):last-child {
+    width: 86px;
+    text-align: center;
+}
+
+.pair-table .pending-pair {
+    background: var(--active);
+}
+
+.pair-table .empty {
+    text-align: center;
+    margin-top: 20px;
+}
+
+.pair-inputs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+}
+
+.pair-inputs > button {
+    margin-top: 37px;
+}
+
+.pair-inputs section {
+    min-width: 0;
+}
+
+.pair-inputs label {
+    display: block;
+    text-align: center;
+}
+
+.pair-inputs .rule-unused {
+    text-align: left;
+    color: var(--muted);
+}
+
+.relationship-actions {
+    border-top: 1px solid var(--line);
+}
+
+.relationship-actions button {
+    min-width: 86px;
+}
+
+.relationship-dialog .rule-heading small {
+    flex: 1 1 220px;
+}

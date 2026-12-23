@@ -14,6 +14,7 @@ services:
         CMAKE_BUILD_TYPE: "Debug"
         FGL_SPLIT_DEBUG: "OFF"
     container_name: idhan-server
+    command: [ "--db-maintenance-before-launch" ]
     environment:
       IDHAN_LOGGING_LEVEL: debug
       IDHAN_DATABASE_HOST: idhan-postgres

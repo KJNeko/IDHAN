@@ -19,7 +19,8 @@ function Matches({term, choose, domain}: { term: string; choose: (v: string) => 
 		<section>
 			<Status error={error} loading={!data} empty={!data?.length && 'No matching tags'}/>
 			{data?.map((t) => (
-				<button type="button" className="match" key={t.tag_id} onClick={() => choose(t.tag_text)}>
+				<button type="button" className="match" key={t.tag_id} data-tag={t.tag_text} data-tag-id={t.tag_id}
+				        onClick={() => choose(t.tag_text)}>
 					{t.tag_text}
 					<small>{t.count.toLocaleString()}</small>
 				</button>
@@ -61,6 +62,7 @@ const ResultTags = memo(function ResultTags({counts, query}: {
 				{matches.slice(0, limit).map(({text: t, count: n}) => (
 					<button
 						key={t}
+						data-tag={t}
 						className="match"
 						aria-pressed={active.includes(t)}
 						title={t}
@@ -99,6 +101,8 @@ export function Gallery({query, rev, sequence}: {
 	const displaySize = list ? 30 : tileSize;
 	const requestSize = sizes.find((size) => size >= displaySize) ?? sizes.at(-1) ?? displaySize;
 	const [selected, select] = useState<number[]>([]);
+	const [deletion, setDeletion] = useState<AbortController>();
+	const [deleteStatus, setDeleteStatus] = useState('');
 	const options = useMemo<SearchOptions>(() => ({
 		tags: split(query),
 		tag_domains: domain ? [+domain] : undefined,
@@ -127,6 +131,43 @@ export function Gallery({query, rev, sequence}: {
 	useEffect(() => edit(query), [query, rev]);
 	useEffect(() => select([]), [options]);
 	useEffect(() => sequence(ids), [ids, sequence]);
+	useEffect(() => () => deletion?.abort(), [deletion]);
+
+	async function deleteSelected() {
+		const total = selected.length;
+		const files = total === 1 ? 'the selected file' : `all ${total} selected files`;
+		if (!confirm(`Delete ${files}
+                      from storage ? Records will remain.This affects everyone using the archive.`))
+			return;
+
+		const controller = new AbortController();
+		setDeletion(controller);
+		let removed = 0;
+		let skipped = 0;
+		let failed = 0;
+		let firstFailure: string | undefined;
+
+		for (const [index, id] of selected.entries()) {
+			if (controller.signal.aborted) break;
+			setDeleteStatus(`Deleting file ${index + 1} of ${total}…`);
+			try {
+				if ((await client.record(id).deleteFile()).deleted) removed++;
+				else skipped++;
+			} catch (error) {
+				failed++;
+				firstFailure ??= `#${id} — ${message(error)}`;
+			}
+		}
+
+		const summary = [`${removed} deleted`];
+		if (skipped) summary.push(`${skipped} already deleted`);
+		if (failed) summary.push(`${failed} failed (first failure ${firstFailure})`);
+		const remaining = total - removed - skipped - failed;
+		if (remaining) summary.push(`${remaining} unprocessed`);
+		setDeleteStatus(summary.join(' · '));
+		setDeletion(undefined);
+		refresh();
+	}
 
 	function sortBy(by: SearchSort) {
 		direction(sort === by ? !asc : false);
@@ -256,10 +297,22 @@ export function Gallery({query, rev, sequence}: {
 						</div>
 					</div>
 					<Status error={lookupError}/>
-					{selected.length > 0 && (
+					{deleteStatus && (
+						<section className="row">
+							<span role="status">{deleteStatus}</span>
+							{deletion ? (
+								<button onClick={() => deletion.abort()}>Stop after current file</button>
+							) : (
+								<button onClick={() => setDeleteStatus('')}>Dismiss</button>
+							)}
+						</section>
+					)}
+					{selected.length > 0 && !deletion && (
 						<section>
 							<div className="row">
 								<b>{selected.length} selected</b>
+								<button className="viewer-delete" onClick={deleteSelected}>Delete selected files
+								</button>
 								<button onClick={() => select([])}>Cancel</button>
 							</div>
 							<TagEditor ids={selected} done={refresh}/>
@@ -270,7 +323,8 @@ export function Gallery({query, rev, sequence}: {
 							{ids.length.toLocaleString()} records
 							{missing > 0 && ' · ' + missing + ' missing'}
 						</span>
-						<button disabled={!metadata.size} onClick={() => select([...metadata.keys()])}>Select loaded
+						<button disabled={!metadata.size || !!deletion}
+						        onClick={() => select([...metadata.keys()])}>Select loaded
 						</button>
 						<button aria-pressed={list} onClick={() => layout(true)}>
 							Details
@@ -325,6 +379,7 @@ export function Gallery({query, rev, sequence}: {
 											type="checkbox"
 											aria-label={'Select ' + id}
 											checked={selection.has(id)}
+											disabled={!!deletion}
 											onChange={(e) =>
 												select(e.target.checked ? [...selected, id] : selected.filter((x) => x !== id))
 											}

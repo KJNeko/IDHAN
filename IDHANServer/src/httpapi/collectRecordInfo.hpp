@@ -24,6 +24,7 @@ struct RecordInfoEntry
 	RecordID record_id {};
 	std::string sha256_hex {};
 	std::vector< ArchiveID > archive_ids {};
+	std::vector< SubscriptionID > subscription_ids {};
 
 	//! Applied rather than stored: aliases, siblings and parents are already resolved.
 	std::vector< RecordTag > tags {};

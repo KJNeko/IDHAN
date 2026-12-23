@@ -449,6 +449,16 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const Rec
 					        ORDER BY archive_id
 					    ),
 					    ARRAY(
+					        SELECT log.subscription_id FROM subscriptions_log AS log
+					        WHERE log.record_id = r.record_id AND log.subscription_id IS NOT NULL
+					        UNION
+					        SELECT s.subscription_id FROM session_url_records AS result
+					        JOIN session_urls_status AS work USING (session_url_id)
+					        JOIN subscriptions AS s ON s.session_id = work.session_id
+					        WHERE result.record_id = r.record_id
+					        ORDER BY subscription_id
+					    ),
+					    ARRAY(
 					        SELECT url
 					        FROM url_mappings um
 					        JOIN urls USING (url_id)
@@ -473,14 +483,25 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const Rec
 				std::optional< std::uint16_t >,
 				std::optional< std::string >,
 				std::vector< ArchiveID >,
+				std::vector< SubscriptionID >,
 				std::vector< std::string > >()
 	};
 
 	if ( rows.empty() ) co_return std::nullopt;
 
-	auto [ hash, size, mime_id, mime_name, extension, modified, created, simple_type, json, archives, urls ] {
-		rows.row( 0 )
-	};
+	auto
+		[ hash,
+		  size,
+		  mime_id,
+		  mime_name,
+		  extension,
+		  modified,
+		  created,
+		  simple_type,
+		  json,
+		  archives,
+		  subscriptions,
+		  urls ] { rows.row( 0 ) };
 	RecordInfoEntry entry {};
 	entry.record_id = record_id;
 	entry.sha256_hex = SHA256::fromBuffer( hash ).hex();
@@ -488,6 +509,7 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const Rec
 	entry.file_mtime = modified;
 	entry.file_ctime = created;
 	entry.archive_ids = std::move( archives );
+	entry.subscription_ids = std::move( subscriptions );
 	entry.urls = std::move( urls );
 
 	if ( mime_id )

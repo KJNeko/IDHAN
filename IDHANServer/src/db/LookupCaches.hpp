@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -57,6 +58,12 @@ template < typename Key, typename Value >
 using Cache = LRUCache< Key, Value, EstimatedBytes >;
 
 [[nodiscard]] caching::CacheStats recordIdStats();
+
+inline auto& authKeys()
+{
+	static Cache< SHA256, std::chrono::steady_clock::time_point > cache { budget( "auth_keys_kb", 64 ) };
+	return cache;
+}
 
 inline auto& recordHashes()
 {

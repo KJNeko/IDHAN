@@ -30,6 +30,8 @@ path = "./log"
 
 [cache]
 # Estimated memory limits in KB (1024 bytes). Set a limit to 0 to disable that cache.
+# Valid API keys are cached for 5 seconds. Set to 0 for immediate revocation on new requests.
+#auth_keys_kb = 64
 #tag_ids_kb = 65536
 #record_ids_kb = 131072
 #record_hashes_kb = 65536

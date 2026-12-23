@@ -704,7 +704,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		[ this,
 		  id = work.session,
 		  entry = work.id,
-		  canonical = std::move( canonical ),
+		  canonical,
 		  queued,
 		  release = std::move( release ),
 		  stage,
@@ -746,6 +746,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			  session_id = work.session,
 			  item_id = work.id,
 			  parent = work.parent,
+			  canonical = std::move( canonical ),
 			  spellings = std::move( spellings ),
 			  kind,
 			  stage,
@@ -777,7 +778,26 @@ SessionEntry ServerDownloadSessions::makeEntry(
 				notifyProgress( downloadProgress( session_id, item_id ), "item.finished", std::move( data ) );
 			}
 
-			if ( start != db::DownloadWorkStart::started ) co_return false;
+			if ( start == db::DownloadWorkStart::resume_metadata )
+			{
+				stage->store( "importing", std::memory_order_relaxed );
+				co_await resumeImportMetadata( m_db, item_id );
+				// A queued import has only one file. A parser may have more work to do.
+				if ( queued )
+				{
+					co_await finish(
+						session_id,
+						item_id,
+						canonical,
+						queued,
+						"file import",
+						"importing",
+						folly::Try< bool > { true } );
+					co_return false;
+				}
+			}
+			else if ( start != db::DownloadWorkStart::started )
+				co_return false;
 
 			stage->store( queued ? "downloading" : "routing", std::memory_order_relaxed );
 			Json::Value data;

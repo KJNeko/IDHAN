@@ -4,6 +4,22 @@
 Each component keeps its tables, functions, indexes, seed rows and constraints
 together. Files run in filename order, so use zero-padded prefixes.
 
+## Optional maintenance before startup
+
+Start `IDHANServer` with `--db-maintenance-before-launch` to run `VACUUM (VERBOSE, ANALYZE)`
+after database initialization and before migrations. This runs on every launch with the flag,
+even when no migrations are pending. Omit it for normal startup.
+
+PostgreSQL processes all tables the connecting role can maintain across the configured database,
+including other schemas. Regular vacuum makes space available for reuse within each table,
+so the file size may stay the same even when PostgreSQL removes many dead rows.
+If the command fails, startup stops before migrations begin.
+
+The startup log streams PostgreSQL's per-table vacuum and sampling details. After maintenance,
+it reports estimated rows and the size change for each physical table, including indexes and
+TOAST storage. The summary compares tables present in both snapshots and includes elapsed time.
+Concurrent writes can affect the size comparison.
+
 ## Upgrading from idhan_info
 
 Stop the old server and back up the database before switching versions.

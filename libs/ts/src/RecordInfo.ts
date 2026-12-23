@@ -5,6 +5,7 @@ export interface RecordInfo {
 	id: RecordID;
 	sha256: string;
 	archiveIds: ArchiveID[];
+	subscriptionIds: number[];
 	/** Resolved containing records, when supplied by a single-record lookup. */
 	archiveRecords?: {archiveId: ArchiveID; recordId: RecordID}[];
 	tags: RecordTag[];

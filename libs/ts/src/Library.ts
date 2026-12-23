@@ -129,6 +129,10 @@ export class IDHANLibrary {
 		return this.#http.json('/tags/relationships/preview' + query(options), {signal});
 	}
 
+	public lookupTags(tags: { namespace: string; subtag: string }[], signal?: AbortSignal): Promise<TagID[]> {
+		return this.#http.json('/tags/lookup', jsonBody(tags, signal));
+	}
+
 	public tagInfo(tag_id: TagID, signal?: AbortSignal): Promise<TagInfo> {
 		return this.#http.json('/tags/info' + query({tag_id}), {signal}, {keys: ['storage_count', 'display_count']});
 	}

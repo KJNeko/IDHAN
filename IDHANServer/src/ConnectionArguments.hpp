@@ -30,6 +30,7 @@ struct ConnectionArguments
 	};
 	bool use_stdout { config::get< bool >( "server", "use_stdout", true ) };
 	spdlog::level::level_enum log_level { spdlog::level::info };
+	bool db_maintenance_before_launch { false };
 
 	[[nodiscard]] std::string searchPath() const { return db::makeSearchPath( schema, extension_schema ); }
 

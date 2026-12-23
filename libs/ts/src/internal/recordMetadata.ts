@@ -14,6 +14,7 @@ interface RecordResponse {
 	record_id: number;
 	hashes: { sha256: string };
 	archive_ids: number[];
+	subscription_ids?: number[];
 	archive_records?: {archive_id: number, record_id: number}[];
 	tags: { domain: string, text: string }[];
 	urls: string[];
@@ -103,7 +104,7 @@ function fileDate(microseconds?: bigint): Date | undefined {
 }
 
 const structuredFields = new Set([
-	'record_id', 'hashes', 'archive_ids', 'archive_records', 'tags', 'urls', 'size',
+	'record_id', 'hashes', 'archive_ids', 'archive_records', 'subscription_ids', 'tags', 'urls', 'size',
 	'mime', 'extension', 'file_mtime', 'file_ctime', 'parsed', 'simple_type',
 	'extra', 'width', 'height', 'channels', 'phash', 'has_exif',
 	'has_gps', 'has_xmp', 'has_iptc', 'has_icc_profile', 'lossless', 'quality',
@@ -123,6 +124,7 @@ function recordInfo(raw: RecordResponse): RecordInfo {
 		id: raw.record_id,
 		sha256: raw.hashes.sha256,
 		archiveIds: raw.archive_ids,
+		subscriptionIds: raw.subscription_ids ?? [],
 		archiveRecords: raw.archive_records?.map(({archive_id, record_id}) => ({
 			archiveId: archive_id,
 			recordId: record_id
