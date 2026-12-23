@@ -74,7 +74,8 @@
     margin: 8px 0;
 }
 
-.rule-heading strong {
+.rule-heading strong,
+.rule-heading .rule-target {
     font-size: 16px;
     color: var(--accent);
 }
@@ -155,4 +156,78 @@
 .rule-domains label {
     cursor: pointer;
     overflow-wrap: anywhere;
+}
+
+.rule-heading .rule-target {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font-weight: bold;
+}
+
+.rule-match-row,
+.rule-list > span {
+    display: flex;
+    max-width: 100%;
+}
+
+.rule-preview-button {
+    flex: none;
+    padding: 3px 6px;
+}
+
+.rule-workspace:has(.rule-preview) {
+    --preview-size: clamp(64px, 15dvh, 144px);
+    padding-bottom: calc(var(--preview-size) + 84px);
+}
+
+.rule-preview {
+    position: fixed;
+    inset: auto 8px 24px;
+    z-index: 3;
+    padding: 0 10px 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+}
+
+.rule-preview .rule-heading {
+    flex-wrap: nowrap;
+}
+
+.rule-preview strong {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rule-preview .rule-heading :is(small, button) {
+    flex: none;
+}
+
+.rule-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    min-height: var(--preview-size);
+    padding-bottom: 4px;
+}
+
+.rule-strip button {
+    flex: 0 0 var(--preview-size);
+    padding: 0;
+}
+
+.rule-strip > span {
+    flex: none;
+}
+
+.rule-panel .match:disabled {
+    color: #858a90;
+    background: transparent;
+    border-color: transparent;
+}
+
+.rule-panel .match:disabled small {
+    flex: none;
 }

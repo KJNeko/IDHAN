@@ -1379,6 +1379,10 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto hostname { downloader::normalizeHostname( parsed.get_hostname() ) };
 	if ( hostname.empty() ) co_return std::unexpected { std::string { "Request URL has no hostname" } };
 
+	const auto referer_count { std::ranges::count_if(
+		request.headers, []( const auto& header ) { return equalsIgnoreCase( header.first, "Referer" ); } ) };
+	if ( referer_count > 1 ) co_return std::unexpected { std::string { "Multiple Referer headers" } };
+
 	appendBrowserCookies( request, parsed );
 
 	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };

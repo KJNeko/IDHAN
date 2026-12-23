@@ -369,6 +369,41 @@ class ServerParserHost final : public ParserHost
 		return m_values->entries.erase( { parser, key } ) != 0;
 	}
 
+	folly::coro::Task<> rememberReferer( const std::string& target, const std::string& referer )
+	{
+		auto parsed { parseHttpUrl( referer ) };
+		if ( !parsed.get_username().empty() || !parsed.get_password().empty() )
+			throw std::invalid_argument { "A stored referer cannot contain credentials" };
+
+		parsed.set_hash( "" );
+		const auto registry { helpers::urlClassRegistry() };
+		const auto destination { helpers::identifyUrl( target, registry ) };
+		const auto source { helpers::identifyUrl( parsed.get_href(), registry ) };
+		if ( !destination || !source || source->url == destination->url )
+			throw std::invalid_argument { "Invalid required referer" };
+
+		const std::vector< helpers::CanonicalUrl > urls { *destination, *source };
+		const std::vector< RecordID > no_records;
+		co_await httpapi::mapRecordUrls( m_db, no_records, urls );
+
+		db::DBBindings bindings;
+		bindings.bind( destination->url );
+		bindings.bind( source->url );
+		co_await m_db
+			.query(
+				R"SQL(
+					INSERT INTO url_referers (target_url_id, referer_url_id)
+					SELECT target.url_id, source.url_id
+					FROM urls AS target CROSS JOIN urls AS source
+					WHERE target.url = $1 AND source.url = $2
+					ON CONFLICT (target_url_id) DO UPDATE
+					SET referer_url_id = EXCLUDED.referer_url_id
+					WHERE url_referers.referer_url_id <> EXCLUDED.referer_url_id
+				)SQL",
+				std::move( bindings ) )
+			.result();
+	}
+
 	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
 	{
 		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( url ) ) ) co_return;
@@ -389,6 +424,8 @@ class ServerParserHost final : public ParserHost
 
 	folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& job ) override
 	{
+		if ( job.required_referer ) co_await rememberReferer( job.request.url, *job.required_referer );
+
 		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( job.request.url ) ) )
 		{
 			if ( co_await reuseUrlImport( job.request.url, job.metadata, importPostTime( job.metadata ) ) )

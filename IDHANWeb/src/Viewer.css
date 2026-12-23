@@ -214,3 +214,47 @@ body:has(.viewer[open]) {
 .viewer-delete {
     color: #ffa6a0;
 }
+
+.stored-tags {
+    margin: 8px 0;
+}
+
+.stored-tags h4 {
+    margin: 0 0 5px;
+    color: var(--muted);
+}
+
+.stored-tag {
+    position: relative;
+    display: flex;
+    max-width: 100%;
+    background: #2b2f34;
+    border: 1px solid #484e55;
+}
+
+.stored-tag button {
+    border: 0;
+    background: transparent;
+}
+
+.stored-tag > button {
+    white-space: normal;
+}
+
+.stored-tag .stored-tag-remove {
+    position: absolute;
+    inset: 0 0 0 auto;
+    background: #2b2f34;
+    color: #ff817c;
+    width: min(18px, 50%);
+    height: 100%;
+    padding: 0;
+    font-weight: bold;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .stored-tag:not(:hover, :focus-within) .stored-tag-remove:enabled {
+        opacity: 0;
+        pointer-events: none;
+    }
+}

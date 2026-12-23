@@ -165,27 +165,27 @@ function Sources({record, done}: { record: IDHANRecord; done: () => void }) {
 function StoredTag({
 					   record,
 					   domain,
+					   label,
 					   id,
 					   done,
 				   }: {
 	record: IDHANRecord;
 	domain: number;
+	label: string;
 	id: number;
 	done: () => void;
 }) {
-	const {client, domains, search} = useArchive();
+	const {client, search} = useArchive();
 	const {data, error} = useLoad(String(id), (s) => client.tagInfo(id, s));
 	const name = data ? [data.namespace.text, data.subtag.text].filter(Boolean).join(':') : '#' + id;
-	const label = domains.find((d) => d.tag_domain_id === domain)?.domain_name ?? '#' + domain;
 	return (
-		<div className="viewer-entry">
-			<div>
-				<small>{label}</small>
-				<button disabled={!data} title={error ?? 'Search this tag'} onClick={() => search(name)}>
-					{name}
-				</button>
-			</div>
+		<div className="stored-tag">
+			<button disabled={!data} title={error ?? 'Search this tag'} onClick={() => search(name)}>
+				{name}
+			</button>
 			<Action
+				className="stored-tag-remove"
+				label={`Remove ${name} from ${label}`}
 				run={async () => {
 					if (confirm('Remove ' + name + ' from ' + label + ' on this record?')) {
 						await record.removeTags(domain, [id]);
@@ -193,17 +193,17 @@ function StoredTag({
 					}
 				}}
 			>
-				Remove
+				×
 			</Action>
 		</div>
 	);
 }
 
 function StoredTags({record, done}: { record: IDHANRecord; done: () => void }) {
-	const [count, more] = useState(12);
+	const {domains} = useArchive();
 	const [rev, refresh] = useState(0);
 	const {data, error} = useLoad(String(rev), (s) => record.tags(s));
-	const tags = data?.flatMap((group) => group.tag_ids.map((id) => ({domain: group.tag_domain_id, id}))) ?? [];
+	const groups = data?.filter((group) => group.tag_ids.length > 0) ?? [];
 
 	function reload() {
 		refresh((n) => n + 1);
@@ -214,11 +214,21 @@ function StoredTags({record, done}: { record: IDHANRecord; done: () => void }) {
 		<>
 			<h3>Edit stored tags</h3>
 			<TagEditor ids={[record.id]} done={reload}/>
-			<Status error={error} loading={!data} empty={!tags.length && 'No stored tags'}/>
-			{tags.slice(0, count).map((tag) => (
-				<StoredTag key={tag.domain + '-' + tag.id} {...tag} record={record} done={reload}/>
-			))}
-			{count < tags.length && <button onClick={() => more(count + 12)}>Show more ({tags.length - count})</button>}
+			<Status error={error} loading={!data} empty={!groups.length && 'No stored tags'}/>
+			{groups.map(({tag_domain_id: domain, tag_ids: ids}) => {
+				const label = domains.find((d) => d.tag_domain_id === domain)?.domain_name ?? '#' + domain;
+				return (
+					<section className="stored-tags" key={domain}>
+						<h4>{label}</h4>
+						<div className="row">
+							{ids.map((id) => (
+								<StoredTag key={id} domain={domain} label={label} id={id} record={record}
+								           done={reload}/>
+							))}
+						</div>
+					</section>
+				);
+			})}
 		</>
 	);
 }

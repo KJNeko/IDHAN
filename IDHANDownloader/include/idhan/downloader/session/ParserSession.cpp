@@ -119,20 +119,25 @@ network::NetworkContext::Request ParserSession::requestFor(
 	const js::JSValueHandle& headers ) const
 {
 	network::NetworkContext::Request request { .url = parserUrlSpelling( url, m_url, "parser request URL" ) };
-	if ( referer ) addHeader( request, "Referer", std::move( *referer ) );
-
 	js::requireJS( js::fetch::appendHeaders( request, headers ) );
+	if ( referer )
+	{
+		if ( request.hasHeader( "Referer" ) ) throw std::invalid_argument { "Multiple Referer headers" };
+		addHeader( request, "Referer", std::move( *referer ) );
+	}
+
 	m_site->authorize( request );
 	request.progress = m_site->host()->progressObserver();
 	return request;
 }
 
-network::NetworkContext::Request ParserSession::requestFor( const js::JSObject& options ) const
+network::NetworkContext::Request ParserSession::requestFor(
+	const js::JSObject& options,
+	std::optional< std::string > referer ) const
 {
 	const auto url { stringProperty( options, "url" ) };
 	if ( !url ) throw std::invalid_argument { "A request requires a url" };
 
-	auto referer { stringProperty( options, "referer" ) };
 	const auto headers { js::requireJS( options.getProperty( "headers" ) ) };
 	return requestFor( *url, std::move( referer ), headers );
 }
@@ -142,7 +147,7 @@ js::JSValueHandle ParserSession::request( js::JSValueHandle options ) const
 	const auto object { objectOf( std::move( options ) ) };
 	const auto& context { object.context() };
 	const bool allow_errors { js::requireJS( object.getProperty( "allowHttpErrors" ) ).toBool() };
-	auto request { requestFor( object ) };
+	auto request { requestFor( object, stringProperty( object, "referer" ) ) };
 	request.preserve_user_agent = js::requireJS( object.getProperty( "preserveUserAgent" ) ).toBool();
 	auto task { requestText( networkOf( context ), std::move( request ), allow_errors ) };
 	return js::startPromise( context, std::move( task ) );
@@ -345,10 +350,22 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	}
 	else
 	{
-		auto request { file.isString() ? requestFor( js::requireJS( file.toString() ), std::nullopt ) :
-		                                 requestFor( objectOf( std::move( file ) ) ) };
-		auto task { submitUrlImport(
-			networkOf( context ), host, { std::move( request ), std::move( name ), std::move( description ) } ) };
+		UrlImport job { {}, std::move( name ), std::move( description ) };
+		if ( file.isString() )
+			job.request = requestFor( js::requireJS( file.toString() ), std::nullopt );
+		else
+		{
+			const auto options { objectOf( std::move( file ) ) };
+			auto referer { stringProperty( options, "referer" ) };
+			const auto option { js::requireJS( options.getProperty( "refererRequired" ) ) };
+			const bool required { option.isUndefined() ? referer.has_value() : option.toBool() };
+			if ( required && !referer ) throw std::invalid_argument { "refererRequired needs a referer URL" };
+
+			job.request = requestFor( options, referer );
+			if ( required ) job.required_referer = std::move( referer );
+		}
+
+		auto task { submitUrlImport( networkOf( context ), host, std::move( job ) ) };
 		return js::startPromise( context, std::move( task ), host );
 	}
 	if ( !blob ) throw std::invalid_argument { "The file has no contents" };

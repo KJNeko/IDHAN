@@ -153,5 +153,8 @@ export interface Session extends DomainContext {
 	import(file: Blob | ImportableFile, metadata: FileImport): Promise<ImportOutcome>;
 
 	/** Resolves when the host accepts the URL for download and import; await status() on the result to wait for the import itself. */
-	import(file: string | FileRequest, metadata: FileImport): Promise<QueuedImport>;
+	import(file: string | (FileRequest & {
+		/** Record the supplied referer by default. Set false to send it without recording it. */
+		refererRequired?: boolean;
+	}), metadata: FileImport): Promise<QueuedImport>;
 }

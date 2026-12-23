@@ -33,7 +33,9 @@ class ParserSession
 		std::string_view url,
 		std::optional< std::string > referer,
 		const js::JSValueHandle& headers = {} ) const;
-	[[nodiscard]] network::NetworkContext::Request requestFor( const js::JSObject& options ) const;
+	[[nodiscard]] network::NetworkContext::Request requestFor(
+		const js::JSObject& options,
+		std::optional< std::string > referer ) const;
 
   public:
 

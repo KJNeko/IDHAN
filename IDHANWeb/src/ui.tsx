@@ -48,16 +48,19 @@ export function Action({
 						   run,
 						   children,
 						   className,
+						   label,
 					   }: {
 	run: () => Promise<unknown>;
 	children: ReactNode;
 	className?: string;
+	label?: string;
 }) {
 	const [status, set] = useState('');
 	return (
 		<span>
 			<button
 				className={className}
+				aria-label={label}
 				disabled={status === '…'}
 				onClick={async () => {
 					set('…');

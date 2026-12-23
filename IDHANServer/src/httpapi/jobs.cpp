@@ -527,6 +527,27 @@ static runtime::Task<> mergeUrlInChunks(
 					std::move( post_bindings ) )
 				.result();
 
+			db::DBBindings referer_bindings {};
+			referer_bindings.bind( survivor );
+			referer_bindings.bind( loser );
+			co_await transaction
+				.query(
+					R"SQL(
+						WITH removed AS (
+						    DELETE FROM url_referers
+						    WHERE target_url_id = $2 OR referer_url_id = $2
+						    RETURNING target_url_id, referer_url_id
+						)
+						INSERT INTO url_referers (target_url_id, referer_url_id)
+						SELECT CASE WHEN target_url_id = $2 THEN $1 ELSE target_url_id END,
+						       CASE WHEN referer_url_id = $2 THEN $1 ELSE referer_url_id END
+						FROM removed
+						WHERE target_url_id <> $1 AND referer_url_id <> $1
+						ON CONFLICT (target_url_id) DO NOTHING
+					)SQL",
+					std::move( referer_bindings ) )
+				.result();
+
 			db::DBBindings delete_url {};
 			delete_url.bind( loser );
 			co_await transaction

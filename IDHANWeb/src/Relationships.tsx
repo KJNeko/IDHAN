@@ -1,4 +1,5 @@
-import {useState} from 'react';
+import {Media} from './Viewer';
+import {useEffect, useRef, useState} from 'react';
 import type {DirectTagRelationships, RelationshipEdit, RelationshipOwner, TagMatch} from '@idhan/client';
 import {message, Status, useArchive, useLoad} from './ui';
 import {SetManager} from './SetManager';
@@ -6,6 +7,7 @@ import './Relationships.css';
 
 type Tag = Pick<TagMatch, 'tag_id' | 'tag_text'>;
 type Choose = (tag: Tag) => void;
+const cycleLabel = 'Cycle · same tag';
 type Links = keyof DirectTagRelationships;
 
 const groups = {
@@ -17,8 +19,71 @@ const groups = {
 	older_siblings: 'Suppressed by',
 } satisfies Record<Links, string>;
 
-function Lookup({domain, choose, label, selected}: {
-	domain?: number; choose: Choose; label: string; selected?: Set<number>;
+function TagPreview({tag, domain, close}: { tag: Tag; domain?: number; close: () => void }) {
+	const {client, open} = useArchive();
+	const end = useRef<HTMLSpanElement>(null);
+	const [ids, setIds] = useState<number[]>([]);
+	const [complete, setComplete] = useState(false);
+	const [error, setError] = useState('');
+
+	useEffect(() => {
+		if (!end.current) return;
+		const controller = new AbortController();
+		const {signal} = controller;
+		const limit = 64;
+		const observer = new IntersectionObserver(async entries => {
+			if (!entries.some(entry => entry.isIntersecting) || signal.aborted) return;
+			observer.disconnect();
+			try {
+				const page = await client.search({
+					tag_ids: [tag.tag_id], tag_domains: domain === undefined ? undefined : [domain],
+					display: 'storage', include_deleted: false, limit, offset: ids.length,
+				}, signal);
+				if (signal.aborted) return;
+				setComplete(page.length < limit);
+				setIds(previous => [...previous, ...page]);
+			} catch (e) {
+				if (!signal.aborted) setError(message(e));
+			}
+		}, {root: end.current.parentElement, rootMargin: '0px 300px'});
+		observer.observe(end.current);
+		return () => {
+			observer.disconnect();
+			controller.abort();
+		};
+	}, [client, domain, tag.tag_id, ids.length]);
+
+	return <section className="rule-preview" aria-label="Tagged records">
+		<div className="rule-heading">
+			<strong title={tag.tag_text}>{tag.tag_text}</strong>
+			<small>{domain === undefined ? 'All domains' : 'Selected domain'} · Stored tags</small>
+			<button aria-label="Close tag preview" onClick={close}>×</button>
+		</div>
+		<div className="rule-strip" tabIndex={0}>
+			{ids.map(id => <button key={id} aria-label={`Open record #${id}`} onClick={() => open(id)}>
+				<Media id={id}/>
+			</button>)}
+			{!complete && !error && <span ref={end} role="status">Loading…</span>}
+			{error && <span role="alert">{error}</span>}
+			{complete && !ids.length && <span role="status">No records with this stored tag.</span>}
+		</div>
+	</section>;
+}
+
+function PreviewButton({tag, preview}: { tag: Tag; preview: Choose }) {
+	const label = 'Preview records tagged ' + tag.tag_text;
+	return <button className="rule-preview-button" aria-label={label} title={label} onClick={() => preview(tag)}>
+		<svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+			 strokeWidth="2" strokeLinecap="round">
+			<circle cx="8" cy="8" r="6"/>
+			<path d="M12.5 12.5L18 18"/>
+		</svg>
+	</button>;
+}
+
+function Lookup({domain, choose, label, selected, blocked, preview}: {
+	preview?: Choose;
+	domain?: number; choose: Choose; label: string; selected?: Set<number>; blocked: Set<number>;
 }) {
 	const {client} = useArchive();
 	const [text, setText] = useState('');
@@ -40,7 +105,7 @@ function Lookup({domain, choose, label, selected}: {
 			   onKeyDown={e => {
 				   if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
 				   const first = data?.find(tag => !selected?.has(tag.tag_id));
-				   if (first) {
+				   if (first && !blocked.has(first.tag_id)) {
 					   choose(first);
 					   e.currentTarget.select();
 				   }
@@ -54,17 +119,26 @@ function Lookup({domain, choose, label, selected}: {
 			{!!data?.length &&
                 <small>{data.length === 100 ? 'Top 100 matches' : 'Matches'} · Higher of stored and displayed
                     counts</small>}
-            <div className="rule-matches">{data?.map(tag =>
-				<button className="match" key={tag.tag_id} aria-pressed={selected?.has(tag.tag_id)}
-						onClick={() => choose(tag)}>
-					{selected?.has(tag.tag_id) && '✓ '}<span
-					title={tag.tag_text}>{tag.tag_text}</span><small>{tag.count.toLocaleString()}</small>
-				</button>)}</div>
+            <div className="rule-matches">{data?.map(tag => {
+				const cycle = blocked.has(tag.tag_id);
+				const match = <button className="match" key={tag.tag_id} aria-pressed={selected?.has(tag.tag_id)}
+									  disabled={cycle} onClick={() => choose(tag)}>
+					{selected?.has(tag.tag_id) && '✓ '}
+					<span title={tag.tag_text}>{tag.tag_text}</span>
+					<small>{cycle ? cycleLabel : tag.count.toLocaleString()}</small>
+				</button>;
+				if (!preview) return match;
+				return <div className="rule-match-row" key={tag.tag_id}>
+					{match}
+					<PreviewButton tag={tag} preview={preview}/>
+				</div>;
+			})}</div>
         </>}
 	</>;
 }
 
-function Inspector({links, choose, remove}: {
+function Inspector({links, choose, remove, blocked}: {
+	blocked: Set<number>;
 	links: DirectTagRelationships; choose: Choose; remove?: (field: Links, tag: Tag) => void;
 }) {
 	const {client} = useArchive();
@@ -105,8 +179,9 @@ function Inspector({links, choose, remove}: {
 				{rows.map(({id}) => {
 					const tag_text = data.get(id) ?? '#' + id;
 					const tag = {tag_id: id, tag_text};
-					const link = <button className="match" key={id} onClick={() => choose(tag)}>
-						{tag_text}<small>#{id}</small>
+					const cycle = blocked.has(id);
+					const link = <button className="match" key={id} disabled={cycle} onClick={() => choose(tag)}>
+						{tag_text}<small>{cycle ? cycleLabel : '#' + id}</small>
 					</button>;
 					if (!remove) return link;
 					return <div className="rule-link" key={id}>
@@ -153,6 +228,7 @@ function Editor({owner, name, mode, rev, saving, setSaving}: EditorProps & {
 	owner: RelationshipOwner; name: string; mode: Mode;
 }) {
 	const {client, search} = useArchive();
+	const [preview, showPreview] = useState<Tag>();
 	const [list, setList] = useState<Tag[]>([]);
 	const [history, navigate] = useState<Tag[]>([]);
 	const [revision, reload] = useState(0);
@@ -169,18 +245,24 @@ function Editor({owner, name, mode, rev, saving, setSaving}: EditorProps & {
 	const selected = new Set(list.map(tag => tag.tag_id));
 	const linked = new Set(data?.[existing]);
 	const pending = list.filter(tag => !linked.has(tag.tag_id));
-	const self = target && selected.has(target.tag_id);
+	const invalid = target && selected.has(target.tag_id);
+	const back = history.at(-2);
+	const backBlocked = back && selected.has(back.tag_id);
 
 	function toggle(tag: Tag) {
+		if (tag.tag_id === target?.tag_id) return;
 		fail('');
 		report('');
 		setList(selected.has(tag.tag_id) ? list.filter(t => t.tag_id !== tag.tag_id) : [...list, tag]);
 	}
 
 	function changeTarget(next: Tag[]) {
+		const nextTarget = next.at(-1);
+		if (nextTarget && selected.has(nextTarget.tag_id)) return;
 		fail('');
 		report('');
 		navigate(next);
+		showPreview(nextTarget);
 	}
 
 	async function write(change: () => Promise<void>) {
@@ -219,7 +301,7 @@ function Editor({owner, name, mode, rev, saving, setSaving}: EditorProps & {
 	}
 
 	async function save() {
-		if (!target || !data || self || !pending.length || saving) return;
+		if (!target || !data || invalid || !pending.length || saving) return;
 		await write(async () => {
 			// Check every source before the single write. The API replaces existing alias targets.
 			if (mode === 'aliases') {
@@ -245,25 +327,28 @@ function Editor({owner, name, mode, rev, saving, setSaving}: EditorProps & {
 				}}>Clear list</button>}
 			</h2>
 			{!!list.length && <div className="rule-list">
-				{list.map(tag => <button key={tag.tag_id} onClick={() => toggle(tag)}
-										 aria-label={'Remove ' + tag.tag_text}>
-					{tag.tag_text}{linked.has(tag.tag_id) && <small>Already linked</small>} ×
-				</button>)}
+				{list.map(tag => <span key={tag.tag_id}>
+					<button aria-label={'Remove ' + tag.tag_text} onClick={() => toggle(tag)}>
+						{tag.tag_text}{linked.has(tag.tag_id) && <small>Already linked</small>} ×
+					</button>
+					<PreviewButton tag={tag} preview={showPreview}/>
+				</span>)}
             </div>}
-			<Lookup domain={id} label={'Find ' + left.toLowerCase()} selected={selected} choose={toggle}/>
+			<Lookup domain={id} label={'Find ' + left.toLowerCase()} selected={selected}
+					blocked={new Set(target ? [target.tag_id] : [])} choose={toggle} preview={showPreview}/>
 		</section>
 		<span className="rule-arrow" aria-hidden="true">→</span>
 		<section className="rule-panel">
 			<h2>{right}</h2>
 			{target ? <>
 				<div className="rule-heading">
-					{history.length > 1 && <button onClick={() => changeTarget(history.slice(0, -1))}>← Back</button>}
-					<strong>{target.tag_text}</strong>
+					{back && <button disabled={backBlocked} title={backBlocked ? cycleLabel : undefined}
+                                     onClick={() => changeTarget(history.slice(0, -1))}>← Back</button>}
+					<button className="rule-target" onClick={() => showPreview(target)}>{target.tag_text}</button>
 					<small>#{target.tag_id}</small>
 					<button onClick={() => changeTarget([])}>Change</button>
 				</div>
-				{self && <p role="alert">Remove {target.tag_text} from the left list to avoid linking it to itself.</p>}
-				<button className="primary rule-save" disabled={!data || !!self || !pending.length || saving}
+				<button className="primary rule-save" disabled={!data || invalid || !pending.length || saving}
 				        onClick={save}>
 					{saving ? 'Saving…' : `Add ${pending.length} ${pending.length === 1 ? 'relationship' : 'relationships'} to ${shared ? 'set ' : ''}${name}`}
 				</button>
@@ -275,10 +360,12 @@ function Editor({owner, name, mode, rev, saving, setSaving}: EditorProps & {
 				</div>
 				<Status error={error} loading={!data}/>
 				{error && <button onClick={() => reload(n => n + 1)}>Retry</button>}
-				{data && <Inspector remove={shared ? remove : undefined} key={key} links={data}
+				{data && <Inspector remove={shared ? remove : undefined} key={key} links={data} blocked={selected}
                                     choose={tag => changeTarget([...history, tag])}/>}
-			</> : <Lookup domain={id} label={'Find a ' + right.toLowerCase()} choose={tag => changeTarget([tag])}/>}
+			</> : <Lookup domain={id} label={'Find a ' + right.toLowerCase()} blocked={selected}
+			              choose={tag => changeTarget([tag])}/>}
 		</section>
+		{preview && <TagPreview key={preview.tag_id} tag={preview} domain={id} close={() => showPreview(undefined)}/>}
 	</>;
 }
 

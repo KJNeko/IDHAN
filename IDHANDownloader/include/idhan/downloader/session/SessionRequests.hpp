@@ -24,6 +24,7 @@ struct UrlImport
 	network::NetworkContext::Request request;
 	std::string filename;
 	Json::Value metadata;
+	std::optional< std::string > required_referer {};
 };
 
 struct TextResponse
