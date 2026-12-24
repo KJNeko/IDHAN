@@ -1376,7 +1376,11 @@ runtime::Task< SearchResults > SearchQuery::query(
 	for ( const auto id : m_namespace_ids )
 		term( "m.tag_id IN (SELECT tag_id FROM tags WHERE namespace_id=" + parameter( id ) + ")", false, false );
 
-	for ( const auto& predicate : buildPredicates() )
+	const auto predicates = buildPredicates();
+	// With only a domain selected, require any mapping in the requested display mode.
+	if ( !tag_domain_ids.empty() && domainFilter.empty() && predicates.empty() ) term( "TRUE", false, false );
+
+	for ( const auto& predicate : predicates )
 	{
 		if ( !predicate.joins.empty() && !joins.contains( predicate.joins ) ) joins += predicate.joins;
 		where += " AND (" + predicate.where + ")";

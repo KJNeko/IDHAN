@@ -232,6 +232,91 @@ static constexpr Rule parentRule { "parent", "parents", "child_id", "parent_id",
 static constexpr Rule aliasRule { "alias", "aliases", "aliased_id", "alias_id", "source_tag_id", "target_tag_id" };
 static constexpr Rule siblingRule { "sibling", "siblings", "older_id", "younger_id", "older_id", "younger_id" };
 
+static http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listRules(
+	db::DBContext& db,
+	http::RequestContext context,
+	bool shared,
+	const Rule& rule )
+{
+	db::DBBindings bindings;
+	if ( shared )
+	{
+		const auto id = context.parameters().scalar< Integer >( "set_id" );
+		if ( !id ) co_return http::Response::error( 400, id.error().message );
+		bindings.bind( *id );
+	}
+	else
+	{
+		const auto id = context.parameters().scalar< TagDomainID >( "domain_id" );
+		if ( !id ) co_return http::Response::error( 400, id.error().message );
+		bindings.bind( *id );
+	}
+
+	auto sql = std::format(
+		R"SQL(
+			SELECT a.tag_id, a.tag_text, b.tag_id, b.tag_text
+			FROM tag_{}_{} r
+			JOIN tags a ON a.tag_id=r.{}
+			JOIN tags b ON b.tag_id=r.{}
+			WHERE r.{}=$1
+			ORDER BY a.tag_text, b.tag_text, a.tag_id, b.tag_id
+		)SQL",
+		shared ? "relationship" : "domain",
+		rule.table,
+		rule.first_column,
+		rule.second_column,
+		shared ? "relationship_set_id" : "tag_domain_id" );
+	const auto rows =
+		co_await db.query( std::move( sql ), std::move( bindings ) ).rows< TagID, std::string, TagID, std::string >();
+
+	std::vector< TagRelationshipPair > pairs;
+	pairs.reserve( rows.size() );
+	for ( const auto& [ src, source, dst, destination ] : rows ) pairs.push_back( { src, source, dst, destination } );
+	co_return http::JsonResponse< std::vector< TagRelationshipPair > > { std::move( pairs ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listDomainTagAliases(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	co_return co_await listRules( db, std::move( context ), false, aliasRule );
+}
+
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listDomainTagParents(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	co_return co_await listRules( db, std::move( context ), false, parentRule );
+}
+
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listDomainTagSiblings(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	co_return co_await listRules( db, std::move( context ), false, siblingRule );
+}
+
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listSetTagAliases(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	co_return co_await listRules( db, std::move( context ), true, aliasRule );
+}
+
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listSetTagParents(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	co_return co_await listRules( db, std::move( context ), true, parentRule );
+}
+
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listSetTagSiblings(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	co_return co_await listRules( db, std::move( context ), true, siblingRule );
+}
+
 static std::string ruleStatement( const Rule& rule, bool shared, bool create )
 {
 	const auto table = std::format( "tag_{}_{}", shared ? "relationship" : "domain", rule.table );

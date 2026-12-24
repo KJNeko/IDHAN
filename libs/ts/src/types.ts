@@ -76,6 +76,13 @@ export type RelationshipEdit =
 	| { kind: 'parents'; pairs: { child_id: TagID; parent_id: TagID }[] }
 	| { kind: 'siblings'; pairs: { older_id: TagID; younger_id: TagID }[] };
 
+export interface TagRelationshipPair {
+	source_id: TagID;
+	source_text: string;
+	target_id: TagID;
+	target_text: string;
+}
+
 export interface DirectTagRelationships {
 	parents: TagID[];
 	children: TagID[];

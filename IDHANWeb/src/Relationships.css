@@ -245,22 +245,49 @@
     background: #0009;
 }
 
-.relationship-dialog textarea {
-    display: block;
-    width: 100%;
-    margin: 5px 0 10px;
-    resize: vertical;
+.pair-label {
+    text-align: center;
 }
 
-.relationship-dialog .rule-matches {
-    max-height: 25dvh;
+.pair-selection {
+    height: 54px;
+    overflow: auto;
+    margin: 3px 0;
+    padding: 3px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+}
+
+.pair-selection button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+}
+
+.pair-selection button span {
+    overflow-wrap: anywhere;
+}
+
+.pair-inputs .rule-matches {
+    height: clamp(72px, 12dvh, 144px);
+    margin-top: 3px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    padding: 4px;
+}
+
+.pair-status {
+    padding: 5px;
+    text-align: center;
 }
 
 .relationship-actions {
     position: sticky;
     bottom: 0;
     background: var(--panel);
-    padding-top: 10px;
+    padding-top: 5px;
     text-align: right;
 }
 
@@ -278,7 +305,8 @@
 }
 
 .pair-table {
-    height: clamp(130px, 26dvh, 300px);
+    height: clamp(112px, 22dvh, 280px);
+    margin-bottom: 5px;
     overflow: auto;
     border: 1px solid var(--line);
     background: var(--bg);
@@ -291,11 +319,11 @@
 .pair-table th {
     position: sticky;
     top: 0;
-    padding: 6px;
+    padding: 3px 5px;
 }
 
 .pair-table :is(th, td):last-child {
-    width: 86px;
+    width: 72px;
     text-align: center;
 }
 
@@ -305,7 +333,7 @@
 
 .pair-table .empty {
     text-align: center;
-    margin-top: 20px;
+    margin-top: 8px;
 }
 
 .pair-inputs {
@@ -316,7 +344,7 @@
 }
 
 .pair-inputs > button {
-    margin-top: 37px;
+    margin-top: 33px;
 }
 
 .pair-inputs section {
@@ -329,6 +357,7 @@
 }
 
 .pair-inputs .rule-unused {
+    margin: 4px 0;
     text-align: left;
     color: var(--muted);
 }
@@ -341,6 +370,93 @@
     min-width: 86px;
 }
 
-.relationship-dialog .rule-heading small {
-    flex: 1 1 220px;
+.rule-browser {
+    grid-column: 1 / -1;
+    padding: 6px;
+}
+
+.rule-browser h2 {
+    min-height: 0;
+    margin: -6px -6px 0;
+    padding: 4px 6px;
+    gap: 8px;
+}
+
+.rule-browser h2 input[type='search'] {
+    width: 60%;
+    min-height: 24px;
+    font-weight: normal;
+}
+
+.pair-summary {
+    margin: 4px 0;
+    gap: 4px;
+}
+
+.pair-summary strong {
+    font-size: inherit;
+    margin-right: auto;
+}
+
+.pair-summary button:last-child {
+    margin-left: 0;
+}
+
+.pair-status p {
+    margin: 2px;
+}
+
+.pair-table .removed-pair td:not(:last-child) {
+    text-decoration: line-through;
+    opacity: .65;
+}
+
+.pair-table button,
+.pair-summary button,
+.pair-selection button {
+    min-height: 22px;
+    padding: 1px 4px;
+}
+
+.pair-table td {
+    padding: 1px 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.rule-inspect {
+    margin-left: auto;
+}
+
+.domain-tabs {
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+}
+
+.domain-rules {
+    grid-column: 1 / -1;
+    min-width: 0;
+}
+
+.domain-columns {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: 8px;
+}
+
+.domain-columns .rule-browser {
+    grid-column: auto;
+}
+
+.domain-columns .rule-unused {
+    display: flex;
+    align-items: start;
+}
+
+@media (max-width: 1050px) {
+    .domain-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }

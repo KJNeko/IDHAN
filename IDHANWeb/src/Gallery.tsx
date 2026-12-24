@@ -1,4 +1,5 @@
-import {memo, useEffect, useMemo, useState} from 'react';
+import {TagLabel, useTagOrder} from './TagColors';
+import {Fragment, memo, useEffect, useMemo, useState} from 'react';
 import type {SearchOptions, SearchSort} from '@idhan/client';
 import {Action, bytes, message, Domain, split, Status, TagEditor, useArchive, useLoad} from './ui';
 import {useGallery} from './useGallery';
@@ -6,6 +7,7 @@ import {Media} from './Viewer';
 
 function Matches({term, choose, domain}: { term: string; choose: (v: string) => void; domain: string }) {
 	const {client} = useArchive();
+	const {compareMatches} = useTagOrder();
 	const {data, error} = useLoad(JSON.stringify([term, domain]), async (s) => {
 		await new Promise((resolve) => setTimeout(resolve, 220));
 		s.throwIfAborted();
@@ -18,10 +20,10 @@ function Matches({term, choose, domain}: { term: string; choose: (v: string) => 
 	return (
 		<section>
 			<Status error={error} loading={!data} empty={!data?.length && 'No matching tags'}/>
-			{data?.map((t) => (
+			{data?.toSorted(compareMatches).map((t) => (
 				<button type="button" className="match" key={t.tag_id} data-tag={t.tag_text} data-tag-id={t.tag_id}
 				        onClick={() => choose(t.tag_text)}>
-					{t.tag_text}
+					<TagLabel text={t.tag_text}/>
 					<small>{t.count.toLocaleString()}</small>
 				</button>
 			))}
@@ -36,10 +38,17 @@ const ResultTags = memo(function ResultTags({counts, query}: {
 	query: string
 }) {
 	const {search} = useArchive();
+	const {compareTags, resultRank} = useTagOrder();
+	const [sort, setSort] = useState('count');
 	const [filter, set] = useState('');
 	const [limit, show] = useState(tagBatchSize);
-	const tags = useMemo(() =>
-		counts?.toSorted((a, b) => b.count - a.count || a.text.localeCompare(b.text)) ?? [], [counts]);
+	const tags = useMemo(() => counts?.toSorted((a, b) => {
+		if (sort === 'a-z') return a.text.localeCompare(b.text);
+		if (sort === 'namespace') {
+			return resultRank(a.text) - resultRank(b.text) || b.count - a.count || a.text.localeCompare(b.text);
+		}
+		return b.count - a.count || compareTags(a.text, b.text);
+	}) ?? [], [counts, sort, compareTags, resultRank]);
 	const term = filter.toLowerCase();
 	const matches = term ? tags.filter(({text}) => text.toLowerCase().includes(term)) : tags;
 	const active = split(query);
@@ -48,6 +57,17 @@ const ResultTags = memo(function ResultTags({counts, query}: {
 			<h3>
 				Result tags <span>{counts ? tags.length : '…'}</span>
 			</h3>
+			<label className="result-tag-sort">
+				Sort by
+				<select value={sort} onChange={e => {
+					setSort(e.target.value);
+					show(tagBatchSize);
+				}}>
+					<option value="count">Count</option>
+					<option value="namespace">Namespace</option>
+					<option value="a-z">A-Z</option>
+				</select>
+			</label>
 			<input
 				type="search"
 				aria-label="Filter result tags"
@@ -70,7 +90,7 @@ const ResultTags = memo(function ResultTags({counts, query}: {
 							search((active.includes(t) ? active.filter((x) => x !== t) : [...active, t]).join(', '))
 						}
 					>
-						<span>{t}</span>
+						<TagLabel text={t}/>
 						<small>{n}</small>
 					</button>
 				))}
@@ -80,6 +100,16 @@ const ResultTags = memo(function ResultTags({counts, query}: {
 			</div>
 		</>
 	);
+});
+
+const RecordTags = memo(function RecordTags({tags}: { tags?: string[] }) {
+	const {compareTags} = useTagOrder();
+	const names = tags?.toSorted(compareTags);
+	return <span className="names" title={names?.join(', ')}>
+		{names?.map((text, index) => (
+			<Fragment key={text}>{index > 0 && ', '}<TagLabel text={text}/></Fragment>
+		))}
+	</span>;
 });
 
 export function Gallery({query, rev, sequence}: {
@@ -371,7 +401,6 @@ export function Gallery({query, rev, sequence}: {
 						<div className={list ? 'records' : 'grid'} style={rowStyle}>
 							{visible.map((id) => {
 								const {file, media, tags, kind} = metadata.get(id) ?? {};
-								const names = list ? tags?.join(', ') : '';
 								const dimensions = media && 'width' in media ? media.width + ' × ' + media.height : '—';
 								return (
 									<article key={id}>
@@ -395,9 +424,7 @@ export function Gallery({query, rev, sequence}: {
 													<span className="dimensions">{dimensions}</span>
 													<span
 														className="modified">{file?.modifiedAt?.toISOString().slice(0, 10) ?? '—'}</span>
-													<span className="names" title={names}>
-														{names}
-													</span>
+													<RecordTags tags={tags}/>
 												</>
 											)}
 										</button>

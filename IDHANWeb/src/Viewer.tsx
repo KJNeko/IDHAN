@@ -1,3 +1,5 @@
+import {TagLabel, useTagOrder} from './TagColors';
+import {tagName} from './tags';
 import {useEffect, useRef, useState} from 'react';
 import type {IDHANRecord, RecordInfo} from '@idhan/client';
 import {Action, bytes, message, Status, TagEditor, useArchive, useLoad} from './ui';
@@ -163,42 +165,50 @@ function Sources({record, done}: { record: IDHANRecord; done: () => void }) {
 	);
 }
 
-function StoredTag({
-					   record,
-					   domain,
-					   label,
-					   id,
-					   done,
-				   }: {
+function StoredTagGroup({record, domain, label, ids, done}: {
 	record: IDHANRecord;
 	domain: number;
 	label: string;
-	id: number;
+	ids: number[];
 	done: () => void;
 }) {
 	const {client, search} = useArchive();
-	const {data, error} = useLoad(String(id), (s) => client.tagInfo(id, s));
-	const name = data ? [data.namespace.text, data.subtag.text].filter(Boolean).join(':') : '#' + id;
-	return (
-		<div className="stored-tag">
-			<button data-tag={data && name} data-tag-id={id} disabled={!data} title={error ?? 'Search this tag'}
-			        onClick={() => search(name)}>
-				{name}
-			</button>
-			<Action
-				className="stored-tag-remove"
-				label={`Remove ${name} from ${label}`}
-				run={async () => {
-					if (confirm('Remove ' + name + ' from ' + label + ' on this record?')) {
-						await record.removeTags(domain, [id]);
-						done();
-					}
-				}}
-			>
-				×
-			</Action>
-		</div>
-	);
+	const {compareTags} = useTagOrder();
+	const {data} = useLoad(JSON.stringify(ids), async signal => {
+		return Promise.all(ids.map(async id => {
+			try {
+				return {id, name: await tagName(client, id, signal), error: undefined};
+			} catch (error) {
+				return {id, name: '#' + id, error: message(error)};
+			}
+		}));
+	});
+
+	if (!data) return <Status loading/>;
+	return <div className="row">
+		{data.toSorted((a, b) => compareTags(a.name, b.name)).map(({id, name, error}) => (
+			<div className="stored-tag" key={id}>
+				<button data-tag={error === undefined ? name : undefined} data-tag-id={id}
+				        disabled={error !== undefined}
+						title={error ?? 'Search this tag'}
+						onClick={() => search(name)}>
+					<TagLabel text={name}/>
+				</button>
+				<Action
+					className="stored-tag-remove"
+					label={`Remove ${name} from ${label}`}
+					run={async () => {
+						if (confirm('Remove ' + name + ' from ' + label + ' on this record?')) {
+							await record.removeTags(domain, [id]);
+							done();
+						}
+					}}
+				>
+					×
+				</Action>
+			</div>
+		))}
+	</div>;
 }
 
 function StoredTags({record, done}: { record: IDHANRecord; done: () => void }) {
@@ -222,12 +232,7 @@ function StoredTags({record, done}: { record: IDHANRecord; done: () => void }) {
 				return (
 					<section className="stored-tags" key={domain}>
 						<h4>{label}</h4>
-						<div className="row">
-							{ids.map((id) => (
-								<StoredTag key={id} domain={domain} label={label} id={id} record={record}
-								           done={reload}/>
-							))}
-						</div>
+						<StoredTagGroup domain={domain} label={label} ids={ids} record={record} done={reload}/>
 					</section>
 				);
 			})}
@@ -332,7 +337,15 @@ function Info({
 }) {
 	const {open, openSubscription, search, refresh} = useArchive();
 	const [copied, set] = useState(false);
+	const {compareTags} = useTagOrder();
 	const {file, media, sha256, tags} = data;
+	const tagDomains = new Map<string, Set<string>>();
+	for (const {text, domain} of tags) {
+		const domains = tagDomains.get(text);
+		if (domains) domains.add(domain);
+		else tagDomains.set(text, new Set([domain]));
+	}
+
 	const fields = [
 		['Format', file?.mimeType ?? file?.extension],
 		['Size', bytes(file?.sizeBytes)],
@@ -411,11 +424,11 @@ function Info({
 					{copied ? 'Copied' : 'Copy hash'}
 				</Action>
 			</div>
-			<h3>Tags ({tags.length})</h3>
+			<h3>Tags ({tagDomains.size})</h3>
 			<div className="row viewer-tags">
-				{tags.map(({text, domain}, i) => (
-					<button data-tag={text} title={domain} key={i} onClick={() => search(text)}>
-						{text}
+				{[...tagDomains].sort(([a], [b]) => compareTags(a, b)).map(([text, domains]) => (
+					<button data-tag={text} title={[...domains].join(', ')} key={text} onClick={() => search(text)}>
+						<TagLabel text={text}/>
 					</button>
 				))}
 			</div>

@@ -145,6 +145,14 @@ struct RelationshipSetInfo
 	bool subscribed; // Legacy wire field for older clients.
 };
 
+struct TagRelationshipPair
+{
+	TagID source_id;
+	std::string source_text;
+	TagID target_id;
+	std::string target_text;
+};
+
 struct RelationshipPreviewQuery
 {
 	[[= http::Minimum { 1 }]] TagDomainID tag_domain_id;
@@ -233,6 +241,54 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addDomainSets( db::DBCon
 [[= http::Output< http::ErrorResponse >{409}]]
 [[= http::Description{"Detach 1–128 set IDs together without deleting rules. Already detached sets are ignored."}]]
 http::HTTPTask< http::JsonResult< TagUpdateResponse > > removeDomainSets( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/domains/{domain_id}/aliases"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< TagDomainID > >{"domain_id"}]]
+[[= http::Description{"List all direct aliases owned by this domain, from alias to final tag."}]]
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listDomainTagAliases( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/domains/{domain_id}/parents"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< TagDomainID > >{"domain_id"}]]
+[[= http::Description{"List all direct parents owned by this domain, from child to parent."}]]
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listDomainTagParents( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/domains/{domain_id}/siblings"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< TagDomainID > >{"domain_id"}]]
+[[= http::Description{"List all direct siblings owned by this domain, from suppressing to suppressed tag."}]]
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listDomainTagSiblings( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/sets/{set_id}/aliases"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< Integer > >{"set_id"}]]
+[[= http::Description{"List all direct aliases owned by this set, from alias to final tag."}]]
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listSetTagAliases( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/sets/{set_id}/parents"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< Integer > >{"set_id"}]]
+[[= http::Description{"List all direct parents owned by this set, from child to parent."}]]
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listSetTagParents( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/tags/relationships/sets/{set_id}/siblings"}]]
+[[= http::Group{"Tags"}]]
+[[= http::Validation< http::validation::PositiveInteger< Integer > >{"set_id"}]]
+[[= http::Description{"List all direct siblings owned by this set, from suppressing to suppressed tag."}]]
+http::HTTPTask< http::JsonResult< std::vector< TagRelationshipPair > > > listSetTagSiblings( db::DBContext& db, http::RequestContext context );
 // clang-format on
 
 // clang-format off

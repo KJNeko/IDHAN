@@ -7,6 +7,7 @@ import {Tags} from './Relationships';
 import {Viewer} from './Viewer';
 import {Tools} from './Tools';
 import {useTagMenu} from './useTagMenu';
+import {TagColors, TagColorsButton} from './TagColors';
 import './style.css';
 
 function App() {
@@ -15,7 +16,7 @@ function App() {
 	const [busy, setBusy] = useState(false);
 	const [show, toggle] = useState(false);
 	useEffect(() => () => client?.close(), [client]);
-	if (client) return <Workspace client={client} exit={() => connect(undefined)}/>;
+	if (client) return <TagColors><Workspace client={client} exit={() => connect(undefined)}/></TagColors>;
 	return (
 		<div className="login">
 			<form
@@ -113,6 +114,7 @@ function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 						</button>
 					))}
 				</nav>
+				<TagColorsButton/>
 				<button onClick={() => reload((r) => r + 1)}>Refresh</button>
 				<button onClick={exit}>Sign out</button>
 			</header>

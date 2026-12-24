@@ -9,7 +9,15 @@ import {metadataBatches} from './internal/recordMetadata.js';
 import type {
 	AutocompleteOptions, ClientOptions, FileImportResult, ImportHistoryOptions, ImportHistoryResponse,
 	DirectTagRelationships, NamedRelationshipSet, RelationshipEdit, RelationshipOwner,
-	RelationshipSet, RelationshipStep, SearchOptions, SearchResult, TagDomain, TagInfo, TagMatch, VersionResponse
+	RelationshipSet,
+	RelationshipStep,
+	SearchOptions,
+	SearchResult,
+	TagDomain,
+	TagInfo,
+	TagMatch,
+	TagRelationshipPair,
+	VersionResponse
 } from './types.js';
 
 const importTimeBatchSize = 10000;
@@ -91,6 +99,12 @@ export class IDHANLibrary {
 		return this.#http.json(path, {signal});
 	}
 
+	public listTagRelationships(owner: RelationshipOwner, kind: 'aliases' | 'parents' | 'siblings',
+								signal?: AbortSignal): Promise<TagRelationshipPair[]> {
+		const scope = owner.set_id === undefined ? `domains/${owner.tag_domain_id}` : `sets/${owner.set_id}`;
+		return this.#http.json(`/tags/relationships/${scope}/${kind}`, {signal});
+	}
+
 	public editRelationships(owner: RelationshipOwner, action: 'create' | 'remove', edit: RelationshipEdit): Promise<void> {
 		return this.#http.update(`/tags/${edit.kind}/${action}` + query(owner), edit.pairs);
 	}
@@ -131,6 +145,12 @@ export class IDHANLibrary {
 
 	public lookupTags(tags: { namespace: string; subtag: string }[], signal?: AbortSignal): Promise<TagID[]> {
 		return this.#http.json('/tags/lookup', jsonBody(tags, signal));
+	}
+
+	public async createTag(tag: { namespace: string; subtag: string }): Promise<TagID> {
+		const [created] = await this.#http.json<{ tag_id: TagID }[]>('/tags/create', jsonBody([tag]));
+		if (!created?.tag_id) throw Error('The server did not return a tag ID.');
+		return created.tag_id;
 	}
 
 	public tagInfo(tag_id: TagID, signal?: AbortSignal): Promise<TagInfo> {

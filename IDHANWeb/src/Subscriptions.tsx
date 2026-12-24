@@ -174,16 +174,63 @@ function Subscription({job, changed, paused, now}: { job: Job; changed: Changed;
 	);
 }
 
-const settings = [
-	['interval_seconds', 'Fallback interval (s)', 60, 31536000],
-	['min_interval_seconds', 'Shortest interval (s)', 60, 31536000],
-	['max_interval_seconds', 'Longest interval (s)', 60, 31536000],
-	['max_running', 'Concurrent runs', 1, 100],
-	['idle_seconds', 'Idle after run (s)', 0, 31536000],
-	['target_files_per_check', 'Target files per check', 1, 2147483647],
-	['death_post_count', 'Minimum posts per period (0 disables)', 0, 2147483647],
-	['death_period_seconds', 'Inactivity period (s)', 86400, 315360000],
+const runSettings = [
+	['idle_seconds', 'Delay between items', 0, 31536000],
+	['max_running', 'Max simultaneous runs', 1, 100],
 ] as const;
+const recheckSettings = [
+	['min_interval_seconds', 'Shortest wait', 60, 31536000],
+	['max_interval_seconds', 'Longest wait', 60, 31536000],
+	['interval_seconds', 'Fallback wait', 60, 31536000],
+	['target_files_per_check', 'Target files per check', 1, 2147483647],
+] as const;
+const inactivitySettings = [
+	['death_post_count', 'Minimum posts', 0, 2147483647],
+	['death_period_seconds', 'Activity window', 86400, 315360000],
+] as const;
+const settings = [...runSettings, ...recheckSettings, ...inactivitySettings];
+type Setting = typeof settings[number];
+
+const durationUnits = [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]] as const;
+
+function durationLabel(seconds: number) {
+	let result = '';
+	for (const [unit, scale] of durationUnits) {
+		const amount = Math.floor(seconds / scale);
+		if (amount) result += amount + unit;
+		seconds %= scale;
+	}
+	return result || '0s';
+}
+
+function parseDuration(input: string) {
+	const text = input.trim().toLowerCase();
+	if (/^\d+$/.test(text)) return Number(text);
+	const parts = /^(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?$/.exec(text);
+	if (!text || !parts) return NaN;
+	return durationUnits.reduce((sum, [, scale], i) => sum + Number(parts[i + 1] ?? 0) * scale, 0);
+}
+
+function SettingInput({setting, value, update}: { setting: Setting; value: number; update: (n: number) => void }) {
+	const [key, label, min, max] = setting;
+	const [draft, setDraft] = useState<string>();
+	return <label className="subscription-setting">{label}
+		{key.endsWith('_seconds') ?
+			<input type="text" spellCheck={false} placeholder="1h1m1s"
+				   title="Use d, h, m and s in order. A number alone means seconds."
+				   value={draft ?? durationLabel(value)} aria-invalid={!Number.isFinite(value)}
+				   onChange={event => {
+					   const text = event.target.value;
+					   setDraft(text);
+					   update(parseDuration(text));
+				   }}
+				   onBlur={() => {
+					   if (Number.isSafeInteger(value)) setDraft(undefined);
+				   }}/> :
+			<input type="number" min={min} max={max} value={Number.isFinite(value) ? value : ''}
+				   onChange={event => update(event.target.valueAsNumber)}/>}
+	</label>;
+}
 
 function CreateGroup({created}: { created: (id: number) => void }) {
 	const {client} = useArchive();
@@ -235,9 +282,28 @@ function GroupEditor({group, changed}: { group: Group; changed: Changed }) {
 	const [change, set] = useState<GroupSettingsChange>({});
 	const generators = useLoad('generators', (signal) => client.subscriptionApi.generators(signal));
 	const sites = generators.data?.find((g) => g.key === group.generator)?.sites ?? [];
+	const delay = change.idle_seconds ?? group.idle_seconds;
+	const minimumPosts = change.death_post_count ?? group.death_post_count;
+
+	function section(title: string, fields: readonly Setting[], help: string) {
+		if (!fields.some(([key]) => group[key] !== undefined)) return null;
+		return <fieldset className={fields.length > 2 ? 'wide-settings' : undefined}>
+			<legend>{title}</legend>
+			<div className="subscription-settings-grid">
+				{fields.map(setting => {
+					const [key] = setting;
+					const value = change[key] ?? group[key];
+					return value !== undefined && <SettingInput key={key} setting={setting} value={value}
+                                                                update={n => set({...change, [key]: n})}/>;
+				})}
+			</div>
+			<small>{help}</small>
+		</fieldset>;
+	}
+
 	return (
-		<div className="subscription-entry">
-			<div className="subscription-fields">
+		<div className="subscription-entry subscription-settings">
+			<div className="subscription-identity">
 				<label>
 					Group name
 					<input value={change.name ?? group.name} onChange={(e) => set({...change, name: e.target.value})}/>
@@ -251,52 +317,55 @@ function GroupEditor({group, changed}: { group: Group; changed: Changed }) {
 						{sites.map((site) => <option key={site} value={site}/>)}
 					</datalist>
 				</label>
-				{settings.map(
-					([key, label, min, max]) =>
-						group[key] !== undefined && (
-							<label key={key}>
-								{label}
-								<input
-									type="number"
-									min={min}
-									max={max}
-									defaultValue={group[key]}
-									onChange={(e) => set({...change, [key]: e.target.valueAsNumber})}
-								/>
-							</label>
-						),
+			</div>
+			<div className="subscription-settings-sections">
+				{section('Between items in this group', runSettings, (delay ?? 0) > 0
+					? 'The delay starts when an item finishes. Set it to 0s to allow parallel checks. Manual checks skip the delay.'
+					: 'With zero wait, items can run together up to the simultaneous run limit.')}
+				{section('Rechecking the same item', recheckSettings,
+					'The posting rate and file target set the wait within these limits. The fallback applies after errors or when the rate is unknown.')}
+				{section('Inactivity', inactivitySettings, minimumPosts === 0
+					? 'Inactivity detection is off. Set a minimum above zero to enable it.'
+					: 'Items below this posting rate become inactive. Set minimum posts to 0 to disable this rule.')}
+			</div>
+			<div className="subscription-settings-actions">
+				<Action
+					className="primary"
+					run={async () => {
+						if (change.name !== undefined && !change.name.trim()) throw Error('Enter a group name.');
+						for (const [key, label, min, max] of settings) {
+							const n = change[key];
+							if (n === undefined) continue;
+							if (key.endsWith('_seconds') && !Number.isFinite(n))
+								throw Error('Enter ' + label.toLowerCase() + ' as a duration such as 1h30m or 1h1m1s.');
+							if (!Number.isInteger(n) || n < min || n > max) {
+								if (key.endsWith('_seconds'))
+									throw Error(label + ' must be between ' + durationLabel(min) + ' and ' + durationLabel(max) + '.');
+								throw Error(label + ' must be an integer from ' + min + ' to ' + max + '.');
+							}
+						}
+						if (
+							(change.min_interval_seconds ?? group.min_interval_seconds ?? 0) >
+							(change.max_interval_seconds ?? group.max_interval_seconds ?? Infinity)
+						)
+							throw Error('Shortest wait cannot exceed longest wait.');
+						if (!Object.keys(change).length) throw Error('No settings have changed.');
+						await client.subscriptionApi.updateGroup(group.id, change);
+						changed('Group settings saved');
+					}}
+				>
+					Save changes
+				</Action>
+				{group.items.some((job) => job.active) ? (
+					<small> Wait for running subscriptions to finish before deleting this group.</small>
+				) : (
+					<Action className="subscription-delete" run={async () => {
+						if (!confirm(`Delete group “${group.name}”, its ${group.items.length} subscriptions and their download sessions? Imported records will be kept.`)) return;
+						await client.subscriptionApi.deleteGroup(group.id);
+						changed('Deleted group ' + group.name);
+					}}>Delete group</Action>
 				)}
 			</div>
-			<Action
-				className="primary"
-				run={async () => {
-					if (change.name !== undefined && !change.name.trim()) throw Error('Enter a group name.');
-					for (const [key, label, min, max] of settings) {
-						const n = change[key];
-						if (n !== undefined && (!Number.isInteger(n) || n < min || n > max))
-							throw Error(label + ' must be an integer from ' + min + ' to ' + max + '.');
-					}
-					if (
-						(change.min_interval_seconds ?? group.min_interval_seconds ?? 0) >
-						(change.max_interval_seconds ?? group.max_interval_seconds ?? Infinity)
-					)
-						throw Error('The shortest interval exceeds the longest.');
-					if (!Object.keys(change).length) throw Error('No settings have changed.');
-					await client.subscriptionApi.updateGroup(group.id, change);
-					changed('Group settings saved');
-				}}
-			>
-				Save changes
-			</Action>
-			{group.items.some((job) => job.active) ? (
-				<small> Wait for running subscriptions to finish before deleting this group.</small>
-			) : (
-				<Action className="subscription-delete" run={async () => {
-					if (!confirm(`Delete group “${group.name}”, its ${group.items.length} subscriptions and their download sessions? Imported records will be kept.`)) return;
-					await client.subscriptionApi.deleteGroup(group.id);
-					changed('Deleted group ' + group.name);
-				}}>Delete group</Action>
-			)}
 		</div>
 	);
 }

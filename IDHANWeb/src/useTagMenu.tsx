@@ -1,3 +1,4 @@
+import {TagLabel} from './TagColors';
 import {Fragment, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode} from 'react';
 import type {RelationshipOwner} from '@idhan/client';
 import {TagRelationshipEdit, TagRelationshipList, type RelationshipKind} from './Relationships';
@@ -6,9 +7,7 @@ import {Status, useArchive, useLoad} from './ui';
 type Target = { id?: number; text: string; x: number; y: number };
 type Scope = 'Sets' | 'Domains';
 type Destination = { owner: RelationshipOwner; name: string };
-type Action = 'Add' | 'Remove';
-
-type Edit = Destination & { action: Action; kind: RelationshipKind };
+type Edit = Destination & { kind: RelationshipKind };
 
 export function useTagMenu(refresh: () => void) {
 	const [target, setTarget] = useState<Target>();
@@ -56,12 +55,9 @@ function Destinations({scope, target, edit}: { scope: Scope; target: Target; edi
 	});
 
 	function actions(entry: Destination) {
-		const items = (['Add', 'Remove'] as const).map(action => {
-			const kinds = (['Alias', 'Parent', 'Sibling'] as const).map(kind => ({
-				label: kind + '…', run: () => edit({...entry, action, kind}),
-			}));
-			return {label: action, submenu: <Panel items={kinds}/>};
-		});
+		const items = (['Alias', 'Parent', 'Sibling'] as const).map(kind => ({
+			label: kind + '…', run: () => edit({...entry, kind}),
+		}));
 		return <Panel items={items} status={
 										<TagRelationshipList text={target.text} tagId={target.id} owner={entry.owner}/>
 									}/>;
@@ -168,7 +164,7 @@ function Panel({items, status, target}: PanelProps & { target?: Target }) {
 					} else return;
 					event.preventDefault();
 				}}>
-		{target && <strong className="selected-tag" title={target.text}>{target.text}</strong>}
+		{target && <strong className="selected-tag" title={target.text}><TagLabel text={target.text}/></strong>}
 		{status}
 		{items.map((item, index) => <button key={index}
 											aria-expanded={'submenu' in item ? active === index : undefined}
