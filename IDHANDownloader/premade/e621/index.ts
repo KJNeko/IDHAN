@@ -172,7 +172,7 @@ export default class E621 {
 			description: "Follow the post's parent and children."
 		}
 	)
-	accessor followSiblings = false;
+	accessor followSiblings = true;
 
 	constructor(private readonly site: DomainContext) {
 		applyOptions(this, site.options);

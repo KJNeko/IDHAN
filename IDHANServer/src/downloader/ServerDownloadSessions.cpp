@@ -745,7 +745,6 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	const auto source { work.parent && !url_import ? Session::Source::follow : Session::Source::root };
 	const auto active { m_active.find( work.session ) };
 	const bool subscription_check { active != m_active.end() && active->second.subscription_check };
-	const bool subscription_session { active != m_active.end() && active->second.subscription };
 	const auto stage { std::make_shared< std::atomic< const char* > >( "routing" ) };
 	std::shared_ptr< DeferredWork > deferred;
 	std::shared_ptr< ParserAuthorization > authorization;
@@ -782,8 +781,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		{ return queueImport( session, id, parent, std::move( child ), std::move( tags ), std::move( url_import ) ); },
 		std::move( work.tags ),
 		subscription_check,
-		!subscription_session,
-		subscription_session ? active->second.subscription : std::nullopt,
+		active == m_active.end() ? std::nullopt : active->second.subscription,
 		[ this ]( SubscriptionID id ) { return subscriptionRecordLinked( id ); },
 		[ stage, progress = std::move( progress ) ]( const std::string_view type, Json::Value data )
 		{

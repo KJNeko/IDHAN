@@ -223,7 +223,6 @@ struct ImportMetadata
 	std::string source_url;
 	std::optional< std::int64_t > posted_us;
 	std::optional< std::int64_t > source_us;
-	bool recommend;
 };
 
 struct SavedImport

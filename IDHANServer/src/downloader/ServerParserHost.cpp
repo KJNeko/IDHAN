@@ -239,7 +239,6 @@ class ServerParserHost final : public ParserHost
 	ServerParserImport m_queue_import;
 	Json::Value m_inherited_tags;
 	bool m_is_subscription;
-	bool m_recommends_subscriptions;
 	std::optional< SubscriptionID > m_subscription;
 	ServerParserRecordLinked m_record_linked;
 	ProgressObserver m_progress;
@@ -266,7 +265,6 @@ class ServerParserHost final : public ParserHost
 		ServerParserImport queue_import,
 		Json::Value inherited_tags,
 		const bool is_subscription,
-		const bool recommends_subscriptions,
 		const std::optional< SubscriptionID > subscription,
 		ServerParserRecordLinked record_linked,
 		ProgressObserver progress,
@@ -279,7 +277,6 @@ class ServerParserHost final : public ParserHost
 	  m_queue_import( std::move( queue_import ) ),
 	  m_inherited_tags( std::move( inherited_tags ) ),
 	  m_is_subscription( is_subscription ),
-	  m_recommends_subscriptions( recommends_subscriptions ),
 	  m_subscription( subscription ),
 	  m_record_linked( std::move( record_linked ) ),
 	  m_progress( std::move( progress ) ),
@@ -569,10 +566,7 @@ static runtime::Task<> applyImportMetadata( db::DBContext& db, const db::ImportM
 			co_await associateUrls( db, data.record, data.metadata, data.source_url, data.posted_us, data.source_us );
 			co_await associateDomainTags( db, data.record, data.metadata[ "tags" ] );
 			co_await associateAnnotations( db, data.record, data.metadata );
-			if ( data.recommend )
-				co_await db::addSubscriptionRecommendations(
-					db, data.record, data.metadata[ "recommendedSubscriptions" ] );
-
+			co_await db::addSubscriptionRecommendations( db, data.record, data.metadata[ "recommendedSubscriptions" ] );
 			co_await db::completeImportMetadata( db, data.id );
 		} );
 }
@@ -621,8 +615,7 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 		.metadata = std::move( metadata ),
 		.source_url = source_url,
 		.posted_us = filesystem::toMicroseconds( posted_at ),
-		.source_us = filesystem::toMicroseconds( source_time ),
-		.recommend = m_recommends_subscriptions
+		.source_us = filesystem::toMicroseconds( source_time )
 	};
 	bool linked {};
 	co_await retryImportWrite(
@@ -673,7 +666,6 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	ServerParserImport queue_import,
 	Json::Value inherited_tags,
 	const bool is_subscription,
-	const bool recommends_subscriptions,
 	const std::optional< SubscriptionID > subscription,
 	ServerParserRecordLinked record_linked,
 	ProgressObserver progress,
@@ -688,7 +680,6 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		std::move( queue_import ),
 		std::move( inherited_tags ),
 		is_subscription,
-		recommends_subscriptions,
 		subscription,
 		std::move( record_linked ),
 		std::move( progress ),

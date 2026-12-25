@@ -995,7 +995,6 @@ runtime::Task< SavedImport > addDownloadSessionRecord(
 	item_bindings.bind( secret( data.source_url ) );
 	item_bindings.bind( data.posted_us );
 	item_bindings.bind( data.source_us );
-	item_bindings.bind( data.recommend );
 	const auto rows {
 		co_await transaction
 			.query(
@@ -1016,8 +1015,8 @@ runtime::Task< SavedImport > addDownloadSessionRecord(
 				    RETURNING record_id
 				)
 				INSERT INTO pending_import_metadata
-				    (session_url_id, record_id, metadata, source_url, posted_us, source_us, recommend)
-				VALUES ($1, $2, $4::json, $5, $6, $7, $8)
+				    (session_url_id, record_id, metadata, source_url, posted_us, source_us)
+				VALUES ($1, $2, $4::json, $5, $6, $7)
 				RETURNING import_id, EXISTS (SELECT 1 FROM linked)
 				)SQL",
 				std::move( item_bindings ) )
@@ -1037,7 +1036,7 @@ runtime::Task< std::vector< ImportMetadata > > pendingImportMetadata( DBContext&
 		co_await db
 			.query(
 				R"SQL(
-				SELECT import_id, record_id, metadata::text, source_url, posted_us, source_us, recommend
+				SELECT import_id, record_id, metadata::text, source_url, posted_us, source_us
 				FROM pending_import_metadata WHERE session_url_id = $1 ORDER BY import_id
 				)SQL",
 				std::move( bindings ) )
@@ -1047,14 +1046,13 @@ runtime::Task< std::vector< ImportMetadata > > pendingImportMetadata( DBContext&
 				std::string,
 				std::string,
 				std::optional< std::int64_t >,
-				std::optional< std::int64_t >,
-				bool >()
+				std::optional< std::int64_t > >()
 	};
 
 	const std::unique_ptr< Json::CharReader > reader { Json::CharReaderBuilder {}.newCharReader() };
 	std::vector< ImportMetadata > pending;
-	for ( const auto& [ id, record, metadata, url, posted, source, recommend ] : rows )
-		pending.push_back( { id, record, parseStoredJson( *reader, metadata ), url, posted, source, recommend } );
+	for ( const auto& [ id, record, metadata, url, posted, source ] : rows )
+		pending.push_back( { id, record, parseStoredJson( *reader, metadata ), url, posted, source } );
 
 	co_return pending;
 }
