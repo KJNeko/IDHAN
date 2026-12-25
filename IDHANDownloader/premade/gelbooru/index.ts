@@ -478,7 +478,7 @@ export default class Gelbooru {
 			description: "Follows source urls found.",
 		}
 	)
-	accessor followSource = false;
+	accessor followSource = true;
 
 	@option(
 		{
