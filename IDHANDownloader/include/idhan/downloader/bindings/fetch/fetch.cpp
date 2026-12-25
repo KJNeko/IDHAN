@@ -11,7 +11,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -31,6 +30,8 @@
 #include "idhan/downloader/bindings/reflect/readOption.hpp"
 #include "idhan/downloader/bindings/url/URLSearchParams.hpp"
 #include "idhan/downloader/handles/JSArray.hpp"
+#include "idhan/downloader/session/ParserSite.hpp"
+#include "idhan/downloader/session/SessionRequests.hpp"
 #include "idhan/io/IOUring.hpp"
 
 namespace idhan::js::fetch
@@ -304,7 +305,7 @@ static std::expected< void, JSException > setBody( NetworkRequest& request, cons
 	return {};
 }
 
-std::expected< network::NetworkContext::Request, JSException > fetchRequest(
+static std::expected< NetworkRequest, JSException > fetchRequest(
 	const JSValueHandle& input,
 	const std::optional< JSValueHandle >& init_value )
 {
@@ -337,10 +338,7 @@ static folly::coro::Task< std::shared_ptr< Response > > sendRequest(
 	std::shared_ptr< network::NetworkContext > fetch_ctx,
 	NetworkRequest request )
 {
-	auto response_e { co_await fetch_ctx->request( std::move( request ) ) };
-	if ( !response_e.has_value() ) throw std::runtime_error { std::move( response_e.error() ) };
-
-	auto& response { response_e.value() };
+	auto response { co_await downloader::sendFollowingRedirects( std::move( fetch_ctx ), std::move( request ) ) };
 	auto result { std::make_shared< Response >() };
 	result->m_body = std::make_shared< ReadableStream >( std::move( response.body ) );
 	result->m_status = static_cast< std::uint16_t >( response.status );
@@ -352,21 +350,19 @@ static folly::coro::Task< std::shared_ptr< Response > > sendRequest(
 	co_return result;
 }
 
-JSValueHandle startFetch( const std::shared_ptr< JSContext >& context, network::NetworkContext::Request request )
-{
-	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
-	request.progress = runtime->progress;
-	auto task { sendRequest( runtime->networkContext(), std::move( request ) ) };
-	return startPromise( context, std::move( task ) );
-}
-
 [[= globalMethod( "fetch" )]] static JSValueHandle fetchPage( JSValueHandle input, std::optional< JSValueHandle > init )
 {
 	const auto& context { input.context() };
 	auto request_e { fetchRequest( input, init ) };
 	if ( !request_e.has_value() ) return completePromise( context, std::unexpected { std::move( request_e.error() ) } );
 
-	return startFetch( context, std::move( *request_e ) );
+	const auto runtime { IDHANJSRuntime::fromContext( context.get() ) };
+	auto& request { *request_e };
+	if ( runtime->site ) runtime->site->authorize( request );
+
+	request.progress = runtime->progress;
+	auto task { sendRequest( runtime->networkContext(), std::move( request ) ) };
+	return startPromise( context, std::move( task ) );
 }
 
 std::expected< void, JSException > installBindings( std::shared_ptr< IDHANJSRuntime > ctx )

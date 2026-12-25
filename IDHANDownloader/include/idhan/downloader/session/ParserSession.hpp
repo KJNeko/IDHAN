@@ -48,12 +48,6 @@ class ParserSession
 
 	ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url );
 
-	[[= js::Method( "request" )]] js::JSValueHandle request( js::JSValueHandle options ) const;
-
-	[[= js::Method( "fetch" )]] js::JSValueHandle fetch(
-		js::JSValueHandle input,
-		std::optional< js::JSValueHandle > init ) const;
-
 	[[= js::Method( "delay" )]] folly::coro::Task<> delay( std::int64_t milliseconds ) const;
 
 	[[= js::Method( "queueFollow" )]] js::JSValueHandle queueFollow( js::JSValueHandle options ) const;

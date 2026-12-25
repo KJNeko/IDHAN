@@ -9,11 +9,11 @@
 #include <format>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "ParserHost.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
-#include "idhan/downloader/bindings/fetch/BufferedResponse.hpp"
 #include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/io/IOUring.hpp"
@@ -25,6 +25,9 @@ using Network = network::NetworkContext;
 
 static constexpr std::array< long, 5 > redirect_statuses { { 301, 302, 303, 307, 308 } };
 static constexpr unsigned max_redirects { 10 };
+static constexpr std::array< std::string_view, 5 > body_headers {
+	{ "Content-Type", "Content-Length", "Content-Encoding", "Content-Language", "Content-Location" }
+};
 
 void addHeader( Network::Request& request, std::string name, std::string value )
 {
@@ -39,7 +42,22 @@ void addHeader( Network::Request& request, std::string name, std::string value )
 	request.headers.emplace_back( std::move( name ), std::move( value ) );
 }
 
-static folly::coro::Task< Network::Response > sendFollowingRedirects(
+static void redirectAsGet( Network::Request& request )
+{
+	request.method = "GET";
+	request.body.clear();
+	std::erase_if(
+		request.headers,
+		[]( const auto& header )
+		{
+			return std::ranges::any_of(
+				body_headers,
+				[ &header ]( const std::string_view name )
+				{ return network::equalsIgnoreCase( header.first, name ); } );
+		} );
+}
+
+folly::coro::Task< Network::Response > sendFollowingRedirects(
 	std::shared_ptr< Network > network,
 	Network::Request request )
 {
@@ -66,40 +84,31 @@ static folly::coro::Task< Network::Response > sendFollowingRedirects(
 		const auto target { parseHttpUrl( location->second, &current, "HTTP redirect target" ) };
 		if ( current.get_origin() != target.get_origin() ) request.headers.clear();
 
+		const bool posted { request.method == "POST" && ( response.status == 301 || response.status == 302 ) };
+		const bool see_other { response.status == 303 && request.method != "GET" && request.method != "HEAD" };
+		if ( posted || see_other ) redirectAsGet( request );
+
 		request.url = target.get_href();
 	}
 }
 
-static folly::coro::Task< Network::Response > receive(
-	std::shared_ptr< Network > network,
-	Network::Request request,
-	const bool allow_errors )
+static folly::coro::Task< Network::Response > receive( std::shared_ptr< Network > network, Network::Request request )
 {
 	const auto method { request.method };
 	auto response { co_await sendFollowingRedirects( std::move( network ), std::move( request ) ) };
 
 	const bool successful { response.status >= 200 && response.status < 300 };
-	if ( successful || allow_errors ) co_return response;
+	if ( successful ) co_return response;
 
 	response.body->cancel();
 	throw std::runtime_error { std::format( "{} {} returned HTTP {}", method, response.url, response.status ) };
-}
-
-folly::coro::Task< TextResponse > requestText(
-	std::shared_ptr< network::NetworkContext > network,
-	Network::Request request,
-	const bool allow_errors )
-{
-	auto response { co_await receive( std::move( network ), std::move( request ), allow_errors ) };
-	auto text { co_await js::fetch::readResponseText( response.body ) };
-	co_return TextResponse { std::move( response ), std::move( text ) };
 }
 
 folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	std::shared_ptr< network::NetworkContext > network,
 	Network::Request request )
 {
-	const auto response { co_await receive( std::move( network ), std::move( request ), false ) };
+	const auto response { co_await receive( std::move( network ), std::move( request ) ) };
 	co_return co_await response.body->takeBlob( std::string {} );
 }
 
@@ -154,7 +163,7 @@ folly::coro::Task<> importUrl(
 	job.request.progress = host->progressObserver();
 	job.request.file_download = true;
 	const auto response { co_await folly::coro::co_withCancellation(
-		cancellation, receive( std::move( network ), std::move( job.request ), false ) ) };
+		cancellation, receive( std::move( network ), std::move( job.request ) ) ) };
 	auto blob { co_await folly::coro::co_withCancellation(
 		std::move( cancellation ), response.body->takeBlob( std::string {} ) ) };
 

@@ -1,4 +1,3 @@
-import type {Session} from "../packages/sdk/session.js";
 import * as v from "../packages/sdk/validation.js";
 
 const imageOrigin = "https://i.pximg.net";
@@ -26,23 +25,20 @@ export class PixivHttpError extends Error {
 }
 
 async function request<T>(
-	session: Session,
 	url: URL,
 	referer: URL,
 	label: string,
 	decode: v.Decoder<T>,
 ): Promise<T> {
-	const response = await session.request({
-		url: url.href,
-		referer: referer.href,
-		responseType: "text",
-		allowHttpErrors: true,
-	});
+	const response = await fetch(url, {headers: {Referer: referer.href}});
 
 	// The downloader retries using Retry-After before the parser sees a final 429.
-	if (response.status < 200 || response.status >= 300) throw new PixivHttpError(label, response.status);
+	if (!response.ok) {
+		await response.body?.cancel();
+		throw new PixivHttpError(label, response.status);
+	}
 
-	const result = v.parseJson(response, v.object, label);
+	const result = await v.parseJson(response, v.object, label);
 	const error = v.boolean(result.error, `${label}.error`);
 	const message = v.nullish(result.message, v.string, `${label}.message`);
 	if (error) throw new Error(`${label} rejected the request: ${message ?? "unknown error"}`);
@@ -56,9 +52,9 @@ function artworkIds(value: unknown, label: string): string[] {
 	return Object.keys(v.object(value, label)).map(id => v.decimalId(id, "Artwork ID"));
 }
 
-export function fetchArtistArtworkIds(session: Session, artistId: string, referer: URL): Promise<string[]> {
+export function fetchArtistArtworkIds(artistId: string, referer: URL): Promise<string[]> {
 	const url = new URL(`/ajax/user/${artistId}/profile/all`, referer);
-	return request(session, url, referer, "Pixiv artist API", (value, label) => {
+	return request(url, referer, "Pixiv artist API", (value, label) => {
 		const body = v.object(value, label);
 		const illustrations = artworkIds(body.illusts, `${label}.illusts`);
 		const manga = artworkIds(body.manga, `${label}.manga`);
@@ -145,16 +141,16 @@ export function checkArtworkId(artwork: Artwork, id: string): Artwork {
 	return artwork;
 }
 
-export function fetchDirectArtwork(session: Session, id: string, referer: URL): Promise<Artwork> {
+export function fetchDirectArtwork(id: string, referer: URL): Promise<Artwork> {
 	const url = new URL("/touch/ajax/illust/details", referer);
 	url.searchParams.set("illust_id", id);
-	return request(session, url, referer, "Pixiv artwork API", (value, label) =>
+	return request(url, referer, "Pixiv artwork API", (value, label) =>
 		checkArtworkId(decodeDirectArtwork(value, label), id));
 }
 
-export function fetchArtworkDetails(session: Session, id: string, referer: URL): Promise<Artwork> {
+export function fetchArtworkDetails(id: string, referer: URL): Promise<Artwork> {
 	const url = new URL(`/ajax/illust/${id}`, referer);
-	return request(session, url, referer, "Pixiv artwork API", (value, label) => {
+	return request(url, referer, "Pixiv artwork API", (value, label) => {
 		const body = v.object(value, label);
 		if (isMasked(body)) throw new Error(`Pixiv artwork ${id} is restricted`);
 		return checkArtworkId(decodeWebArtwork(body), id);
@@ -180,9 +176,9 @@ export function availableOriginal(value: string | null): URL | undefined {
 	}
 }
 
-export function fetchArtworkPages(session: Session, artwork: Artwork, referer: URL): Promise<URL[]> {
+export function fetchArtworkPages(artwork: Artwork, referer: URL): Promise<URL[]> {
 	const url = new URL(`/ajax/illust/${artwork.id}/pages`, referer);
-	return request(session, url, referer, "Pixiv artwork pages API", (value, label) => {
+	return request(url, referer, "Pixiv artwork pages API", (value, label) => {
 		const files = v.array(value, (page, path) => {
 			const urls = v.object(v.object(page, path).urls, `${path}.urls`);
 			return originalUrl(urls.original, `${path}.urls.original`);
@@ -195,9 +191,9 @@ export function fetchArtworkPages(session: Session, artwork: Artwork, referer: U
 	});
 }
 
-export function fetchUgoiraFile(session: Session, id: string, referer: URL): Promise<URL> {
+export function fetchUgoiraFile(id: string, referer: URL): Promise<URL> {
 	const url = new URL(`/ajax/illust/${id}/ugoira_meta`, referer);
-	return request(session, url, referer, "Pixiv ugoira API", (value, label) => {
+	return request(url, referer, "Pixiv ugoira API", (value, label) => {
 		const body = v.object(value, label);
 		const file = new URL(v.nonempty(body.originalSrc, `${label}.originalSrc`));
 		if (!isPixivFile(file, "/img-zip-ugoira/") || !file.pathname.endsWith(".zip")) {

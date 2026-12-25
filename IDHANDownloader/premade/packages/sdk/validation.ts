@@ -1,4 +1,4 @@
-import type {FileImport, RequestOptions, Session, TextResponse} from "./session.js";
+import type {FileImport} from "./session.js";
 
 export type Decoder<T> = (value: unknown, label: string) => T;
 
@@ -140,43 +140,49 @@ export function postFileUrls(post: URL, file: URL): FileImport["urls"] {
 	];
 }
 
+/** Rejects HTTP errors. An unread body holds its host's connection slot, so it is canceled first. */
+export async function requireOk(response: Response, description: string): Promise<void> {
+	if (response.ok) return;
+
+	await response.body?.cancel();
+	throw new Error(`${description} returned HTTP ${response.status}`);
+}
+
 /** Keep status and parsing failures visible before reading the untrusted API payload. */
-export function jsonBody(
-	response: TextResponse,
+export async function jsonBody(
+	response: Response,
 	description: string,
 	emptyBody = `${description} returned an empty body`
-): unknown {
-	if (response.status < 200 || response.status >= 300) {
-		throw new Error(`${description} returned HTTP ${response.status}`);
-	}
+): Promise<unknown> {
+	await requireOk(response, description);
 
-
-	if (response.body.trim() === "") {
+	const body = await response.text();
+	if (body.trim() === "") {
 		throw new Error(emptyBody);
 	}
 
 	try {
-		return JSON.parse(response.body);
+		return JSON.parse(body);
 	} catch {
 		throw new Error(`${description} returned invalid JSON`);
 	}
 }
 
-export function parseJson<T>(
-	response: TextResponse,
+export async function parseJson<T>(
+	response: Response,
 	decode: Decoder<T>,
 	description: string
-): T {
-	return decode(jsonBody(response, description), description);
+): Promise<T> {
+	return decode(await jsonBody(response, description), description);
 }
 
-export async function requestJson<T>(
-	session: Session,
-	options: RequestOptions,
+export async function fetchJson<T>(
+	url: URL,
+	init: RequestInit,
 	decode: Decoder<T>,
 	description: string,
 ): Promise<T> {
-	return parseJson(await session.request(options), decode, description);
+	return parseJson(await fetch(url, init), decode, description);
 }
 
 /** Converts a source publication date to the import contract's Unix seconds. */

@@ -18,25 +18,10 @@ export interface QueuedImport {
 	status(): Promise<ImportStatus>;
 }
 
-export interface RequestOptions extends FileRequest {
-	responseType: "text";
-	/** Return HTTP error responses to the caller, including a discovery probe's expected 404. */
-	allowHttpErrors?: boolean;
-	/** Prefer the supplied User-Agent for APIs that require a specific client identity. */
-	preserveUserAgent?: boolean;
-}
-
 export type MetadataValue = string | number | boolean | null
 	| readonly MetadataValue[] | {
 	readonly [name: string]: MetadataValue
 };
-
-export interface TextResponse {
-	url: string;
-	status: number;
-	headers: Readonly<Record<string, string>>;
-	body: string;
-}
 
 /** A subscription to suggest for this file's creator, e.g. {generator: "search", params: {tags: "artist_name"}}. */
 export interface SubscriptionRecommendation {
@@ -145,11 +130,6 @@ export interface Session extends DomainContext {
 
 	/** What the database knows about the URL, regardless of which session found it. */
 	urlInfo(url: string): Promise<UrlState>;
-
-	request(options: RequestOptions): Promise<TextResponse>;
-
-	/** Uses this invocation's host even when called by a retained parser method. */
-	fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 
 	delay(milliseconds: number): Promise<void>;
 

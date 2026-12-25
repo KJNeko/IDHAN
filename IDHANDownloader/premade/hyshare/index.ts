@@ -119,13 +119,8 @@ export default class HyShare {
 		session: Session
 	): Promise<void> {
 		const id = v.nonempty(input.params.id, "Gallery ID");
-		const response = await session.request(
-			{
-				url: new URL(`/gallery/${encodeURIComponent(id)}/data.json`, input.domain).href,
-				responseType: "text",
-			}
-		);
-		const hashes = v.parseJson(response, decodeGallery, "HyShare gallery API");
+		const response = await fetch(new URL(`/gallery/${encodeURIComponent(id)}/data.json`, input.domain));
+		const hashes = await v.parseJson(response, decodeGallery, "HyShare gallery API");
 
 		for (const hash of hashes) {
 			await session.queueFollow(
@@ -137,25 +132,19 @@ export default class HyShare {
 	}
 
 	@discovery("hyshare")
-	async discover(input: DiscoveryInput, session: Session): Promise<DiscoveryResult | null> {
+	async discover(input: DiscoveryInput): Promise<DiscoveryResult | null> {
 		const candidate = new URL(input.url);
 
 		if (candidate.protocol !== "http:" && candidate.protocol !== "https:") {
 			return null;
 		}
 
-		const response = await session.request(
-			{
-				url: new URL("/", candidate).href,
-				responseType: "text",
-				allowHttpErrors: true,
-			}
-		);
+		const response = await fetch(new URL("/", candidate));
 
 		// Footer contains the project github link
 		const footerLinkPattern = /href\s*=\s*["']https:\/\/github\.com\/floogulinc\/hyshare\/?["']/i;
 
-		if (!footerLinkPattern.test(response.body)) {
+		if (!footerLinkPattern.test(await response.text())) {
 			return null;
 		}
 
@@ -168,13 +157,8 @@ export default class HyShare {
 		session: Session
 	): Promise<void> {
 		const expected = hash(input.params.hash, "File hash");
-		const response = await session.request(
-			{
-				url: new URL(`/view/${expected}/data.json`, input.domain).href,
-				responseType: "text",
-			}
-		);
-		const found = v.parseJson(response, decodePost, "HyShare post API");
+		const response = await fetch(new URL(`/view/${expected}/data.json`, input.domain));
+		const found = await v.parseJson(response, decodePost, "HyShare post API");
 
 		if (found.hash !== expected) {
 			throw new Error(`HyShare returned hash ${found.hash} instead of ${expected}`);

@@ -206,13 +206,9 @@ export default class Pawchive {
 			const url = new URL(`/api/v1${path}`, site);
 			url.searchParams.set("o", String(offset));
 
-			const ids = await v.requestJson(
-				session,
-				{
-					url: url.href,
-					responseType: "text",
-					referer: new URL(path, site).href,
-				},
+			const ids = await v.fetchJson(
+				url,
+				{headers: {Referer: new URL(path, site).href}},
 				decodeCreators,
 				"Pawchive creator API"
 			);
@@ -243,13 +239,9 @@ export default class Pawchive {
 		session: Session
 	): Promise<void> {
 		const source = postUrl(new URL(input.domain), input.params);
-		const found = await v.requestJson(
-			session,
-			{
-				url: new URL(`/api/v1${source.pathname}`, source).href,
-				responseType: "text",
-				referer: source.href,
-			},
+		const found = await v.fetchJson(
+			new URL(`/api/v1${source.pathname}`, source),
+			{headers: {Referer: source.href}},
 			decodePost,
 			"Pawchive post API"
 		);

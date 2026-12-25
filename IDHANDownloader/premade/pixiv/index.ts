@@ -127,13 +127,13 @@ function artworkPage(id: string, site: string): URL {
 	return new URL(`/artworks/${id}`, site);
 }
 
-async function artworkFiles(artwork: Artwork, source: URL, session: Session): Promise<URL[]> {
+async function artworkFiles(artwork: Artwork, source: URL): Promise<URL[]> {
 	if (artwork.animated) {
-		return [await fetchUgoiraFile(session, artwork.id, source)];
+		return [await fetchUgoiraFile(artwork.id, source)];
 	}
 	const original = artwork.pageCount === 1 ? availableOriginal(artwork.original) : undefined;
 	if (original) return [original];
-	return fetchArtworkPages(session, artwork, source);
+	return fetchArtworkPages(artwork, source);
 }
 
 @parser(
@@ -175,7 +175,7 @@ export default class Pixiv {
 
 		let ids: string[];
 		try {
-			ids = await fetchArtistArtworkIds(session, artistId, source);
+			ids = await fetchArtistArtworkIds(artistId, source);
 		} catch (error) {
 			if (session.subscription && error instanceof PixivHttpError && error.status === 404) {
 				throw session.subscription.dead(`Pixiv artist ${artistId} profile returned HTTP 404`);
@@ -205,12 +205,12 @@ export default class Pixiv {
 
 		let artwork: Artwork;
 		try {
-			artwork = await fetchDirectArtwork(session, id, source);
+			artwork = await fetchDirectArtwork(id, source);
 		} catch (error) {
 			if (error instanceof PixivHttpError && error.status === 429) throw error;
-			artwork = await fetchArtworkDetails(session, id, source);
+			artwork = await fetchArtworkDetails(id, source);
 		}
-		const files = await artworkFiles(artwork, source, session);
+		const files = await artworkFiles(artwork, source);
 		await this.importArtwork(artwork, source, session, files);
 	}
 

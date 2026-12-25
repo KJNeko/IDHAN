@@ -27,18 +27,11 @@ struct UrlImport
 	std::optional< std::string > required_referer {};
 };
 
-struct TextResponse
-{
-	network::NetworkContext::Response response;
-	std::string text;
-};
-
 void addHeader( network::NetworkContext::Request& request, std::string name, std::string value );
 
-[[nodiscard]] folly::coro::Task< TextResponse > requestText(
+[[nodiscard]] folly::coro::Task< network::NetworkContext::Response > sendFollowingRedirects(
 	std::shared_ptr< network::NetworkContext > network,
-	network::NetworkContext::Request request,
-	bool allow_errors );
+	network::NetworkContext::Request request );
 
 [[nodiscard]] folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	std::shared_ptr< network::NetworkContext > network,

@@ -206,6 +206,7 @@ void ParserDispatcher::construct(
 	const auto context { runtime->sharedContext() };
 	runtime->enter();
 	site.native = std::make_shared< ParserSite >( m_host, m_manifest.m_id, domain );
+	runtime->site = site.native;
 	const auto object { objectOf( wrapNative( context, site.native ) ) };
 	js::requireJS( object.defineProperty( "domain", stringValue( context, domain.get_origin() ), read_only_flags ) );
 	js::requireJS( object.defineProperty( "options", jsonToJS( context, options ), read_only_flags ) );

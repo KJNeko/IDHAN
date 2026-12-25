@@ -1,6 +1,5 @@
 #include "ParserSession.hpp"
 
-#include <folly/String.h>
 #include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/Sleep.h>
 
@@ -24,7 +23,6 @@
 #include "idhan/downloader/bindings/fetch/fetch.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
-#include "idhan/downloader/bindings/promise/completePromise.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
 #include "idhan/downloader/bindings/reflect/readOption.hpp"
@@ -38,26 +36,6 @@ static constexpr std::int64_t longest_delay_milliseconds { 300000 };
 static std::shared_ptr< network::NetworkContext > networkOf( const std::shared_ptr< JSContext >& context )
 {
 	return js::IDHANJSRuntime::fromContext( context.get() )->networkContext();
-}
-
-static JSValue convertFromNative( JSContext* ctx, TextResponse&& result )
-{
-	const auto context { js::IDHANJSRuntime::fromContext( ctx )->sharedContext() };
-	const auto object { js::requireJS( js::JSObject::create( context ) ) };
-	const auto headers { js::requireJS( js::JSObject::create( context ) ) };
-	for ( const auto& [ name, value ] : result.response.headers )
-	{
-		std::string key { name };
-		folly::toLowerAscii( key );
-		js::requireJS( headers.defineProperty( key.c_str(), stringValue( context, value ) ) );
-	}
-
-	js::requireJS( object.defineProperty( "headers", headers ) );
-	js::requireJS(
-		object.defineProperty( "status", js::JSValueHandle { context, JS_NewInt64( ctx, result.response.status ) } ) );
-	js::requireJS( object.defineProperty( "url", stringValue( context, result.response.url ) ) );
-	js::requireJS( object.defineProperty( "body", stringValue( context, result.text ) ) );
-	return object.dupValue();
 }
 
 static JSValue convertFromNative( JSContext* ctx, ImportOutcome&& outcome )
@@ -140,30 +118,6 @@ network::NetworkContext::Request ParserSession::requestFor(
 
 	const auto headers { js::requireJS( options.getProperty( "headers" ) ) };
 	return requestFor( *url, std::move( referer ), headers );
-}
-
-js::JSValueHandle ParserSession::request( js::JSValueHandle options ) const
-{
-	const auto object { objectOf( std::move( options ) ) };
-	const auto& context { object.context() };
-	const bool allow_errors { js::requireJS( object.getProperty( "allowHttpErrors" ) ).toBool() };
-	auto request { requestFor( object, stringProperty( object, "referer" ) ) };
-	request.preserve_user_agent = js::requireJS( object.getProperty( "preserveUserAgent" ) ).toBool();
-	auto task { requestText( networkOf( context ), std::move( request ), allow_errors ) };
-	return js::startPromise( context, std::move( task ) );
-}
-
-js::JSValueHandle ParserSession::fetch( js::JSValueHandle input, std::optional< js::JSValueHandle > init ) const
-{
-	const auto& context { input.context() };
-	auto request_e { js::fetch::fetchRequest( input, init ) };
-	if ( !request_e.has_value() )
-		return js::completePromise( context, std::unexpected { std::move( request_e.error() ) } );
-
-	auto& request { *request_e };
-	request.url = parseHttpUrl( request.url, &m_url, "parser fetch URL" ).get_href();
-	m_site->authorize( request );
-	return js::fetch::startFetch( context, std::move( request ) );
 }
 
 folly::coro::Task<> ParserSession::delay( const std::int64_t milliseconds ) const

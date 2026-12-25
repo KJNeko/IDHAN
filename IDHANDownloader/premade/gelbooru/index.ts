@@ -238,7 +238,7 @@ interface Notes {
 	notes: { note?: Note[] };
 }
 
-async function fetchAnnotations(context: Session, site: URL, auth: Credentials, id: string): Promise<Annotation[]> {
+async function fetchAnnotations(site: URL, auth: Credentials, id: string): Promise<Annotation[]> {
 	// this API only retardedly gives XML. Not json.
 	const url = new URL("/index.php", site);
 	//https://gelbooru.com/index.php?page=dapi&s=note&q=index&api_key=<REDACT>&user_id=<REDACT>&post_id=15557316&json=1
@@ -251,17 +251,15 @@ async function fetchAnnotations(context: Session, site: URL, auth: Credentials, 
 		user_id: auth.userId
 	}).toString();
 
-	const note_xml = await context.request({
-		url: url.href,
-		responseType: "text",
-	});
+	const response = await fetch(url);
+	await validation.requireOk(response, "Gelbooru note API");
 
 	const parser = new XMLParser({
 		ignoreAttributes: false,
 		attributeNamePrefix: "",
 		isArray: name => name === "note",
 	});
-	const result = parser.parse(note_xml.body) as Notes;
+	const result = parser.parse(await response.text()) as Notes;
 	const notes = result.notes.note ?? [];
 
 	return notes.map((note): Annotation => ({
@@ -273,10 +271,9 @@ async function fetchAnnotations(context: Session, site: URL, auth: Credentials, 
 	}));
 }
 
-function requestApi(context: Session, site: URL, auth: Credentials, member: "post", params: ApiParams): Promise<Post[]>;
-function requestApi(context: Session, site: URL, auth: Credentials, member: "tag", params: ApiParams): Promise<Tag[]>;
+function requestApi(site: URL, auth: Credentials, member: "post", params: ApiParams): Promise<Post[]>;
+function requestApi(site: URL, auth: Credentials, member: "tag", params: ApiParams): Promise<Tag[]>;
 async function requestApi(
-	context: Session,
 	site: URL,
 	auth: Credentials,
 	member: "post" | "tag",
@@ -284,15 +281,8 @@ async function requestApi(
 ): Promise<Post[] | Tag[]> {
 	const url = apiUrl(site, auth, member, params);
 	const description = `Gelbooru ${member} API`;
-	const response = await context.request(
-		{
-			url: url.href,
-			responseType: "text",
-		}
-	);
-
-	const body = validation.jsonBody(
-		response,
+	const body = await validation.jsonBody(
+		await fetch(url),
 		description,
 		`${description} returned an empty body; check the API key and user ID.`
 	);
@@ -384,7 +374,6 @@ async function tagTypes(
 
 	for (let index = 0; index < missing.length; index += TAG_BATCH_SIZE) {
 		const tags = await requestApi(
-			context,
 			site,
 			auth,
 			"tag",
@@ -466,7 +455,7 @@ async function importPosts(
 				tags: {
 					[parserId]: namespacedTags(post, types)
 				},
-				annotations: await fetchAnnotations(context, site, auth, id),
+				annotations: await fetchAnnotations(site, auth, id),
 				metadata: {
 					site: "gelbooru",
 					host: site.hostname,
@@ -555,7 +544,6 @@ export default class Gelbooru {
 
 		for (let page = 0; ; ++page) {
 			const posts = await requestApi(
-				session,
 				site,
 				auth,
 				"post",
@@ -604,7 +592,7 @@ export default class Gelbooru {
 
 		const site = new URL(input.domain);
 		const auth = credentials(session);
-		const posts = await requestApi(session, site, auth, "post", {id});
+		const posts = await requestApi(site, auth, "post", {id});
 
 		if (posts.length === 0) {
 			throw new Error(`Gelbooru has no post ${id}`);

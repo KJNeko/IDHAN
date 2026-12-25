@@ -238,13 +238,9 @@ export default class E621 {
 		let previousLastId: string | null = null;
 
 		while (true) {
-			const ids = await v.requestJson(
-				session,
-				{
-					url: url.href,
-					responseType: "text",
-					referer: input.url ?? source.href,
-				},
+			const ids = await v.fetchJson(
+				url,
+				{headers: {Referer: input.url ?? source.href}},
 				decodeGallery,
 				"e621 gallery API"
 			);
@@ -296,9 +292,9 @@ export default class E621 {
 		const lookup = new URL("/posts.json", site);
 		lookup.searchParams.set("md5", input.params.md5.toLowerCase());
 
-		const id = await v.requestJson(
-			session,
-			{url: lookup.href, responseType: "text", referer: site.href},
+		const id = await v.fetchJson(
+			lookup,
+			{headers: {Referer: site.href}},
 			(value, label) => v.decimalId(v.object(value, label).id, `${label}.id`),
 			"e621 preview post lookup"
 		);
@@ -318,13 +314,9 @@ export default class E621 {
 		const api = new URL(`/posts/${id}.json`, site);
 		api.searchParams.set("mode", "extended");
 
-		const found = await v.requestJson(
-			session,
-			{
-				url: api.href,
-				responseType: "text",
-				referer: source.href,
-			},
+		const found = await v.fetchJson(
+			api,
+			{headers: {Referer: source.href}},
 			decodePost,
 			"e621 post API"
 		);

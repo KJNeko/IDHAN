@@ -58,7 +58,7 @@ const CHUNK_ATTEMPTS = 5;
 /** MEGAJS's global API and retry timers retain the realm of the first invocation. */
 class SessionAPI extends API {
 	constructor(private readonly session: Session) {
-		super(false, {fetch: session.fetch.bind(session)});
+		super(false, {fetch: (input, init) => fetch(input, init)});
 	}
 
 	override request(command: Record<string, unknown>, callback?: APICallback): Promise<unknown> {
