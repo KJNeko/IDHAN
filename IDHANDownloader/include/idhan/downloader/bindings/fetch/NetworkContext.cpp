@@ -54,6 +54,7 @@ static constexpr long too_many_requests { 429 };
 static constexpr std::chrono::seconds first_backoff { 1 };
 static constexpr std::chrono::seconds longest_backoff { 60 };
 static constexpr std::chrono::seconds longest_retry_after { std::chrono::years { 1 } };
+static constexpr unsigned max_timeout_retries { 3 };
 static constexpr std::chrono::seconds lane_linger { 60 };
 
 static std::int64_t curlMilliseconds( CURL* easy, const CURLINFO info )
@@ -210,6 +211,7 @@ struct NetworkContext::Transfer
 	bool retry_rate_limit {};
 	std::vector< HostLaneRetry > retries {};
 	std::optional< std::chrono::milliseconds > retry_wait {};
+	unsigned timeout_retries { max_timeout_retries };
 	downloader::ProgressObserver progress {};
 	std::string request_id;
 	std::string request_url;
@@ -1050,6 +1052,20 @@ void NetworkContext::finish( const std::shared_ptr< Transfer >& transfer, CURLco
 
 void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLcode result )
 {
+	const bool timed_out { result == CURLE_OPERATION_TIMEDOUT && !transfer->headers_sent };
+	const bool repeatable { transfer->method == "GET" || transfer->method == "HEAD" };
+	if ( timed_out && repeatable && transfer->timeout_retries > 0 )
+	{
+		--transfer->timeout_retries;
+		transfer->retry_wait = std::chrono::milliseconds::zero();
+
+		spdlog::warn(
+			"{} {} timed out, retrying ({} retries left)",
+			transfer->method,
+			transfer->response.url,
+			transfer->timeout_retries );
+	}
+
 	const auto elapsed { millisecondsSince( transfer->started ) };
 	// Returning zero from the header callback deliberately stops a retryable HTTP response.
 	transfer->observe(
