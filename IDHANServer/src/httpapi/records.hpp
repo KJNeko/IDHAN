@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <optional>
 #include <string>
@@ -31,6 +32,16 @@ namespace idhan::httpapi
 struct RecordNoteResponse
 {
 	NoteID note_id;
+	std::string text;
+};
+
+struct RecordAnnotationResponse
+{
+	std::optional< std::string > post_url;
+	std::int32_t top_left_x;
+	std::int32_t top_left_y;
+	std::int32_t width;
+	std::int32_t height;
 	std::string text;
 };
 
@@ -160,6 +171,15 @@ http::HTTPTask< http::JsonResult< std::vector< RecordNoteResponse > > > addNote(
 [[= http::Validation< http::validation::PositiveInteger< NoteID > >{"note_id"}]]
 [[= http::Before{&recordExistsValidation}]]
 http::HTTPTask< http::JsonResult< std::vector< RecordNoteResponse > > > removeNote( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/records/{record_id}/annotations"}]]
+[[= http::Group{"Annotations"}]]
+[[= http::Description{"List text boxes over the image, in pixels of the original file. Text may contain the source site's markup. post_url is null when the source URL was removed."}]]
+[[= http::Validation< http::validation::PositiveInteger< RecordID > >{"record_id"}]]
+[[= http::Before{&recordExistsValidation}]]
+http::HTTPTask< http::JsonResult< std::vector< RecordAnnotationResponse > > > getAnnotations( db::DBContext& db, http::RequestContext context );
 // clang-format on
 
 // clang-format off

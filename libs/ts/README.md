@@ -128,6 +128,9 @@ File timestamps are JavaScript `Date` objects with millisecond precision. The SD
 the type is unknown or its required fields are incomplete. Other record details remain available.
 `scanMetadata()` requests a rescan and returns updated info.
 
+Use `annotations()` for text boxes over an image, such as translations. Coordinates are pixels of the
+original file. The text may contain the source site's HTML, so sanitize it or show it as plain text.
+
 Use `relationships()` for alternatives and duplicates, or `similar({distance: 8, limit: 40})` for matches.
 Similarity results are capped at 1,024 and autocomplete at 256. These endpoints have no offset.
 
@@ -234,6 +237,7 @@ Based on the [OpenAPI document](../../openapi.json) and the server handlers.
 - [x] Read metadata in batches, rescan, display thumbnails and fetch originals.
 - [x] Inspect stored and active tags, autocomplete tags and edit individually or in bulk.
 - [x] Read and edit notes and URLs.
+- [x] Read image annotations.
 - [x] Create records, import files, backdate imports, view history and delete files.
 - [x] Read relationships and similar records.
 - [ ] Edit relationships and review undecided duplicates.

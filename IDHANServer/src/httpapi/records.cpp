@@ -489,6 +489,44 @@ http::HTTPTask< http::JsonResult< std::vector< RecordNoteResponse > > > removeNo
 	co_return co_await recordNotesResponse( record_id, db );
 }
 
+http::HTTPTask< http::JsonResult< std::vector< RecordAnnotationResponse > > > getAnnotations(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	const auto record_id { *context.parameters().scalar< RecordID >( "record_id" ) };
+
+	db::DBBindings bindings {};
+	bindings.bind( record_id );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					SELECT
+					    url,
+					    top_left_x,
+					    top_left_y,
+					    width,
+					    height,
+					    text
+					FROM file_annotations
+					    LEFT JOIN urls USING (url_id)
+					WHERE record_id = $1
+					ORDER BY
+					    url_id, top_left_y, top_left_x
+				)SQL",
+				std::move( bindings ) )
+			.rows< std::optional< std::string >, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::string >()
+	};
+
+	std::vector< RecordAnnotationResponse > response;
+	response.reserve( rows.size() );
+	for ( const auto& [ post_url, x, y, width, height, text ] : rows )
+		response.push_back( { post_url, x, y, width, height, text } );
+
+	co_return http::JsonResponse< std::vector< RecordAnnotationResponse > > { std::move( response ) };
+}
+
 http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls(
 	db::DBContext& db,
 	http::RequestContext context )

@@ -9,6 +9,18 @@ export interface RecordNote {
 	text: string;
 }
 
+/** A text box over the image, in pixels of the original file. */
+export interface RecordAnnotation {
+	/** The post it was imported from, or null when that URL was removed. */
+	post_url: string | null;
+	top_left_x: number;
+	top_left_y: number;
+	width: number;
+	height: number;
+	/** May contain the source site's HTML. Never render it unsanitized. */
+	text: string;
+}
+
 export type TagInput = TagID | string | { namespace: string | NamespaceID, subtag: string };
 
 export interface RecordDomainTags {
@@ -100,6 +112,10 @@ export class IDHANRecord {
 			throw new RangeError('note_id must be a positive integer');
 
 		return this.#http.json(`${this.path}/remove_note/${note_id}`, {method: 'DELETE'});
+	}
+
+	public annotations(signal?: AbortSignal): Promise<RecordAnnotation[]> {
+		return this.#http.json(this.path + '/annotations', {signal});
 	}
 
 	public urls(signal?: AbortSignal): Promise<string[]> {

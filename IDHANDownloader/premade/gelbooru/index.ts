@@ -5,6 +5,8 @@ import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, QueuedImport, Session} from "../packages/sdk/session.js";
 import type {URLClassDefinition, URLClassPolicy} from "../packages/sdk/url-class.js";
 import {collectHttpUrls} from "../packages/sdk/urls.js";
+import {Annotation} from "../packages/sdk/annotations.js";
+import {XMLParser} from 'fast-xml-parser';
 
 const POST_PAGE_SIZE = 100;
 const TAG_BATCH_SIZE = 100;
@@ -195,6 +197,7 @@ function postUrl(site: URL, id: string): URL {
 	return url;
 }
 
+
 function decodePost(record: Record<string, unknown>): Post {
 	const id = validation.decimalId(record.id, "post.id");
 	const file_url = decode(validation.nonempty(record.file_url, "post.file_url"));
@@ -214,6 +217,60 @@ function decodeTag(record: Record<string, unknown>): Tag {
 		name: decode(validation.nonempty(record.name, "tag.name")),
 		type: validation.numeric(record.type, "tag.type"),
 	};
+}
+
+interface Note {
+	updated_at: string;
+	is_active: string;
+	created_at: string;
+	version: string;
+	post_id: string;
+	body: string;
+	x: string;
+	id: string;
+	height: string;
+	creator_id: string;
+	y: string;
+	width: string;
+}
+
+interface Notes {
+	notes: { note?: Note[] };
+}
+
+async function fetchAnnotations(context: Session, site: URL, auth: Credentials, id: string): Promise<Annotation[]> {
+	// this API only retardedly gives XML. Not json.
+	const url = new URL("/index.php", site);
+	//https://gelbooru.com/index.php?page=dapi&s=note&q=index&api_key=<REDACT>&user_id=<REDACT>&post_id=15557316&json=1
+	url.search = new URLSearchParams({
+		page: "dapi",
+		s: "note",
+		q: "index",
+		post_id: id,
+		api_key: auth.apiKey,
+		user_id: auth.userId
+	}).toString();
+
+	const note_xml = await context.request({
+		url: url.href,
+		responseType: "text",
+	});
+
+	const parser = new XMLParser({
+		ignoreAttributes: false,
+		attributeNamePrefix: "",
+		isArray: name => name === "note",
+	});
+	const result = parser.parse(note_xml.body) as Notes;
+	const notes = result.notes.note ?? [];
+
+	return notes.map((note): Annotation => ({
+		top_left_x: Number(note.x),
+		top_left_y: Number(note.y),
+		width: Number(note.width),
+		height: Number(note.height),
+		text: note.body
+	}));
 }
 
 function requestApi(context: Session, site: URL, auth: Credentials, member: "post", params: ApiParams): Promise<Post[]>;
@@ -365,6 +422,7 @@ function creatorTags(post: Post, types: ReadonlyMap<string, number>): string[] {
 	return creatorNames(post, types).map(name => `creator:${name}`);
 }
 
+
 async function importPosts(
 	context: Session,
 	site: URL,
@@ -408,6 +466,7 @@ async function importPosts(
 				tags: {
 					[parserId]: namespacedTags(post, types)
 				},
+				annotations: await fetchAnnotations(context, site, auth, id),
 				metadata: {
 					site: "gelbooru",
 					host: site.hostname,

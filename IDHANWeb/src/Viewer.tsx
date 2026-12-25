@@ -1,7 +1,8 @@
 import {TagLabel, useTagOrder} from './TagColors';
 import {tagName} from './tags';
 import {useEffect, useRef, useState} from 'react';
-import type {IDHANRecord, RecordInfo} from '@idhan/client';
+import type {IDHANRecord, RecordAnnotation, RecordInfo} from '@idhan/client';
+import {Annotations, type ImageSize} from './Annotations';
 import {Action, bytes, message, Status, TagEditor, useArchive, useLoad} from './ui';
 import {useTagMenu} from './useTagMenu';
 import './Viewer.css';
@@ -15,17 +16,21 @@ export function Media({
 						  size = preview ? 1280 : 256,
 						  original = false,
 						  type,
+						  annotations = [],
 					  }: {
 	id: number;
 	preview?: boolean;
 	size?: number;
 	original?: boolean;
 	type?: string;
+	/** Drawn over original images, whose pixels match the annotation coordinates. */
+	annotations?: RecordAnnotation[];
 }) {
 	const {client} = useArchive();
 	const container = useRef<HTMLSpanElement>(null);
 	const [visible, show] = useState(preview);
 	const [url, setURL] = useState('');
+	const [image, setImage] = useState<ImageSize>();
 	const [error, fail] = useState('');
 	useEffect(() => {
 		if (visible || !container.current) return;
@@ -42,6 +47,7 @@ export function Media({
 		const {signal} = controller;
 		let src = '';
 		setURL('');
+		setImage(undefined);
 		fail('');
 		const request = original
 			? record.file({}, signal).then((res) => res.blob())
@@ -75,7 +81,19 @@ export function Media({
 			) : original && type === 'audio' ? (
 				<audio src={url} controls onError={unsupported}/>
 			) : (
-				<img src={url} alt={'Record #' + id} onError={unsupported}/>
+				<>
+					<img
+						src={url}
+						alt={'Record #' + id}
+						onError={unsupported}
+						onLoad={({currentTarget: {naturalWidth: width, naturalHeight: height}}) => setImage({
+							width,
+							height
+						})}
+					/>
+					{original && image && annotations.length > 0 &&
+                        <Annotations annotations={annotations} image={image}/>}
+				</>
 			)}
 		</span>
 	);
@@ -476,6 +494,7 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 	const tagMenu = useTagMenu(done);
 	const ref = useRef<HTMLDialogElement>(null);
 	const [playOriginal, setPlayOriginal] = useState(false);
+	const [showAnnotations, setShowAnnotations] = useState(true);
 	const [previousType, setPreviousType] = useState<string>();
 	const [rev, reload] = useState(0);
 	const [tab, select] = useState('Details');
@@ -484,6 +503,8 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 	const type = data ? data.media?.type ?? data.file?.mimeType?.split('/')[0] : previousType;
 	const playable = type === 'video' || type === 'audio';
 	const original = type === 'image' || type === 'animation' || (playable && playOriginal);
+	const annotations = useLoad(String(id), (s) => record.annotations(s));
+	const annotationCount = annotations.data?.length ?? 0;
 	const index = ids.indexOf(id);
 	const before = ids[index - 1];
 	const after = index >= 0 ? ids[index + 1] : undefined;
@@ -553,7 +574,14 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 			<div className="viewer-main">
 				<div className="viewer-stage">
 					{data || type || testMedia ? (
-						<Media key={String(original)} id={id} preview original={original} type={type}/>
+						<Media
+							key={String(original)}
+							id={id}
+							preview
+							original={original}
+							type={type}
+							annotations={showAnnotations ? annotations.data : undefined}
+						/>
 					) : (
 						<span className="media"><small>{error || '…'}</small></span>
 					)}
@@ -561,6 +589,12 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 						{!testMedia && playable && (
 							<button onClick={() => setPlayOriginal(!playOriginal)}>
 								{original ? 'Preview' : 'Load original ' + bytes(data?.file?.sizeBytes)}
+							</button>
+						)}
+						{annotations.error && <small role="alert">Annotations: {annotations.error}</small>}
+						{!testMedia && original && !playable && annotationCount > 0 && (
+							<button aria-pressed={showAnnotations} onClick={() => setShowAnnotations(!showAnnotations)}>
+								Annotations ({annotationCount})
 							</button>
 						)}
 						{testMedia ? (

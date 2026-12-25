@@ -207,6 +207,30 @@ static void requireText( const Json::Value& value, const std::string_view field 
 		throw std::invalid_argument { std::format( "{} contains a NUL byte", field ) };
 }
 
+static void requireAnnotations( const Json::Value& annotations )
+{
+	if ( annotations.isNull() ) return;
+
+	if ( !annotations.isArray() ) throw std::invalid_argument { "annotations must be an array" };
+
+	for ( const auto& annotation : annotations )
+	{
+		if ( !annotation.isObject() ) throw std::invalid_argument { "An annotation must be an object" };
+
+		for ( const auto* field : { "top_left_x", "top_left_y", "width", "height" } )
+		{
+			if ( !annotation[ field ].isInt() )
+				throw std::invalid_argument { std::format( "An annotation's {} must be a 32-bit integer", field ) };
+		}
+
+		const auto& text { annotation[ "text" ] };
+		if ( !text.isString() ) throw std::invalid_argument { "An annotation's text must be a string" };
+
+		if ( text.asString().contains( '\0' ) )
+			throw std::invalid_argument { "An annotation's text contains a NUL byte" };
+	}
+}
+
 static Json::Value recommendedSubscriptions( const Json::Value& recommendations, const ParserSite& site )
 {
 	if ( !recommendations.isArray() ) throw std::invalid_argument { "recommendedSubscriptions must be an array" };
@@ -330,6 +354,7 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	if ( !description.isObject() ) throw std::invalid_argument { "Import metadata must be an object" };
 
 	requireDomainTags( std::as_const( description )[ "tags" ] );
+	requireAnnotations( std::as_const( description )[ "annotations" ] );
 	if ( const auto& recommended { std::as_const( description )[ "recommendedSubscriptions" ] }; !recommended.isNull() )
 		description[ "recommendedSubscriptions" ] = recommendedSubscriptions( recommended, *m_site );
 

@@ -5,6 +5,7 @@
   "type": "module",
   "idhanParser": "index.ts",
   "dependencies": {
+    "fast-xml-parser": "5.12.2",
     "he": "2.0.0"
   },
   "devDependencies": {

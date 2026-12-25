@@ -82,6 +82,7 @@ body:has(.viewer[open]) {
 }
 
 .viewer-stage .media {
+    container-type: size;
     flex: 1;
     min-height: 0;
     aspect-ratio: auto;
@@ -101,6 +102,7 @@ body:has(.viewer[open]) {
     padding-inline: 4px;
 }
 
+.viewer-stage > .row button[aria-pressed='true'],
 .viewer-panel button[aria-pressed='true'] {
     color: var(--accent);
     border-color: var(--accent);

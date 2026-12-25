@@ -12,6 +12,7 @@
 #include "db/downloadSessions.hpp"
 #include "db/downloaderCookies.hpp"
 #include "db/downloaderSecrets.hpp"
+#include "db/fileAnnotations.hpp"
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
 #include "db/subscriptionRecommendations.hpp"
@@ -162,6 +163,28 @@ static runtime::Task<> associateDomainTags( db::DBContext& db, const RecordID re
 	if ( !tags.isObject() ) co_return;
 
 	for ( const auto& domain : tags.getMemberNames() ) co_await associateTags( db, record, domain, tags[ domain ] );
+}
+
+static runtime::Task<> associateAnnotations( db::DBContext& db, const RecordID record, const Json::Value& metadata )
+{
+	const auto& annotations { metadata[ "annotations" ] };
+	if ( annotations.isNull() ) co_return;
+
+	std::string post_url;
+	for ( const auto& entry : metadata[ "urls" ] )
+	{
+		if ( !entry.isObject() || entry[ "type" ] != "post" || !entry[ "url" ].isString() ) continue;
+
+		post_url = entry[ "url" ].asString();
+		break;
+	}
+
+	if ( post_url.empty() ) throw std::invalid_argument { "Annotations require a post URL in metadata.urls[]" };
+
+	auto canonical { helpers::canonicalizeUrl( post_url ) };
+	if ( !canonical ) throw std::invalid_argument { "Invalid URL in metadata.urls[].url" };
+
+	co_await db::replaceFileAnnotations( db, record, std::move( *canonical ), annotations );
 }
 
 struct ServerParserValues
@@ -559,6 +582,7 @@ static runtime::Task<> applyImportMetadata( db::DBContext& db, const db::ImportM
 		{
 			co_await associateUrls( db, data.record, data.metadata, data.source_url, data.posted_us, data.source_us );
 			co_await associateDomainTags( db, data.record, data.metadata[ "tags" ] );
+			co_await associateAnnotations( db, data.record, data.metadata );
 			if ( data.recommend )
 				co_await db::addSubscriptionRecommendations(
 					db, data.record, data.metadata[ "recommendedSubscriptions" ] );

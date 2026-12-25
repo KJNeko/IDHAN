@@ -1,3 +1,4 @@
+import type {Annotation} from "./annotations.js";
 import type {UrlState} from "./url-state.js";
 
 export interface ImportOutcome {
@@ -57,6 +58,8 @@ export interface FileImport {
 	}[];
 	discoveredUrls: readonly string[];
 	tags: Readonly<Record<string, readonly string[]>>;
+	/** Replaces the file's annotations from this post; an empty list clears them. Omit to leave them unchanged. */
+	annotations?: readonly Annotation[];
 	metadata: Readonly<Record<string, MetadataValue>>;
 	/** Recorded only when the file is imported outside a subscription's own session. */
 	recommendedSubscriptions?: readonly SubscriptionRecommendation[];
