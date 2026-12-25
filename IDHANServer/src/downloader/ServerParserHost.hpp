@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 #include "IDHANTypes.hpp"
@@ -23,6 +24,12 @@ class ParserHost;
 class QueuedImport;
 struct ServerParserValues;
 
+struct PreviouslyDeletedFile final : std::runtime_error
+{
+	PreviouslyDeletedFile() : std::runtime_error( "Downloaded file was previously deleted" ) {}
+};
+
+using ServerParserRecordLinked = std::function< runtime::Task<>( SubscriptionID ) >;
 using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Value ) >;
 using ServerParserImport =
 	std::function< runtime::Task< std::shared_ptr< QueuedImport > >( std::string, Json::Value, Json::Value ) >;
@@ -50,6 +57,7 @@ struct ParserAuthorization
 	bool recommends_subscriptions,
 	//! The subscription that owns the session, whose stored values the parser may use.
 	std::optional< SubscriptionID > subscription,
+	ServerParserRecordLinked record_linked,
 	ProgressObserver progress,
 	std::shared_ptr< const ParserAuthorization > authorization );
 

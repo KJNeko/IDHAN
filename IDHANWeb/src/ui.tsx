@@ -1,7 +1,7 @@
-import {createContext, useContext, useEffect, useState, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useMemo, useState, type ReactNode} from 'react';
 import type {IDHANClient, TagDomain} from '@idhan/client';
 
-export const pages = ['Library', 'Tags', 'Import', 'History', 'Downloads', 'Subscriptions', 'Jobs', 'Activity'] as const;
+export const pages = ['Library', 'Tags', 'Import', 'History', 'Downloads', 'Subscriptions', 'Jobs', 'Network', 'Activity'] as const;
 export type Page = (typeof pages)[number];
 export const Archive = createContext<{
 	client: IDHANClient;
@@ -9,13 +9,15 @@ export const Archive = createContext<{
 	open: (id: number) => void;
 	subscriptionId?: number;
 	openSubscription: (id: number) => void;
+	downloadSessionId?: number;
+	openDownloads: (id?: number) => void;
 	search: (text: string) => void;
 	refresh: () => void;
 }>(null!);
 export const useArchive = () => useContext(Archive);
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function useLoad<T>(key: string, load: (signal: AbortSignal) => Promise<T>): { data?: T; error?: string } {
+export function useLoad<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
 	const [state, set] = useState<{ key: string; data?: T; error?: string }>();
 	useEffect(() => {
 		const controller = new AbortController();
@@ -33,7 +35,16 @@ export function useLoad<T>(key: string, load: (signal: AbortSignal) => Promise<T
 		);
 		return () => controller.abort();
 	}, [key]);
-	return state?.key === key ? state : {};
+	return useMemo(() => {
+		const current = state?.key === key ? state : undefined;
+
+		function update(change: (data: T) => T) {
+			set(previous => previous?.key === key && previous.data !== undefined
+				? {...previous, data: change(previous.data)} : previous);
+		}
+
+		return {data: current?.data, error: current?.error, update};
+	}, [key, state]);
 }
 
 export function Status({error, loading, empty}: { error?: string; loading?: boolean; empty?: ReactNode }) {

@@ -1,6 +1,6 @@
-import {useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore} from 'react';
-import type {DownloadSessionState, EventStore, LogEntry, LogLevel, StateEventName} from '@idhan/client';
-import {message, Status, useArchive} from './ui';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore} from 'react';
+import type {DownloadSessionState, EventStore, LogEntry, LogLevel, SessionItem, StateEventName} from '@idhan/client';
+import {Action, message, Status, useArchive} from './ui';
 import './Live.css';
 
 function StreamNotice() {
@@ -36,7 +36,7 @@ function StreamNotice() {
 	return null;
 }
 
-function useWatch<T extends StateEventName>(store: EventStore<T>, watch: (enabled: boolean) => Promise<void>) {
+export function useWatch<T extends StateEventName>(store: EventStore<T>, watch: (enabled: boolean) => Promise<void>) {
 	const [error, setError] = useState('');
 	useSyncExternalStore(
 		useCallback((notify: () => void) => store.onChange(notify), [store]),
@@ -56,14 +56,43 @@ function useWatch<T extends StateEventName>(store: EventStore<T>, watch: (enable
 	return error;
 }
 
+interface DownloadNode {
+	item: SessionItem;
+	children: DownloadNode[];
+}
+
+function downloadTree(items: DownloadSessionState['items'], filter: string) {
+	const matches = Object.values(items).filter(item => {
+		if (filter === 'unresolved') return item.status === 'failed_error' && !item.error_silenced;
+		if (filter === 'silenced') return item.status === 'failed_error' && item.error_silenced;
+		return !filter || item.status === filter;
+	});
+
+	// Keep the route to each match, even when a parent has a different status.
+	const nodes = new Map<number, DownloadNode>();
+	for (const match of matches) {
+		let item: SessionItem | undefined = match;
+		while (item && !nodes.has(item.id)) {
+			nodes.set(item.id, {item, children: []});
+			item = item.parent_id == null ? undefined : items[item.parent_id];
+		}
+	}
+
+	const roots: DownloadNode[] = [];
+	for (const node of Array.from(nodes.values()).sort((a, b) => b.item.id - a.item.id)) {
+		const parent = node.item.parent_id == null ? undefined : nodes.get(node.item.parent_id);
+		if (parent) parent.children.push(node);
+		else roots.push(node);
+	}
+	return {roots, count: matches.length};
+}
+
 function SessionItems({session}: { session: DownloadSessionState }) {
-	const {
-		client: {sessions},
-		open,
-	} = useArchive();
+	const {client, open} = useArchive();
+	const {sessions} = client;
 	const {id, is_subscription, progress} = session;
 	const [filter, setFilter] = useState('');
-	const [limit, setLimit] = useState(50);
+	const [notice, setNotice] = useState('');
 	const error = useWatch(
 		sessions,
 		useCallback(
@@ -76,90 +105,95 @@ function SessionItems({session}: { session: DownloadSessionState }) {
 			[sessions, id, is_subscription],
 		),
 	);
-	const items = Object.values(session.items)
-	.filter((item) => !filter || item.status === filter)
-	.sort((a, b) => b.id - a.id);
+	const {roots, count} = downloadTree(session.items, filter);
+
+	function renderItem({item, children}: DownloadNode): React.ReactNode {
+		const failed = item.status === 'failed_error';
+		const status = failed ? (item.error_silenced ? 'Silenced' : 'Unresolved') : item.status;
+		return (
+			<li key={item.id}>
+				<div className="download-item">
+					<small>#{item.id}</small>
+					<div className="session-text">
+						{item.url ?? (item.generator_invocation && Object.entries(item.generator_invocation).map(([key, value]) => (
+							<span
+								key={key}><small>{key} </small>{typeof value === 'object' ? JSON.stringify(value) : String(value)} </span>
+						)))}
+						{item.error_message &&
+                            <div className={item.error_silenced ? undefined : 'failed'}>{item.error_message}</div>}
+					</div>
+					<div className="row">
+						<span className={failed && !item.error_silenced ? 'failed' : undefined}>{status}</span>
+						{failed && item.finished_at != null &&
+                            <small>{new Date(item.finished_at * 1000).toLocaleString()}</small>}
+						{failed && (
+							<Action label={'Retry item #' + item.id} run={async () => {
+								await client.retryDownloadItem(id, item.id);
+								setNotice(`Retry requested for item #${item.id}`);
+							}}>Retry</Action>
+						)}
+						{failed && item.error_silenced != null && (
+							<Action run={async () => {
+								const silence = !item.error_silenced;
+								await client.setDownloadErrorSilenced(id, item.id, silence);
+								setNotice(`Item #${item.id} ${silence ? 'silenced' : 'unsilenced'} for all users.`);
+							}}>
+								{item.error_silenced ? 'Unsilence' : 'Silence'}
+							</Action>
+						)}
+						{Object.entries(item.records ?? {}).map(([key, record]) => (
+							<button key={key} onClick={() => open(Number(key))}>
+								#{key}{record.existing ? ' · existing' : ''}
+							</button>
+						))}
+					</div>
+				</div>
+				{children.length > 0 && <ul>{children.map(renderItem)}</ul>}
+			</li>
+		);
+	}
+
 	return (
 		<div className="session-items">
 			<div className="row">
-				<select
-					aria-label="Item status"
-					value={filter}
-					onChange={(e) => {
-						setFilter(e.target.value);
-						setLimit(50);
-					}}
-				>
+				<select aria-label="Item status" value={filter} onChange={e => setFilter(e.target.value)}>
 					<option value="">All items</option>
+					<option value="unresolved">Unresolved errors</option>
+					<option value="silenced">Silenced errors</option>
 					{['active', 'pending', 'completed', 'failed_error', 'skipped', 'canceled'].map((s) => (
 						<option value={s} key={s}>
-							{s === 'failed_error' ? 'failed' : s}
+							{s === 'failed_error' ? 'All failures' : s}
 						</option>
 					))}
 				</select>
-				<small>{items.length.toLocaleString()} items</small>
+				<small>{count.toLocaleString()} {filter ? 'matches with parents' : 'items'}</small>
 				{progress && (
 					<small>
 						Run #{progress.run_id} · {progress.done} / {progress.total} · {progress.failed} failed
 					</small>
 				)}
 			</div>
-			<Status error={error} empty={!items.length && 'No matching items'}/>
-			{items.length > 0 && (
-				<table aria-label={'Items for session ' + id}>
-					<thead>
-					<tr>
-						<th>ID</th>
-						<th>Parent</th>
-						<th>Status</th>
-						<th>Source</th>
-						<th>Records</th>
-					</tr>
-					</thead>
-					<tbody>
-					{items.slice(0, limit).map((item) => (
-						<tr key={item.id}>
-							<td>{item.id}</td>
-							<td>{item.parent_id ?? '—'}</td>
-							<td className={item.status === 'failed_error' ? 'failed' : ''}>
-								{item.status === 'failed_error' ? 'failed' : item.status}
-							</td>
-							<td className="session-text">
-								{item.url ??
-									(item.generator_invocation &&
-										Object.entries(item.generator_invocation).map(([k, v]) => (
-											<span key={k}>
-													<small>{k} </small>
-												{typeof v === 'object' ? JSON.stringify(v) : String(v)}{' '}
-												</span>
-										)))}
-								{item.error_message && <div className="failed">{item.error_message}</div>}
-							</td>
-							<td>
-								<div className="row">
-									{Object.entries(item.records ?? {}).map(([key, record]) => (
-										<button key={key} onClick={() => open(Number(key))}>
-											#{key}
-											{record.existing ? ' · existing' : ''}
-										</button>
-									))}
-								</div>
-							</td>
-						</tr>
-					))}
-					</tbody>
-				</table>
+			{notice && <small role="status">{notice}</small>}
+			<Status error={error} empty={!count && 'No matching items'}/>
+			{count > 0 && (
+				<ul className="download-tree" aria-label={'Items for session ' + id}>
+					{roots.map(renderItem)}
+				</ul>
 			)}
-			{items.length > limit && <button onClick={() => setLimit(limit + 50)}>Show more items</button>}
 		</div>
 	);
 }
 
-const statuses = ['pending', 'running', 'completed', 'failed', 'canceled', 'skipped'] as const;
+const statuses = ['pending', 'running', 'completed', 'unresolved', 'silenced', 'canceled', 'skipped'] as const;
 
-function Session({session}: { session: DownloadSessionState }) {
-	const [expanded, toggle] = useState(false);
-	const {id, name, counts, active, is_subscription} = session;
+function Session({session, name}: { session: DownloadSessionState; name: string }) {
+	const {client, downloadSessionId} = useArchive();
+	const [notice, setNotice] = useState('');
+	const [expanded, toggle] = useState(downloadSessionId === session.id);
+	const {id, counts, active, is_subscription} = session;
+	const canDelete = is_subscription === false && active === false && counts?.pending === 0 && counts.running === 0;
+	const unresolved = counts?.unresolved ?? counts?.failed ?? 0;
+	const totals = counts && {...counts, unresolved, silenced: counts.failed - unresolved};
 	const finished = counts ? counts.completed + counts.failed + counts.canceled + counts.skipped : 0;
 	const total = finished + (counts?.pending ?? 0) + (counts?.running ?? 0);
 	return (
@@ -174,13 +208,32 @@ function Session({session}: { session: DownloadSessionState }) {
 						{expanded ? '−' : '+'} {id}
 					</button>
 				</td>
-				<td className="session-text">{name || 'Untitled'}</td>
+				<td className="session-text">
+					<div className="row">
+						<span>{name}</span>
+						{counts && counts.failed > 0 && (
+							<Action label={`Retry failed items in session #${id}`} run={async () => {
+								const silenced = counts.failed - unresolved;
+								if (silenced && !confirm(`Retry all ${counts.failed} failures in session #${id}, including ${silenced} silenced?`)) return;
+								const {queued} = await client.retryFailedDownloads(id);
+								setNotice(`Queued ${queued.toLocaleString()} for retry`);
+							}}>Retry failed ({counts.failed.toLocaleString()})</Action>
+						)}
+						{canDelete && (
+							<Action className="session-delete" label={`Delete session #${id}`} run={async () => {
+								if (!confirm(`Delete download session #${id} (${name}) and its history?\nImported records will be kept.`)) return;
+								await client.deleteDownloadSession(id);
+							}}>Delete session</Action>
+						)}
+						{notice && <small role="status">{notice}</small>}
+					</div>
+				</td>
 				<td>{is_subscription ? 'Subscription' : 'Download'}</td>
 				<td className={active ? 'running' : ''}>{active ? 'Active' : 'Idle'}</td>
 				<td className="session-number">{total ? Math.floor((finished * 100) / total) + '%' : '—'}</td>
 				{statuses.map((label) => (
-					<td className={'session-number ' + (counts?.[label] ? label : '')} key={label}>
-						{counts?.[label].toLocaleString() ?? '—'}
+					<td className={'session-number ' + (totals?.[label] ? label : '')} key={label}>
+						{totals?.[label].toLocaleString() ?? '—'}
 					</td>
 				))}
 			</tr>
@@ -197,42 +250,78 @@ function Session({session}: { session: DownloadSessionState }) {
 
 export function Downloads() {
 	const {
-		client: {sessions},
+		client: {sessions, subscriptions},
+		downloadSessionId,
+		openDownloads,
 	} = useArchive();
 	const error = useWatch(
 		sessions,
 		useCallback((enabled) => sessions.watchList(enabled), [sessions]),
 	);
+	const groupError = useWatch(subscriptions, useCallback(
+		enabled => subscriptions.watchGroup(undefined, enabled), [subscriptions],
+	));
+	const subscriptionNames = useMemo(() => {
+		const names = new Map<number, string>();
+		for (const group of Object.values(subscriptions.groups)) {
+			if (!group.settings) continue;
+			for (const job of Object.values(group.subscriptions)) {
+				if (job.session_id == null) continue;
+				const parameters = Object.entries(job.parameters).map(([key, value]) => `${key}=${value}`);
+				names.set(job.session_id, [group.settings.name, `Subscription #${job.id}`, ...parameters].join(' · '));
+			}
+		}
+		return names;
+	}, [subscriptions, subscriptions.version]);
+
+	function sessionName(session: DownloadSessionState) {
+		const label = session.is_subscription && subscriptionNames.get(session.id);
+		if (!label) return session.name || 'Untitled';
+		if (!session.name || /^Subscription #\d+ \/ [\da-f-]{36}$/i.test(session.name)) return label;
+		return `${session.name} · ${label}`;
+	}
+
 	const [term, edit] = useState('');
 	const [filter, choose] = useState('');
 	const list = Object.values(sessions.sessions)
 	.filter((s) => {
+		if (downloadSessionId != null) return s.id === downloadSessionId;
 		if (
 			(filter === 'active' && !s.active) ||
-			(filter === 'failed' && !s.counts?.failed) ||
+			(filter === 'failed' && !(s.counts?.unresolved ?? s.counts?.failed)) ||
+			(filter === 'silenced' && (s.counts?.unresolved == null || s.counts.unresolved === s.counts.failed)) ||
 			(filter === 'subscription' && !s.is_subscription)
 		)
 			return false;
-		return [s.name, s.id].join(' ').toLowerCase().includes(term.trim().toLowerCase());
+		return [sessionName(s), s.name, s.id].join(' ').toLowerCase().includes(term.trim().toLowerCase());
 	})
 	.sort((a, b) => Number(!!b.active) - Number(!!a.active) || b.id - a.id);
 	return (
 		<>
 			<StreamNotice/>
-			<div className="row">
-				<input
-					type="search"
-					placeholder="Find session by name or ID"
-					value={term}
-					onChange={(e) => edit(e.target.value)}
-				/>
-				<select aria-label="Download sessions" value={filter} onChange={(e) => choose(e.target.value)}>
-					<option value="">All sessions</option>
-					<option value="active">Active</option>
-					<option value="failed">With failures</option>
-					<option value="subscription">Subscriptions</option>
-				</select>
-			</div>
+			{groupError && <p role="alert">Subscription names unavailable. {groupError}</p>}
+			{downloadSessionId != null ? (
+				<div className="row">
+					<strong>Download session #{downloadSessionId}</strong>
+					<button onClick={() => openDownloads()}>Show all sessions</button>
+				</div>
+			) : (
+				<div className="row">
+					<input
+						type="search"
+						placeholder="Find session, group, ID or parameter"
+						value={term}
+						onChange={(e) => edit(e.target.value)}
+					/>
+					<select aria-label="Download sessions" value={filter} onChange={(e) => choose(e.target.value)}>
+						<option value="">All sessions</option>
+						<option value="active">Active</option>
+						<option value="failed">With unresolved errors</option>
+						<option value="silenced">With silenced errors</option>
+						<option value="subscription">Subscriptions</option>
+					</select>
+				</div>
+			)}
 			<Status
 				error={error}
 				empty={!list.length && (filter || term ? 'No matching sessions' : 'No download sessions to display')}
@@ -256,7 +345,7 @@ export function Downloads() {
 						</thead>
 						<tbody>
 						{list.map((s) => (
-							<Session session={s} key={s.id}/>
+							<Session session={s} name={sessionName(s)} key={s.id}/>
 						))}
 						</tbody>
 					</table>

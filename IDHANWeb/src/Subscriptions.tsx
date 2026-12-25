@@ -1,5 +1,6 @@
-import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {Fragment, useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import type {
+	IDHANClient,
 	ScheduledGroup,
 	ScheduledSubscription,
 	SubscriptionState,
@@ -7,23 +8,30 @@ import type {
 	SubscriptionRecommendation,
 	GroupSettingsChange,
 } from '@idhan/client';
-import {Action, message, Status, useArchive, useLoad} from './ui';
+import {Action, bytes, message, Status, useArchive, useLoad} from './ui';
+import {useWatch} from './Live';
 import {Media} from './Viewer';
 import './Subscriptions.css';
 
 // The server includes settings and run details in the schedule snapshot.
 // Older servers can return only the fields guaranteed by schedule().
 type Group = ScheduledGroup & Partial<SubscriptionGroupSettings>;
-type Job = ScheduledSubscription & Partial<SubscriptionState> & { record_ids?: number[] };
+type Job = ScheduledSubscription & Partial<SubscriptionState>;
 type Changed = (notice: string, clearSearch?: boolean) => void;
+
+function unresolvedErrors(client: IDHANClient, job: Job) {
+	const counts = job.session_id == null ? undefined : client.sessions.sessions[job.session_id]?.counts;
+	return counts?.unresolved ?? counts?.failed ?? 0;
+}
 
 const previewCount = 6;
 const soonSeconds = 60 * 60;
+const priority = {running: 0, queued: 1, soon: 2, later: 3, inactive: 4} as const;
 
 function description(parameters: SubscriptionState['parameters']) {
 	return Object.entries(parameters)
 	.map(([key, value]) => key + ' = ' + value)
-	.join(' · ');
+	.join(' ');
 }
 
 function subscriptionName(job: Job) {
@@ -31,20 +39,21 @@ function subscriptionName(job: Job) {
 }
 
 function runOrder(job: Job, now: number) {
-	if (job.active) return 0;
-	if (job.pending) return 1;
-	if (job.enabled && !job.dead && job.next_run_at <= now + soonSeconds) return 2;
-	return 3;
+	if (job.active) return priority.running;
+	if (job.pending) return priority.queued;
+	if (!job.enabled || job.dead) return priority.inactive;
+	return job.next_run_at <= now + soonSeconds ? priority.soon : priority.later;
 }
 
 function compareRuns(a: Job, b: Job, now: number) {
 	const order = runOrder(a, now);
 	const difference = order - runOrder(b, now);
 	if (difference) return difference;
-	const byTime = order === 3
-		? (b.last_finished_at ?? 0) - (a.last_finished_at ?? 0)
-		: a.next_run_at - b.next_run_at;
-	return byTime || a.next_run_at - b.next_run_at || a.id - b.id;
+	if (order === priority.inactive) {
+		const recent = (b.last_finished_at ?? 0) - (a.last_finished_at ?? 0);
+		if (recent) return recent;
+	}
+	return a.next_run_at - b.next_run_at || a.id - b.id;
 }
 
 function timing(job: Job, paused: boolean, now: number) {
@@ -83,22 +92,63 @@ function Records({ids}: { ids: number[] }) {
 	);
 }
 
-function Latest({id}: { id: number }) {
+function useSubscriptionRecords(job: Job, expanded: boolean) {
 	const {client} = useArchive();
-	const {data, error} = useLoad(String(id), (s) => client.subscriptionApi.records(id, {limit: 40}, s));
-	return (
-		<>
-			<Status error={error} loading={!data} empty={!data?.length && 'No records yet.'}/>
-			{data && <Records ids={data.toReversed()}/>}
-		</>
-	);
+	const card = useRef<HTMLLIElement>(null);
+	const [nearby, setNearby] = useState(false);
+	const [records, setRecords] = useState<number[]>();
+	const [error, fail] = useState('');
+	const {id, session_id, last_finished_at} = job;
+	const limit = expanded ? 40 : previewCount;
+
+	// Large groups can have thousands of subscriptions. Only follow cards near the viewport.
+	useEffect(() => {
+		const observer = new IntersectionObserver(([entry]) => {
+			if (entry) setNearby(entry.isIntersecting);
+		}, {rootMargin: '300px'});
+		observer.observe(card.current!);
+		return () => observer.disconnect();
+	}, []);
+
+	const live = client.event_stream.auth_info?.authed;
+	const empty = session_id == null && job.record_count === 0;
+	// Reload in post order when a run finishes, even if it imported older posts last.
+	useEffect(() => {
+		if (!nearby) return;
+		fail('');
+		if (empty) {
+			setRecords([]);
+			return;
+		}
+		if (session_id != null && live) {
+			return client.sessions.followRecords(id, session_id, {
+				limit,
+				onRecords: setRecords,
+				onError: (reason) => fail(message(reason)),
+			});
+		}
+
+		const controller = new AbortController();
+		client.subscriptionApi.records(id, {limit}, controller.signal).then(
+			(ids) => {
+				if (!controller.signal.aborted) setRecords(ids);
+			},
+			(reason) => {
+				if (!controller.signal.aborted) fail(message(reason));
+			},
+		);
+		return () => controller.abort();
+	}, [client, id, session_id, live, nearby, limit, last_finished_at, empty]);
+
+	return {card, records, error};
 }
 
-function SubscriptionPreview({name, parameters, info, count, records, expanded, toggle, countLabel}: {
+function SubscriptionPreview({name, parameters, info, count, size, records, expanded, toggle, countLabel}: {
 	name: string;
 	parameters: SubscriptionState['parameters'];
 	info: ReactNode;
 	count?: number;
+	size?: bigint;
 	records: number[];
 	expanded: boolean;
 	toggle: () => void;
@@ -113,8 +163,12 @@ function SubscriptionPreview({name, parameters, info, count, records, expanded, 
 					{name}
 				</button>
 				{info}
-				<button aria-label={countLabel} aria-expanded={expanded} onClick={toggle}>
+				<button
+					aria-label={[countLabel, count?.toLocaleString(), size == null ? undefined : bytes(size)].filter(Boolean).join(' ')}
+					aria-expanded={expanded} onClick={toggle}
+					title={size == null ? undefined : `${size.toLocaleString()} bytes across all linked records`}>
 					{count?.toLocaleString() ?? 'View'}
+					{size != null && <small> ({bytes(size)})</small>}
 				</button>
 			</div>
 			<div className="subscription-previews">
@@ -129,29 +183,52 @@ function SubscriptionPreview({name, parameters, info, count, records, expanded, 
 }
 
 function Subscription({job, changed, paused, now}: { job: Job; changed: Changed; paused: boolean; now: number }) {
-	const {client} = useArchive();
+	const {client, openDownloads} = useArchive();
+	const sessionId = job.session_id;
+	const unresolved = unresolvedErrors(client, job);
 	const [visible, show] = useState(false);
 	const parameters = job.parameters ?? {};
+	const {card, records, error} = useSubscriptionRecords(job, visible);
 	return (
-		<li>
+		<li ref={card}>
 			<SubscriptionPreview
 				name={subscriptionName(job)}
 				parameters={parameters}
-				info={<small title={'Next check ' + timestamp(job.next_run_at)}>{timing(job, paused, now)}</small>}
+				info={
+					<span className="subscription-scan">
+						{job.last_imported_count != null && (job.last_imported_count > 0 || !job.last_error) && (
+							<small className={job.last_imported_count > 0 ? 'subscription-new' : undefined}
+								   title={'New files imported into the archive ' + timestamp(job.last_finished_at)}>
+								{job.last_imported_count.toLocaleString()} new in last run
+							</small>
+						)}
+						<small title={'Next check ' + timestamp(job.next_run_at)}>{timing(job, paused, now)}</small>
+					</span>
+				}
 				count={job.record_count}
+				size={job.record_size_bytes}
 				countLabel={'Records for subscription ' + job.id}
-				records={job.record_ids?.slice(-previewCount).reverse() ?? []}
+				records={records?.slice(0, previewCount) ?? []}
 				expanded={visible}
 				toggle={() => show(!visible)}
 			/>
-			{job.last_error && <div role="alert">{job.last_error}</div>}
+			{error && <p role="alert">Subscription previews: {error}</p>}
+			{sessionId != null && unresolved > 0 && (
+				<button className="subscription-errors" onClick={() => openDownloads(sessionId)}>
+					{unresolved.toLocaleString()} unresolved {unresolved === 1 ? 'error' : 'errors'}
+				</button>
+			)}
+			{job.last_error && sessionId == null && <div role="alert">{job.last_error}</div>}
 			{visible && (
 				<div className="subscription-details">
+					{job.last_error && sessionId != null && <small>Last run reported {job.last_error}</small>}
 					<div className="row">
 						<strong>#{job.id} {description(parameters)}</strong>
-						<small>Last run {timestamp(job.last_finished_at)} · Imported {job.last_imported_count ?? '—'}
-							{' · '}Next
-							check {paused || job.dead || !job.enabled ? '—' : timestamp(job.next_run_at)}</small>
+						<small>Last run {timestamp(job.last_finished_at)} Next check{' '}
+							{paused || job.dead || !job.enabled ? '—' : timestamp(job.next_run_at)}</small>
+						{sessionId != null && (
+							<button onClick={() => openDownloads(sessionId)}>View downloads #{sessionId}</button>
+						)}
 						{job.enabled && !paused && !job.active && !job.pending && (
 							<Action run={async () => {
 								await client.subscriptionApi.run(job.id);
@@ -167,7 +244,8 @@ function Subscription({job, changed, paused, now}: { job: Job; changed: Changed;
 							}}>Delete subscription</Action>
 						)}
 					</div>
-					<Latest id={job.id}/>
+					<Status loading={!records && !error} empty={!records?.length && !error && 'No records yet.'}/>
+					{records && <Records ids={records}/>}
 				</div>
 			)}
 		</li>
@@ -437,10 +515,19 @@ function SubscriptionList({jobs, changed, paused}: { jobs: Job[]; changed: Chang
 		return () => window.clearInterval(timer);
 	}, []);
 
+	const sorted = jobs.toSorted((a, b) => compareRuns(a, b, now));
+	const later = sorted.findIndex(job => runOrder(job, now) === priority.later);
+	const inactive = sorted.findIndex(job => runOrder(job, now) === priority.inactive);
 	return (
 		<ul className="subscription-list">
-			{jobs.toSorted((a, b) => compareRuns(a, b, now)).map((job) => (
-				<Subscription key={job.id} job={job} changed={changed} paused={paused} now={now}/>
+			{sorted.map((job, index) => (
+				<Fragment key={job.id}>
+					{index === later && <li className="subscription-divider">Scheduled later</li>}
+					{index === inactive && <li className="subscription-divider">
+						{paused ? 'Paused' : 'Inactive and disabled'}
+                    </li>}
+					<Subscription job={job} changed={changed} paused={paused} now={now}/>
+				</Fragment>
 			))}
 		</ul>
 	);
@@ -502,15 +589,24 @@ function ScheduleGroup({group, changed, term, filter}: {
 	filter: (value: string) => void;
 }) {
 	const {client} = useArchive();
+	const {subscriptions} = client;
+	const watchError = useWatch(subscriptions, useCallback(
+		(enabled) => subscriptions.watchGroup(group.id, enabled), [subscriptions, group.id],
+	));
+	const live = subscriptions.groups[group.id]?.subscriptions;
+	const current = live ? {...group, items: group.items.map(job => live[job.id] ?? job)} : group;
+	const [errorsOnly, setErrorsOnly] = useState(false);
 	const [panel, toggle] = useState('');
 	const [expanded, expand] = useState(true);
 	const query = term.trim().toLowerCase();
-	const jobs = group.items.filter((job: Job) =>
-		!query || subscriptionName(job).toLowerCase().includes(query) ||
-		Object.values(job.parameters ?? {}).some((value) => String(value).toLowerCase().includes(query)),
-	);
+	const jobs = current.items.filter((job: Job) => {
+		if (errorsOnly && !unresolvedErrors(client, job)) return false;
+		return !query || subscriptionName(job).toLowerCase().includes(query) ||
+			Object.values(job.parameters ?? {}).some((value) => String(value).toLowerCase().includes(query));
+	});
 	return (
 		<section>
+			{watchError && <p role="alert">Live updates unavailable: {watchError}</p>}
 			<div className="row subscription-group">
 				<button aria-expanded={expanded} onClick={() => expand(!expanded)}>
 					{expanded ? '−' : '+'} {group.name} ({group.items.length})
@@ -527,7 +623,13 @@ function ScheduleGroup({group, changed, term, filter}: {
 						onChange={(e) => filter(e.target.value)}
 					/>
 				)}
-				{group.enabled && <GroupChecks group={group} changed={changed}/>}
+				{expanded && (
+					<label>
+						<input type="checkbox" checked={errorsOnly} onChange={e => setErrorsOnly(e.target.checked)}/>
+						Unresolved errors only
+					</label>
+				)}
+				{group.enabled && <GroupChecks group={current} changed={changed}/>}
 				{group.enabled !== undefined && (
 					<Action
 						run={async () => {
@@ -544,27 +646,22 @@ function ScheduleGroup({group, changed, term, filter}: {
 					</button>
 				))}
 			</div>
-			{panel === 'Settings' && <GroupEditor group={group} changed={changed}/>}
+			{panel === 'Settings' && <GroupEditor group={current} changed={changed}/>}
 			{panel === 'Add subscription' && <AddSubscription group={group} changed={changed}/>}
 			{expanded &&
 				(jobs.length ? (
 					<SubscriptionList jobs={jobs} changed={changed} paused={group.enabled === false}/>
 				) : (
-					<p>{query ? 'No matching subscriptions.' : 'No subscriptions.'}</p>
+					<p>{query || errorsOnly ? 'No matching subscriptions.' : 'No subscriptions.'}</p>
 				))}
 		</section>
 	);
 }
 
-function Suggestion({
-						item,
-						groups,
-						changed,
-						dismiss,
-					}: {
+function Suggestion({item, groups, subscribe, dismiss}: {
 	item: SubscriptionRecommendation;
 	groups: Group[];
-	changed: Changed;
+	subscribe: (groupId: number) => Promise<void>;
 	dismiss: () => void;
 }) {
 	const {client} = useArchive();
@@ -588,7 +685,7 @@ function Suggestion({
 			/>
 			{visible && (
 				<div className="subscription-details">
-					<strong>{item.generator} · {description(item.parameters)}</strong>
+					<strong>{item.generator} {description(item.parameters)}</strong>
 					<Records ids={item.record_ids}/>
 				</div>
 			)}
@@ -605,8 +702,7 @@ function Suggestion({
 							className="primary"
 							run={async () => {
 								if (selected === undefined) return;
-								await client.subscriptionApi.add(selected, item.parameters);
-								changed('Subscription added');
+								await subscribe(selected);
 							}}
 						>
 							Subscribe
@@ -626,9 +722,12 @@ function Suggestion({
 	);
 }
 
-function Suggestions({groups, changed}: { groups: Group[]; changed: Changed }) {
+function Suggestions({groups, added}: {
+	groups: Group[];
+	added: (groupId: number, id: number, parameters: SubscriptionState['parameters']) => void;
+}) {
 	const {client} = useArchive();
-	const {data, error} = useLoad('', (s) => client.subscriptionApi.recommendations({}, s));
+	const {data, error, update} = useLoad('', (s) => client.subscriptionApi.recommendations({}, s));
 	const [hidden, hide] = useState<number[]>([]);
 	const visible = data?.filter((item) => !hidden.includes(item.id));
 	return (
@@ -652,7 +751,11 @@ function Suggestions({groups, changed}: { groups: Group[]; changed: Changed }) {
 							key={item.id}
 							item={item}
 							groups={groups}
-							changed={changed}
+							subscribe={async (groupId) => {
+								const {id} = await client.subscriptionApi.createSubscription(groupId, item.parameters);
+								update(items => items.filter(other => other.id !== item.id));
+								added(groupId, id, item.parameters);
+							}}
 							dismiss={() => hide((h) => [...h, item.id])}
 						/>
 					))}
@@ -664,6 +767,9 @@ function Suggestions({groups, changed}: { groups: Group[]; changed: Changed }) {
 
 export function Subscriptions({rev = 0}: { rev?: number }) {
 	const {client, subscriptionId} = useArchive();
+	const countsError = useWatch(client.sessions, useCallback(
+		enabled => client.sessions.watchCounts(enabled), [client],
+	));
 	// Defer loading until first opened, then keep selections and undo history while collapsed.
 	const [recommendations, setRecommendations] = useState<'unopened' | 'open' | 'closed'>('unopened');
 	const expanded = recommendations === 'open';
@@ -671,10 +777,7 @@ export function Subscriptions({rev = 0}: { rev?: number }) {
 	const [notice, announce] = useState('');
 	const [selection, select] = useState<{ groupId: number; term: string }>();
 	const [creating, setCreating] = useState(false);
-	const {
-		data,
-		error
-	} = useLoad(rev + '-' + revision, (s) => client.subscriptionApi.groupsWithRecords(s, previewCount));
+	const {data, error, update} = useLoad(rev + '-' + revision, (s) => client.subscriptionApi.schedule(s));
 	const linkedGroup = !selection && subscriptionId !== undefined
 		? data?.find((g) => g.items.some((job) => job.id === subscriptionId))
 		: undefined;
@@ -692,23 +795,43 @@ export function Subscriptions({rev = 0}: { rev?: number }) {
 		refresh((n) => n + 1);
 	}
 
+	function added(groupId: number, id: number, parameters: SubscriptionState['parameters']) {
+		// The group's live state takes over once the scheduler publishes this ID.
+		const now = Math.floor(Date.now() / 1000);
+		update(groups => groups.map((group: Group) => {
+			if (group.id !== groupId) return group;
+			const job: Job = {
+				id, parameters, enabled: group.enabled !== false, dead: false,
+				active: false, pending: false, next_run_at: now, record_count: 0, record_size_bytes: 0n,
+			};
+			return {...group, items: [...group.items, job]};
+		}));
+		announce('Subscription added');
+	}
+
 	return (
 		<div className="subscriptions">
 			<section className="subscription-schedule" aria-label="Subscriptions">
 				{notice && <small role="status">{notice}</small>}
+				{countsError && <p role="alert">Download error counts unavailable. {countsError}</p>}
 				{data && !selection && subscriptionId !== undefined && !linkedJob &&
                     <p role="status">Subscription #{subscriptionId} is no longer available.</p>}
 				<Status error={error} loading={!data} empty={!data?.length && 'No subscription groups.'}/>
 				{data && (
 					<>
 						<div className="subscription-tabs" role="group" aria-label="Subscription groups">
-							{data.map((g) => (
-								<button key={g.id} ref={selected?.id === g.id ? activeTab : undefined}
-										aria-pressed={selected?.id === g.id}
-										onClick={() => select({groupId: g.id, term: ''})}>
-									{g.name} <small>{g.items.length.toLocaleString()}</small>
-								</button>
-							))}
+							{data.map((g) => {
+								const errors = g.items.reduce((total, job) => total + unresolvedErrors(client, job), 0);
+								return (
+									<button key={g.id} ref={selected?.id === g.id ? activeTab : undefined}
+											aria-pressed={selected?.id === g.id}
+											onClick={() => select({groupId: g.id, term: ''})}>
+										{g.name} <small>{g.items.length.toLocaleString()}</small>
+										{errors > 0 && <span
+                                            className="subscription-errors"> · {errors.toLocaleString()} unresolved</span>}
+									</button>
+								);
+							})}
 							<button aria-expanded={creating} onClick={() => setCreating(!creating)}>+ New group</button>
 						</div>
 						{creating && <CreateGroup created={(id) => {
@@ -738,7 +861,7 @@ export function Subscriptions({rev = 0}: { rev?: number }) {
 					<span aria-hidden="true">{expanded ? '›' : '‹'}</span> Recommendations
 				</button>
 				<div id="recommendations-list" hidden={!expanded}>
-					{recommendations !== 'unopened' && data && <Suggestions groups={data} changed={changed}/>}
+					{recommendations !== 'unopened' && data && <Suggestions groups={data} added={added}/>}
 				</div>
 			</aside>
 		</div>

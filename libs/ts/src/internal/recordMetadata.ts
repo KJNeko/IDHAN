@@ -1,11 +1,12 @@
 import {checkRecordID, type IntegerFields} from './integers.js';
+import type {SubscriptionState} from '../Subscriptions.js';
 import type {RecordID} from '../ids.js';
 import {versioned} from './apiVersion.js';
 import {type Http, jsonBody} from '../Http.js';
 import type {RecordBatch, RecordInfo, RecordMedia} from '../RecordInfo.js';
 
 const integerFields: IntegerFields = {
-	keys: ['size', 'file_mtime', 'file_ctime', 'file_count'],
+	keys: ['size', 'file_mtime', 'file_ctime', 'imported_at', 'file_count'],
 	include: parent => 'record_id' in parent && 'hashes' in parent
 };
 
@@ -15,6 +16,7 @@ interface RecordResponse {
 	hashes: { sha256: string };
 	archive_ids: number[];
 	subscription_ids?: number[];
+	subscriptions?: { id: number, group_id: number, group_name: string, parameters: SubscriptionState['parameters'] }[];
 	archive_records?: {archive_id: number, record_id: number}[];
 	tags: { domain: string, text: string }[];
 	urls: string[];
@@ -24,6 +26,7 @@ interface RecordResponse {
 	extension?: string;
 	file_mtime?: bigint;
 	file_ctime?: bigint;
+	imported_at?: bigint;
 	parsed?: boolean;
 	simple_type?: string;
 	extra?: Record<string, unknown>;
@@ -104,8 +107,8 @@ function fileDate(microseconds?: bigint): Date | undefined {
 }
 
 const structuredFields = new Set([
-	'record_id', 'hashes', 'archive_ids', 'archive_records', 'subscription_ids', 'tags', 'urls', 'size',
-	'mime', 'extension', 'file_mtime', 'file_ctime', 'parsed', 'simple_type',
+	'record_id', 'hashes', 'archive_ids', 'archive_records', 'subscription_ids', 'subscriptions', 'tags', 'urls', 'size',
+	'mime', 'extension', 'file_mtime', 'file_ctime', 'imported_at', 'parsed', 'simple_type',
 	'extra', 'width', 'height', 'channels', 'phash', 'has_exif',
 	'has_gps', 'has_xmp', 'has_iptc', 'has_icc_profile', 'lossless', 'quality',
 	'chroma_subsampling', 'progressive', 'comment', 'layers', 'duration', 'bitrate',
@@ -125,6 +128,9 @@ function recordInfo(raw: RecordResponse): RecordInfo {
 		sha256: raw.hashes.sha256,
 		archiveIds: raw.archive_ids,
 		subscriptionIds: raw.subscription_ids ?? [],
+		subscriptions: raw.subscriptions?.map(({id, group_id, group_name, parameters}) => ({
+			id, groupId: group_id, groupName: group_name, parameters
+		})),
 		archiveRecords: raw.archive_records?.map(({archive_id, record_id}) => ({
 			archiveId: archive_id,
 			recordId: record_id
@@ -133,14 +139,15 @@ function recordInfo(raw: RecordResponse): RecordInfo {
 		urls: raw.urls
 	};
 
-	const {size, mime, extension, file_mtime, file_ctime, parsed} = raw;
-	if (size != null || mime != null || extension != null || file_mtime != null || file_ctime != null || parsed != null) {
+	const {size, mime, extension, file_mtime, file_ctime, imported_at, parsed} = raw;
+	if (size != null || mime != null || extension != null || file_mtime != null || file_ctime != null || imported_at != null || parsed != null) {
 		info.file = {
 			sizeBytes: size,
 			mimeType: mime,
 			extension,
 			modifiedAt: fileDate(file_mtime),
 			createdAt: fileDate(file_ctime),
+			importedAt: fileDate(imported_at),
 			parsed
 		};
 	}

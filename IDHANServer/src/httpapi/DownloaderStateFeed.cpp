@@ -74,6 +74,7 @@ struct ItemStatusEvent
 	std::string status;
 	std::optional< std::int64_t > finished_at;
 	std::optional< std::string > error_message;
+	bool error_silenced;
 };
 
 struct ItemRecord
@@ -130,6 +131,7 @@ struct SubscriptionStateEvent
 	//! The newest post seen, in unix seconds; a subscription dies when this is too long ago.
 	std::optional< std::int64_t > latest_post_at;
 	std::int64_t record_count;
+	std::int64_t record_size_bytes;
 	std::int64_t next_run_at;
 };
 
@@ -251,7 +253,8 @@ static std::string itemStatus( const DownloadSessionID session, const db::Downlo
 			.item_id = row.id,
 			.status = row.status,
 			.finished_at = row.finished_at,
-			.error_message = row.error_message } );
+			.error_message = row.error_message,
+			.error_silenced = row.error_silenced } );
 }
 
 static std::optional< std::string > itemRecords(
@@ -302,6 +305,7 @@ static std::string subscriptionState(
 			.last_imported_count = subscription.last_imported_count,
 			.latest_post_at = subscription.latest_post_at,
 			.record_count = subscription.record_count,
+			.record_size_bytes = subscription.record_size_bytes,
 			.next_run_at = subscription.next_run_at } );
 }
 
@@ -517,6 +521,7 @@ static CachedGroup cacheGroup( SubscriptionGroupResponse& group )
 				.last_imported_count = item.last_imported_count,
 				.latest_post_at = item.latest_post_at,
 				.record_count = item.record_count,
+				.record_size_bytes = item.record_size_bytes,
 				.next_run_at = item.next_run_at } );
 	}
 
@@ -618,7 +623,8 @@ runtime::Task<> DownloaderStateFeed::reloadSessions( db::DBContext& db, SessionC
 					.completed = row.completed,
 					.failed = row.failed,
 					.canceled = row.canceled,
-					.skipped = row.skipped } } );
+					.skipped = row.skipped,
+					.unresolved = row.unresolved } } );
 
 	if ( full )
 	{
@@ -665,6 +671,42 @@ runtime::Task<> DownloaderStateFeed::refreshSubscriptions( db::DBContext& db )
 {
 	auto lock { co_await m_mutex.co_scoped_lock() };
 	co_await reloadSubscriptions( db );
+}
+
+runtime::Task<> DownloaderStateFeed::refreshSubscriptionTotals( db::DBContext& db, std::vector< SubscriptionID > ids )
+{
+	auto lock { co_await m_mutex.co_scoped_lock() };
+	if ( m_subscriptions_stale )
+	{
+		co_await reloadSubscriptions( db );
+		co_return;
+	}
+
+	// A session may link a record already in the subscription log. Use the same
+	// distinct totals as the initial snapshot without reloading unrelated groups.
+	const auto groups { co_await db::subscriptionStatus( db, false, std::move( ids ) ) };
+	for ( const auto& group : groups )
+	{
+		const auto cached { m_groups.find( group.id ) };
+		if ( cached == m_groups.end() ) continue;
+
+		for ( const auto& item : group.items )
+		{
+			const auto found { cached->second.subscriptions.find( item.id ) };
+			if ( found == cached->second.subscriptions.end() ) continue;
+
+			auto& state { found->second };
+			if ( state.record_count == item.record_count && state.record_size_bytes == item.record_size_bytes )
+				continue;
+
+			state.record_count = item.record_count;
+			state.record_size_bytes = item.record_size_bytes;
+			EventSessions::global()->publish(
+				EventKind::subscription_state,
+				group.id,
+				[ & ] { return subscriptionState( group.id, item.id, state ); } );
+		}
+	}
 }
 
 runtime::Task<> DownloaderStateFeed::refreshSessions( db::DBContext& db, SessionChanges changes )

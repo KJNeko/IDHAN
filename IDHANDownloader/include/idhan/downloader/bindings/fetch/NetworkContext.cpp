@@ -158,7 +158,10 @@ static bool appendHeaderLine( std::unique_ptr< curl_slist, CurlHeaderListDeleter
 
 struct NetworkContext::Transfer
 {
-	Transfer( std::string url, std::string host ) : hostname( std::move( host ) ), response { .url = std::move( url ) }
+	Transfer( const BandwidthObserver& observer, std::string url, std::string host ) :
+	  bandwidth( observer ),
+	  hostname( std::move( host ) ),
+	  response { .url = std::move( url ) }
 	{}
 
 	// Decide before publishing headers. A retry must never expose its intermediate body.
@@ -178,6 +181,17 @@ struct NetworkContext::Transfer
 		return std::nullopt;
 	}
 
+	void observe( const NetworkSample sample ) const noexcept
+	try
+	{
+		if ( bandwidth ) bandwidth( hostname, sample );
+	}
+	catch ( ... )
+	{
+		// Accounting failures must not interrupt a download.
+	}
+
+	const BandwidthObserver& bandwidth;
 	std::string hostname;
 	std::string method { "GET" };
 	std::vector< std::byte > body {};
@@ -534,6 +548,7 @@ std::size_t NetworkContext::writeBody( char* bytes, std::size_t size, std::size_
 	const auto length { size * count };
 	if ( length == 0 ) return 0;
 
+	transfer.observe( { .bytes = length } );
 	try
 	{
 		const auto chunk { std::as_bytes( std::span { bytes, length } ) };
@@ -746,6 +761,11 @@ void NetworkContext::reportStats() const noexcept
 	}
 	catch ( ... )
 	{}
+}
+
+void NetworkContext::setBandwidthObserver( BandwidthObserver observer )
+{
+	runOnLoop( [ this, &observer ] { m_bandwidth = std::move( observer ); } );
 }
 
 void NetworkContext::setStatsObserver( downloader::ProgressObserver observer )
@@ -1030,12 +1050,20 @@ void NetworkContext::finish( const std::shared_ptr< Transfer >& transfer, CURLco
 
 void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLcode result )
 {
+	const auto elapsed { millisecondsSince( transfer->started ) };
+	// Returning zero from the header callback deliberately stops a retryable HTTP response.
+	transfer->observe(
+		{ .status = transfer->response.status,
+		  .duration_ms = elapsed,
+		  .failed = result != CURLE_OK && result != CURLE_ABORTED_BY_CALLBACK && !transfer->retry_wait,
+		  .canceled = result == CURLE_ABORTED_BY_CALLBACK } );
+
 	spdlog::debug(
 		"Transfer {} {} ended ({}) after {} ms",
 		transfer->method,
 		transfer->response.url,
 		curl_easy_strerror( result ),
-		millisecondsSince( transfer->started ) );
+		elapsed );
 	auto* easy { transfer->easy.get() };
 	curl_multi_remove_handle( m_multi, easy );
 	m_active.erase( easy );
@@ -1385,7 +1413,9 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 
 	appendBrowserCookies( request, parsed );
 
-	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
+	const auto transfer {
+		std::make_shared< Transfer >( m_bandwidth, std::string { parsed.get_href() }, std::string { hostname } )
+	};
 	transfer->method = std::move( request.method );
 	transfer->body = std::move( request.body );
 	transfer->preserve_user_agent = request.preserve_user_agent;

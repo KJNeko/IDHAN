@@ -20,6 +20,9 @@ std::expected< void, js::JSException > installSessionBindings( const std::shared
 	auto subscription_store_e { js::installClassBindings< SubscriptionKeyValueStore >( runtime ) };
 	if ( !subscription_store_e.has_value() ) return std::unexpected { std::move( subscription_store_e.error() ) };
 
+	auto signal_e { js::installClassBindings< DeadSubscriptionSignal >( runtime ) };
+	if ( !signal_e ) return std::unexpected { std::move( signal_e.error() ) };
+
 	auto site_e { js::installClassBindings< ParserSite >( runtime ) };
 	if ( !site_e.has_value() ) return std::unexpected { std::move( site_e.error() ) };
 

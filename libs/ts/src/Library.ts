@@ -7,7 +7,7 @@ import {IDHANRecord, type TagInput} from './Record.js';
 import type {RecordBatch} from './RecordInfo.js';
 import {metadataBatches} from './internal/recordMetadata.js';
 import type {
-	AutocompleteOptions, ClientOptions, FileImportResult, ImportHistoryOptions, ImportHistoryResponse,
+	AutocompleteOptions, HostBandwidth, ClientOptions, FileImportResult, ImportHistoryOptions, ImportHistoryResponse,
 	DirectTagRelationships, NamedRelationshipSet, RelationshipEdit, RelationshipOwner,
 	RelationshipSet,
 	RelationshipStep,
@@ -41,6 +41,22 @@ export class IDHANLibrary {
 
 	public verifyAuthentication(): Promise<{ authenticated: boolean }> {
 		return this.#http.json('/auth/verify');
+	}
+
+	public async retryDownloadItem(sessionId: number, itemId: number): Promise<void> {
+		await this.#http.response(`/downloader/session/${sessionId}/urls/${itemId}/retry`, {method: 'POST'});
+	}
+
+	public retryFailedDownloads(sessionId: number): Promise<{ queued: number }> {
+		return this.#http.json(`/downloader/session/${sessionId}/retry-failed`, {method: 'POST'});
+	}
+
+	public async deleteDownloadSession(sessionId: number): Promise<void> {
+		await this.#http.response(`/downloader/session/${sessionId}/delete`, {method: 'DELETE'});
+	}
+
+	public setDownloadErrorSilenced(sessionId: number, itemId: number, silenced: boolean): Promise<void> {
+		return this.#http.update(`/downloader/session/${sessionId}/urls/${itemId}/silence`, {silenced});
 	}
 
 	public async thumbnailSizes(signal?: AbortSignal): Promise<number[] | undefined> {
@@ -227,10 +243,18 @@ export class IDHANLibrary {
 		return {updated};
 	}
 
+	/** Totals per exact hostname. Bounds are inclusive start and exclusive end in Unix seconds. */
+	public bandwidth(
+		options: { start?: number; end?: number; seconds?: never } | { seconds: number } = {},
+		signal?: AbortSignal
+	): Promise<HostBandwidth[]> {
+		return this.#http.json('/bandwidth' + query(options), {signal}, {keys: ['bytes_received']});
+	}
+
 	public importHistory(options: ImportHistoryOptions = {}): Promise<ImportHistoryResponse> {
 		const utc_offset_minutes = options.utc_offset_minutes ?? -new Date().getTimezoneOffset();
 		return this.#http.json('/records/stats/imports' + query({...options, utc_offset_minutes}), {}, {
-			keys: ['imported', 'imported_size', 'deleted', 'total', 'total_size']
+			keys: ['imported', 'imported_size', 'deleted', 'deleted_size', 'total', 'total_size']
 		});
 	}
 }

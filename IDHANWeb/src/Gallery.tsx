@@ -113,12 +113,12 @@ const RecordTags = memo(function RecordTags({tags}: { tags?: string[] }) {
 });
 
 export function Gallery({query, rev, sequence}: {
-	query: string;
+	query: string | undefined;
 	rev: number;
 	sequence: (ids: number[]) => void;
 }) {
 	const {client, open, search, refresh} = useArchive();
-	const [text, edit] = useState(query);
+	const [text, edit] = useState(query ?? '');
 	const [lookupError, fail] = useState('');
 	const [focused, focus] = useState(false);
 	const [sort, order] = useState<SearchSort>('import_time');
@@ -133,7 +133,7 @@ export function Gallery({query, rev, sequence}: {
 	const [selected, select] = useState<number[]>([]);
 	const [deletion, setDeletion] = useState<AbortController>();
 	const [deleteStatus, setDeleteStatus] = useState('');
-	const options = useMemo<SearchOptions>(() => ({
+	const options = useMemo<SearchOptions | undefined>(() => query === undefined ? undefined : ({
 		tags: split(query),
 		tag_domains: domain ? [+domain] : undefined,
 		include_deleted: deleted,
@@ -158,7 +158,7 @@ export function Gallery({query, rev, sequence}: {
 
 	const selection = useMemo(() => new Set(selected), [selected]);
 
-	useEffect(() => edit(query), [query, rev]);
+	useEffect(() => edit(query ?? ''), [query, rev]);
 	useEffect(() => select([]), [options]);
 	useEffect(() => sequence(ids), [ids, sequence]);
 	useEffect(() => () => deletion?.abort(), [deletion]);
@@ -239,7 +239,8 @@ export function Gallery({query, rev, sequence}: {
 					{loaded < ids.length && (
 						<small>Loading metadata · {loaded.toLocaleString()} / {ids.length.toLocaleString()}</small>
 					)}
-					<ResultTags counts={tagCounts ?? (loading ? undefined : [])} query={query}/>
+					{query !== undefined &&
+                        <ResultTags counts={tagCounts ?? (loading ? undefined : [])} query={query}/>}
 				</aside>
 				<div className="results">
 					<div className="filters">
@@ -349,10 +350,10 @@ export function Gallery({query, rev, sequence}: {
 						</section>
 					)}
 					<div className="row toolbar">
-						<span>
+						{query !== undefined && <span>
 							{ids.length.toLocaleString()} records
 							{missing > 0 && ' · ' + missing + ' missing'}
-						</span>
+						</span>}
 						<button disabled={!metadata.size || !!deletion}
 						        onClick={() => select([...metadata.keys()])}>Select loaded
 						</button>
@@ -433,7 +434,9 @@ export function Gallery({query, rev, sequence}: {
 							})}
 						</div>
 					</div>
-					{!error && <Status loading={loading} empty={!ids.length && (query ? 'No matches.' : 'No records found.')}/>}
+					{query !== undefined && !error && (
+						<Status loading={loading} empty={!ids.length && (query ? 'No matches.' : 'No records found.')}/>
+					)}
 				</div>
 			</div>
 		</>

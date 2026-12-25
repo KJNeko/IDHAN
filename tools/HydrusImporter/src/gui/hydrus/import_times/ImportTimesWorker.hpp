@@ -4,8 +4,8 @@
 #include <QRunnable>
 
 #include <cstdint>
+#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "HydrusImporter.hpp"
@@ -17,9 +17,16 @@ class ImportTimesWorker : public QObject, public QRunnable
 	idhan::hydrus::HydrusImporter* m_importer;
 	bool m_preprocessed { false };
 
-	std::string m_files_table {};
-	std::string m_timestamp_column {};
-	std::int64_t m_timestamp_divisor { 1 };
+	struct HistoryEntry
+	{
+		idhan::hydrus::HashID hash_id;
+		std::optional< std::int64_t > imported;
+		std::optional< std::int64_t > deleted;
+		std::int64_t size;
+	};
+
+	std::string m_history_query;
+	bool m_has_local_hashes { false };
 
   signals:
 	void preprocessingFinished( bool success );
@@ -41,5 +48,5 @@ class ImportTimesWorker : public QObject, public QRunnable
 
   private:
 
-	std::int64_t flushImportTimes( std::vector< std::pair< idhan::hydrus::HashID, std::int64_t > >& batch );
+	std::int64_t flushImportTimes( std::vector< HistoryEntry >& batch );
 };

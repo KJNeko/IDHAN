@@ -38,6 +38,7 @@ export interface SubscriptionState {
 	latest_post_at: number | null;
 	/** Distinct records the subscription has linked. */
 	record_count: number;
+	record_size_bytes?: bigint;
 	/** When the scheduler next runs it, in unix seconds. */
 	next_run_at: number;
 }
@@ -72,12 +73,12 @@ export class Subscriptions extends EventStore<SubscriptionEventName> {
 		await this.setWatching(group_count_events, undefined, "counts", watch);
 	}
 
-	public isWatchingGroup(id: number): boolean {
+	public isWatchingGroup(id: number | undefined): boolean {
 		return this.watching(group_events, id, "group");
 	}
 
-	/** Watches one group's settings, counts and subscriptions. */
-	public async watchGroup(id: number, watch: boolean) {
+	/** Watches settings, counts and subscriptions for one group or all groups when the ID is undefined. */
+	public async watchGroup(id: number | undefined, watch: boolean) {
 		await this.setWatching(group_events, id, "group", watch);
 	}
 
@@ -115,6 +116,7 @@ export class Subscriptions extends EventStore<SubscriptionEventName> {
 					last_imported_count: event.last_imported_count ?? null,
 					latest_post_at: event.latest_post_at ?? null,
 					record_count: event.record_count,
+					record_size_bytes: event.record_size_bytes == null ? undefined : BigInt(event.record_size_bytes),
 					next_run_at: event.next_run_at
 				};
 				break;

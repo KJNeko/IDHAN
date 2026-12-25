@@ -24,6 +24,11 @@ namespace idhan::downloader
 
 class ParserSite;
 
+struct DeadSubscriptionSignal
+{
+	[[= js::Getter( "reason" )]] std::string reason;
+};
+
 class ParserSession
 {
 	std::shared_ptr< ParserSite > m_site;

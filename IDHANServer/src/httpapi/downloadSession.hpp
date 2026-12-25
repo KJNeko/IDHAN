@@ -67,6 +67,11 @@ struct RetryFailedSessionResponse
 	std::int64_t queued;
 };
 
+struct SilenceDownloadErrorRequest
+{
+	bool silenced;
+};
+
 struct DownloaderSessionStatusResponse
 {
 	DownloadSessionID id;
@@ -79,6 +84,7 @@ struct DownloaderSessionStatusResponse
 	std::int64_t failed;
 	std::int64_t canceled;
 	std::int64_t skipped;
+	std::int64_t unresolved;
 };
 
 struct DownloaderSessionWorkResponse
@@ -89,6 +95,7 @@ struct DownloaderSessionWorkResponse
 	std::int64_t created_at;
 	std::optional< std::int64_t > finished_at;
 	std::optional< std::string > error_message;
+	bool error_silenced;
 	std::optional< std::string > url;
 	std::optional< http::JsonDocument > tags;
 	std::optional< http::JsonDocument > generator_invocation;
@@ -146,6 +153,7 @@ struct SubscriptionStatusResponse
 	//! The newest post seen, in unix seconds; a subscription dies when this is too long ago.
 	std::optional< std::int64_t > latest_post_at;
 	std::int64_t record_count;
+	std::int64_t record_size_bytes;
 	std::vector< RecordID > record_ids;
 };
 
@@ -288,6 +296,18 @@ addDownloaderSessionWork( http::RequestContext context, http::JsonBody< AddDownl
 [[= http::Output< http::ErrorResponse >{503}]]
 http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > >
 retryDownloaderSessionUrl( http::RequestContext context );
+
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/session/{id}/urls/{url_id}/silence"}]]
+[[= http::Group{"Downloader"}]]
+[[= http::Description{"Silences or restores a failed item's warning for all users without changing the failure."}]]
+[[= http::Validation< http::validation::PositiveInteger< DownloadSessionID > >{"id"}]]
+[[= http::Validation< http::validation::PositiveInteger< SessionUrlID > >{"url_id"}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{404}]]
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > silenceDownloadError(
+	db::DBContext& db,
+	http::RequestContext context,
+	http::JsonBody< SilenceDownloadErrorRequest > body );
 
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/downloader/session/{id}/retry-failed"}]]
 [[= http::Group{"Downloader"}]]

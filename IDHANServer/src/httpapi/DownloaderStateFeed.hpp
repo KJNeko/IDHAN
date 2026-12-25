@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "EventSessions.hpp"
 #include "IDHANTypes.hpp"
@@ -31,6 +32,7 @@ struct SessionCounts
 	std::int64_t failed {};
 	std::int64_t canceled {};
 	std::int64_t skipped {};
+	std::int64_t unresolved {};
 
 	bool operator==( const SessionCounts& ) const = default;
 };
@@ -93,6 +95,7 @@ struct CachedSubscription
 	std::optional< std::int64_t > latest_post_at;
 	//! Distinct records the subscription has linked.
 	std::int64_t record_count {};
+	std::int64_t record_size_bytes {};
 	//! When the scheduler next runs it, in unix seconds.
 	std::int64_t next_run_at {};
 
@@ -143,6 +146,7 @@ class DownloaderStateFeed
 
 	void invalidate() noexcept;
 	runtime::Task<> refreshSubscriptions( db::DBContext& db );
+	runtime::Task<> refreshSubscriptionTotals( db::DBContext& db, std::vector< SubscriptionID > ids );
 	runtime::Task<> refreshSessions( db::DBContext& db, SessionChanges changes );
 	void publishSubscriptionRecord( DownloadSessionID session, SubscriptionID subscription, RecordID record );
 	void publishWorkerStats( const Json::Value& stats );

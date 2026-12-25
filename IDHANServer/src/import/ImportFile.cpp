@@ -241,6 +241,7 @@ struct ImportTarget
 	const SHA256& sha256,
 	const std::span< const std::byte > data,
 	const ImportTarget& target,
+	const MimeID detected_mime,
 	const std::optional< std::chrono::system_clock::time_point > remote_mtime )
 {
 	db::DBBindings current_bindings {};
@@ -251,17 +252,19 @@ struct ImportTarget
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    cluster_id, mime_id
+					    cluster_id, mime_id, cluster_delete_time IS NOT NULL
 					FROM file_info
 					WHERE file_info.record_id = $1
 				)SQL",
 				std::move( current_bindings ) )
-			.rows< std::optional< ClusterID >, std::optional< MimeID > >()
+			.rows< std::optional< ClusterID >, std::optional< MimeID >, bool >()
 	};
 	if ( current.empty() )
 		co_return std::unexpected( ImportError { 500, std::format( "No file info for record {}", record_id ) } );
 
-	const auto [ cluster_id, mime_id ] { current.row( 0 ) };
+	const auto [ cluster_id, stored_mime, deleted ] { current.row( 0 ) };
+	// Imported deletion markers have no file to inspect until a forced reimport.
+	const auto mime_id { deleted && stored_mime == mime_ids::UNKNOWN ? std::optional { detected_mime } : stored_mime };
 	std::optional< filesystem::ClusterInfo > current_cluster;
 	if ( cluster_id ) current_cluster = filesystem::ClusterManager::getInstance().find( *cluster_id );
 	if ( current_cluster && current_cluster->read_only )
@@ -293,6 +296,8 @@ struct ImportTarget
 	update_bindings.bind( target.id );
 	update_bindings.bind( filesystem::toMicroseconds( written->mtime ) );
 	update_bindings.bind( filesystem::toMicroseconds( written->btime ) );
+	update_bindings.bind( mime_id );
+	update_bindings.bind( static_cast< std::int64_t >( data.size() ) );
 	co_await db
 		.query(
 			//language=postgresql
@@ -302,6 +307,8 @@ struct ImportTarget
 				SET cluster_store_time = now(),
 				    cluster_id = $2,
 				    cluster_delete_time = NULL,
+				    mime_id = CASE WHEN cluster_delete_time IS NOT NULL THEN $5 ELSE mime_id END,
+				    size = CASE WHEN cluster_delete_time IS NOT NULL THEN $6 ELSE size END,
 				    file_mtime = TIMESTAMP 'epoch' + $3::bigint * INTERVAL '1 microsecond',
 				    file_ctime = TIMESTAMP 'epoch' + $4::bigint * INTERVAL '1 microsecond'
 				WHERE record_id = $1
@@ -437,7 +444,9 @@ runtime::Task< std::expected< ImportOutcome, ImportError > > importFile(
 
 	if ( should_store )
 	{
-		auto stored { co_await storeRecordFile( db, record_id, sha256, data, *target_cluster_e, remote_mtime ) };
+		auto stored {
+			co_await storeRecordFile( db, record_id, sha256, data, *target_cluster_e, mime_id, remote_mtime )
+		};
 		if ( !stored ) co_return std::unexpected( std::move( stored.error() ) );
 
 		if ( missing_record ) notifications::onFileFound( *missing_record );

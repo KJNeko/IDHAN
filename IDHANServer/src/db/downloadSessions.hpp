@@ -64,6 +64,7 @@ struct DownloadSessionStatus
 	std::int64_t failed;
 	std::int64_t canceled;
 	std::int64_t skipped;
+	std::int64_t unresolved;
 };
 
 struct DownloadSessionRecord
@@ -84,6 +85,7 @@ struct DownloadSessionWorkStatus
 	std::optional< std::string > url;
 	std::optional< std::string > tags_json;
 	std::optional< std::string > generator_json;
+	bool error_silenced {};
 	std::vector< DownloadSessionRecord > record_ids {};
 };
 
@@ -104,7 +106,14 @@ struct DownloadSessionError
 	SessionUrlID id;
 	std::optional< std::string > url;
 	std::optional< std::string > error_message;
+	bool error_silenced {};
 };
+
+[[nodiscard]] runtime::Task< bool > setDownloadErrorSilenced(
+	DBContext& db,
+	DownloadSessionID session,
+	SessionUrlID item,
+	bool silenced );
 
 struct LearnedDownloadHost
 {
@@ -253,7 +262,9 @@ struct FinishedDownloadWork
 	DownloadSessionID session,
 	SessionUrlID id,
 	std::optional< std::string > error,
-	std::optional< std::string > canonical_url );
+	std::optional< std::string > canonical_url,
+	bool skipped,
+	bool dead_subscription );
 [[nodiscard]] runtime::Task<> requeueDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
 
 } // namespace idhan::db

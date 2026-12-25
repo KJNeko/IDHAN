@@ -20,6 +20,7 @@ struct ImportHistoryDay
 	std::int64_t deleted;
 	std::int64_t total;
 	std::int64_t total_size;
+	std::int64_t deleted_size;
 };
 
 [[nodiscard]] runtime::Task< std::vector< ImportHistoryDay > > importHistory(
@@ -31,6 +32,19 @@ struct ImportHistoryDay
 [[nodiscard]] runtime::Task< std::int64_t > backdateImportTimes(
 	DBContext& db,
 	std::vector< std::vector< std::byte > > hashes,
-	std::vector< std::int64_t > import_times );
+	std::vector< std::int64_t > import_times,
+	std::vector< std::int64_t > sizes );
+
+struct DeletedFileHistory
+{
+	std::vector< std::byte > hash;
+	std::optional< std::int64_t > import_time;
+	std::int64_t delete_time;
+	std::int64_t size;
+};
+
+[[nodiscard]] runtime::Task< std::int64_t > importDeletedFiles(
+	DBContext& db,
+	const std::vector< DeletedFileHistory >& files );
 
 } // namespace idhan::db

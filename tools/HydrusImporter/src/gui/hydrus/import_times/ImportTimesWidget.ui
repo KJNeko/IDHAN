@@ -53,8 +53,8 @@
                                                 </size>
                                             </property>
                                             <property name="text">
-                                                <string>Name: File import times
-                                                    Type: Import times
+                                                <string>Name: File history
+                                                    Type: Import times and deletion markers
                                                 </string>
                                             </property>
                                             <property name="minimumLines" stdset="0">
@@ -132,6 +132,12 @@
                             </item>
                             <item>
                                 <widget class="QCheckBox" name="cbShouldImport">
+                                    <property name="toolTip">
+                                        <string>Import file history and remember confirmed deletions from Hydrus
+                                            storage. Files still in trash are excluded. IDHAN skips matching files on
+                                            normal imports. Undated deletions use the date of this history import.
+                                        </string>
+                                    </property>
                                     <property name="text">
                                         <string>Import</string>
                                     </property>

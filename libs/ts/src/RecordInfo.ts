@@ -1,3 +1,4 @@
+import type {SubscriptionState} from './Subscriptions.js';
 import type {ArchiveID, RecordID} from './ids.js';
 
 /** A snapshot of a record, independent of how the server stores or serializes it. */
@@ -6,6 +7,13 @@ export interface RecordInfo {
 	sha256: string;
 	archiveIds: ArchiveID[];
 	subscriptionIds: number[];
+	/** Group and source details supplied by single-record lookups. */
+	subscriptions?: {
+		id: number;
+		groupId: number;
+		groupName: string;
+		parameters: SubscriptionState['parameters'];
+	}[];
 	/** Resolved containing records, when supplied by a single-record lookup. */
 	archiveRecords?: {archiveId: ArchiveID; recordId: RecordID}[];
 	tags: RecordTag[];
@@ -35,6 +43,7 @@ export interface RecordFileInfo {
 	extension?: string;
 	modifiedAt?: Date;
 	createdAt?: Date;
+	importedAt?: Date;
 	parsed?: boolean;
 }
 

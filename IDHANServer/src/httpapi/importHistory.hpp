@@ -32,6 +32,7 @@ struct RecordImportTimeInput
 {
 	std::string sha256;
 	[[= http::Minimum { 0 }]] std::int64_t import_time;
+	[[= http::Minimum { 0 }]] http::possiblyMissing< std::int64_t > size;
 };
 
 struct SetImportTimesBody
@@ -56,6 +57,27 @@ http::HTTPTask< http::JsonResult< ImportHistoryResponse > > getImportHistory( db
 [[= http::Group{"Records"}]]
 [[= http::Output< http::ErrorResponse >{400}]]
 http::HTTPTask< http::JsonResult< ImportTimesUpdatedResponse > > setImportTimes( db::DBContext& db, http::JsonBody< SetImportTimesBody > body );
+// clang-format on
+
+struct DeletedFileInput
+{
+	std::string sha256;
+	[[= http::Minimum { 0 }]] http::possiblyMissing< std::int64_t > import_time;
+	[[= http::Minimum { 0 }]] std::int64_t delete_time;
+	[[= http::Minimum { 0 }]] std::int64_t size;
+};
+
+struct DeletedHistoryBody
+{
+	std::vector< DeletedFileInput > records;
+};
+
+// clang-format off
+[[= http::Post{"/records/deleted-history"}]]
+[[= http::Group{"Records"}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+http::HTTPTask< http::JsonResult< ImportTimesUpdatedResponse > > importDeletedHistory(
+	db::DBContext& db, http::JsonBody< DeletedHistoryBody > body );
 // clang-format on
 
 } // namespace idhan::httpapi

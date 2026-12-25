@@ -88,6 +88,7 @@ struct SubscriptionStatus
 	std::optional< std::int64_t > latest_post_at;
 	bool ready;
 	std::int64_t record_count;
+	std::int64_t record_size_bytes;
 	std::vector< RecordID > record_ids;
 };
 

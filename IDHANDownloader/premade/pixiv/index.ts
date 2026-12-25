@@ -11,7 +11,7 @@ import {
 	fetchArtworkPages,
 	fetchDirectArtwork,
 	fetchUgoiraFile,
-	PixivRateLimitError,
+	PixivHttpError,
 } from "./api.js";
 
 const idParameter = {
@@ -172,7 +172,16 @@ export default class Pixiv {
 	): Promise<void> {
 		const artistId = inputId(input.params);
 		const source = new URL(`/users/${artistId}/illustrations`, input.domain);
-		const ids = await fetchArtistArtworkIds(session, artistId, source);
+
+		let ids: string[];
+		try {
+			ids = await fetchArtistArtworkIds(session, artistId, source);
+		} catch (error) {
+			if (session.subscription && error instanceof PixivHttpError && error.status === 404) {
+				throw session.subscription.dead(`Pixiv artist ${artistId} profile returned HTTP 404`);
+			}
+			throw error;
+		}
 
 		const store = session.subscriptionKv;
 		const previous = store && session.isSubscription ? await store.get<string[]>(seenArtworksKey) : undefined;
@@ -198,7 +207,7 @@ export default class Pixiv {
 		try {
 			artwork = await fetchDirectArtwork(session, id, source);
 		} catch (error) {
-			if (error instanceof PixivRateLimitError) throw error;
+			if (error instanceof PixivHttpError && error.status === 429) throw error;
 			artwork = await fetchArtworkDetails(session, id, source);
 		}
 		const files = await artworkFiles(artwork, source, session);

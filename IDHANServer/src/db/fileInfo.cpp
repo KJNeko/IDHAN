@@ -20,7 +20,7 @@ runtime::Task< UrlRecordLookup > recordsForUrl( DBContext& db, std::string url )
 			.query(
 				//language=postgresql
 				R"SQL(
-				SELECT u.url_type::text, fi.cluster_store_time IS NOT NULL,
+				SELECT u.url_type::text, fi.cluster_store_time IS NOT NULL OR fi.cluster_delete_time IS NOT NULL,
 				       CASE WHEN fi.cluster_id IS NOT NULL AND fi.cluster_store_time IS NOT NULL
 				                 AND fi.cluster_delete_time IS NULL THEN fi.record_id END
 				FROM urls u

@@ -440,6 +440,7 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const Rec
 					    m.best_extension,
 					    (EXTRACT(EPOCH FROM fi.file_mtime) * 1000000)::BIGINT AS file_mtime,
 					    (EXTRACT(EPOCH FROM fi.file_ctime) * 1000000)::BIGINT AS file_ctime,
+					    (EXTRACT(EPOCH FROM fi.cluster_store_time) * 1000000)::BIGINT AS imported_at,
 					    md.simple_mime_type,
 					    md.json::text AS json,
 					    ARRAY(
@@ -480,6 +481,7 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const Rec
 				std::optional< std::string >,
 				std::optional< std::int64_t >,
 				std::optional< std::int64_t >,
+				std::optional< std::int64_t >,
 				std::optional< std::uint16_t >,
 				std::optional< std::string >,
 				std::vector< ArchiveID >,
@@ -497,6 +499,7 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const Rec
 		  extension,
 		  modified,
 		  created,
+		  imported,
 		  simple_type,
 		  json,
 		  archives,
@@ -508,6 +511,7 @@ runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const Rec
 	entry.size = size;
 	entry.file_mtime = modified;
 	entry.file_ctime = created;
+	entry.imported_at = imported;
 	entry.archive_ids = std::move( archives );
 	entry.subscription_ids = std::move( subscriptions );
 	entry.urls = std::move( urls );

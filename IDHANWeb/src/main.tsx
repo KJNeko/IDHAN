@@ -71,18 +71,19 @@ function App() {
 function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 	const [page, setPage] = useState<Page>('Library');
 
-	const [query, setQuery] = useState('rating:safe');
+	// An explicitly submitted empty string searches the whole library.
+	const [query, setQuery] = useState<string>();
 	const [rev, reload] = useState(0);
 	const tagMenu = useTagMenu(() => reload(r => r + 1));
 	const [id, view] = useState<number>();
-	const [subscription, setSubscription] = useState<{ id: number; visit: number }>();
+	const [target, setTarget] = useState<{ id: number; visit: number }>();
 	const [ids, sequence] = useState<number[]>([]);
 	const domains = useLoad(String(rev), (s) => client.tagDomains(s));
 	const version = useLoad('', () => client.version());
 
-	function go(p: Page, subscription?: number) {
-		setSubscription((previous) => subscription === undefined ? undefined :
-			{id: subscription, visit: (previous?.visit ?? 0) + 1});
+	function go(p: Page, targetId?: number) {
+		setTarget((previous) => targetId === undefined ? undefined :
+			{id: targetId, visit: (previous?.visit ?? 0) + 1});
 		view(undefined);
 		setPage(p);
 		window.scrollTo(0, 0);
@@ -99,8 +100,10 @@ function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 				client,
 				domains: domains.data ?? [],
 				open: view,
-				subscriptionId: subscription?.id,
+				subscriptionId: page === 'Subscriptions' ? target?.id : undefined,
 				openSubscription: (id) => go('Subscriptions', id),
+				downloadSessionId: page === 'Downloads' ? target?.id : undefined,
+				openDownloads: (id) => go('Downloads', id),
 				search,
 				refresh: () => reload((r) => r + 1),
 			}}
@@ -126,7 +129,7 @@ function Workspace({client, exit}: { client: IDHANClient; exit: () => void }) {
 				) : page === 'Tags' ? (
 					<Tags rev={rev}/>
 				) : (
-					<Tools key={subscription?.visit} page={page} rev={rev}/>
+					<Tools key={target?.visit} page={page} rev={rev}/>
 				)}
 			</main>
 			<footer className="statusbar">

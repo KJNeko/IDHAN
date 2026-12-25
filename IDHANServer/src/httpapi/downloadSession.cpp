@@ -66,6 +66,7 @@ static runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionGro
 				  .last_imported_count = item.last_imported_count,
 				  .latest_post_at = item.latest_post_at,
 				  .record_count = item.record_count,
+				  .record_size_bytes = item.record_size_bytes,
 				  .record_ids = std::move( item.record_ids ) } );
 		}
 
@@ -443,7 +444,7 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > ren
 		if ( !co_await db::renameDownloadSession( db, id, std::move( name ) ) )
 			co_return http::Response::error( 404, "Download session not found" );
 
-		if ( auto* service = download_service.load() ) co_await service->downloadSessionRenamed( id );
+		if ( auto* service = download_service.load() ) co_await service->notifySessionChanged( id );
 		co_return http::EmptyResponse< 204 > {};
 	}
 	catch ( const db::DBConstraintError& error )
@@ -517,6 +518,20 @@ http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > ret
 	co_return http::Response::error( 503, "Downloader is shutting down" );
 }
 
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > silenceDownloadError(
+	db::DBContext& db,
+	http::RequestContext context,
+	http::JsonBody< SilenceDownloadErrorRequest > body )
+{
+	const auto session { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	const auto item { *context.parameters().scalar< SessionUrlID >( "url_id" ) };
+	if ( !co_await db::setDownloadErrorSilenced( db, session, item, body.value.silenced ) )
+		co_return http::Response::error( 404, "Failed download item not found" );
+
+	if ( auto* service = download_service.load() ) co_await service->notifySessionChanged( session, item );
+	co_return http::EmptyResponse< 204 > {};
+}
+
 http::HTTPTask< http::JsonResult< RetryFailedSessionResponse, 202 > > retryFailedDownloaderSession(
 	http::RequestContext context )
 {
@@ -545,7 +560,8 @@ static DownloaderSessionStatusResponse sessionStatus( db::DownloadSessionStatus 
 		.completed = session.completed,
 		.failed = session.failed,
 		.canceled = session.canceled,
-		.skipped = session.skipped
+		.skipped = session.skipped,
+		.unresolved = session.unresolved
 	};
 }
 
@@ -659,6 +675,7 @@ static DownloaderSessionWorkResponse sessionWork( db::DownloadSessionWorkStatus 
 		.created_at = work.created_at,
 		.finished_at = work.finished_at,
 		.error_message = std::move( work.error_message ),
+		.error_silenced = work.error_silenced,
 		.url = std::move( work.url ),
 		.tags = jsonDocument( std::move( work.tags_json ) ),
 		.generator_invocation = jsonDocument( std::move( work.generator_json ) ),

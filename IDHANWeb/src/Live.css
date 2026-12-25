@@ -47,16 +47,67 @@
     white-space: nowrap;
 }
 
+.session-table .session-delete {
+    color: #ffaca3;
+    border-color: #88554f;
+}
+
 .session-items {
     padding: 2px 4px 2px 16px;
     border-left: 2px solid var(--accent);
 }
 
-.session-items .row:first-child,
+.session-items > .row:first-child,
 .log-table {
     margin-bottom: 4px;
 }
 
+.download-tree,
+.download-tree ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.download-tree ul {
+    margin-left: 12px;
+    padding-left: 18px;
+    border-left: 1px solid var(--line);
+}
+
+.download-tree ul > li {
+    position: relative;
+}
+
+.download-tree ul > li::before {
+    content: "";
+    position: absolute;
+    top: 14px;
+    left: -18px;
+    width: 14px;
+    border-top: 1px solid var(--line);
+}
+
+.download-item {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    flex-wrap: wrap;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 28px;
+}
+
+.download-item .session-text {
+    flex: 1 1 48ch;
+}
+
+.download-item .row {
+    max-width: 100%;
+}
+
+.session-table .unresolved,
 .session-table .failed,
 .log-table :is(.error, .critical) {
     color: #ff928a;

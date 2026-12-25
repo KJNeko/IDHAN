@@ -2,6 +2,7 @@
 export const API_PREFIXES = [
 	'/api',
 	'/auth',
+	'/bandwidth',
 	'/clusters',
 	'/db',
 	'/downloader',

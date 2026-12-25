@@ -30,6 +30,7 @@ export interface SessionCounts {
 	running: number;
 	completed: number;
 	failed: number;
+	unresolved?: number;
 	canceled: number;
 	skipped: number;
 }
@@ -88,6 +89,7 @@ export interface ItemStatusEvent extends IDHANEvent {
 	status: SessionItemStatus;
 	finished_at: number | null;
 	error_message: string | null;
+	error_silenced?: boolean;
 }
 
 export interface ItemRecordsEvent extends IDHANEvent {
@@ -168,6 +170,8 @@ export interface SubscriptionStateEvent extends IDHANEvent {
 	latest_post_at?: number | null;
 	/** Distinct records the subscription has linked. */
 	record_count: number;
+	/** Known bytes across distinct records, preserved as a decimal string. */
+	record_size_bytes?: string;
 	/** When the scheduler next runs it, in unix seconds. */
 	next_run_at: number;
 }

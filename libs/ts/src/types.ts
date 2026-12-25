@@ -27,6 +27,8 @@ export interface ImportHistoryDay {
 	imported: bigint;
 	imported_size: bigint;
 	deleted: bigint;
+	/** Daily bytes deleted, including markers with unknown import dates. */
+	deleted_size?: bigint;
 	total: bigint;
 	/** Net stored bytes at day end. Absent on older servers. */
 	total_size?: bigint;
@@ -144,3 +146,20 @@ export type FileImportResult = {
 	reason: string;
 	reason_id: number;
 };
+
+export interface HostBandwidth {
+	host: string;
+	totals: {
+		bytes_received: bigint;
+		/** Finished attempts, including retries and cancellations. */
+		requests: number;
+		redirects: number;
+		client_errors: number;
+		server_errors: number;
+		/** HTTP 429 responses, also included in client_errors. */
+		rate_limited: number;
+		transport_errors: number;
+		canceled: number;
+		duration_ms: number;
+	};
+}

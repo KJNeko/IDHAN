@@ -286,7 +286,7 @@ function Related({record}: { record: IDHANRecord }) {
 					<button key={id} onClick={() => open(id)}>
 						<Media id={id}/>
 						<small>
-							#{id} · Δ {distance}
+							#{id} Δ {distance}
 						</small>
 					</button>
 				))}
@@ -349,6 +349,7 @@ function Info({
 	const fields = [
 		['Format', file?.mimeType ?? file?.extension],
 		['Size', bytes(file?.sizeBytes)],
+		['Imported', file?.importedAt?.toLocaleString()],
 		['Created', file?.createdAt?.toLocaleString()],
 		['Modified', file?.modifiedAt?.toLocaleString()],
 		...Object.entries({...media, ...data.archive}),
@@ -374,12 +375,19 @@ function Info({
 						<th scope="row">Subscriptions</th>
 						<td>
 							<div className="row viewer-tags">
-								{data.subscriptionIds.map((id) => (
-									<button key={id} title={`Open subscription #${id}`}
-									        onClick={() => openSubscription(id)}>
-										#{id}
-									</button>
-								))}
+								{data.subscriptionIds.map((id) => {
+									const sub = data.subscriptions?.find((item) => item.id === id);
+									const source = Object.entries(sub?.parameters ?? {})
+									.map(([key, value]) => `${key}=${value}`).join(' ');
+									const label = [sub?.groupName, source, `#${id}`].filter(Boolean).join(' ');
+									return (
+										<button key={id} className="viewer-subscription"
+												title={sub ? `Open subscription #${id} in ${sub.groupName} (group #${sub.groupId})` : `Open subscription #${id}`}
+												onClick={() => openSubscription(id)}>
+											{label}
+										</button>
+									);
+								})}
 							</div>
 						</td>
 					</tr>
@@ -552,11 +560,11 @@ export function Viewer({id, ids, close}: { id: number; ids: number[]; close: () 
 					<div className="row">
 						{!testMedia && playable && (
 							<button onClick={() => setPlayOriginal(!playOriginal)}>
-								{original ? 'Preview' : 'Load original · ' + bytes(data?.file?.sizeBytes)}
+								{original ? 'Preview' : 'Load original ' + bytes(data?.file?.sizeBytes)}
 							</button>
 						)}
 						{testMedia ? (
-							<small>Test image · Downloads disabled</small>
+							<small>Test image Downloads disabled</small>
 						) : (
 							<Action
 								run={async () => {

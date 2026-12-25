@@ -172,8 +172,12 @@ export class IDHANEventStream {
 		// All events are JSON with a `type` field as well as a UID if the response is for a specific event
 
 		const data = parseIntegers<IDHANEvent>(event.data, {
-			keys: ['seq', 'time', 'thread'],
-			include: (parent, key) => key === 'seq' ? typeof parent.type === 'string' : parent.type === 'log',
+			keys: ['seq', 'time', 'thread', 'record_size_bytes'],
+			include: (parent, key) => {
+				if (key === 'seq') return typeof parent.type === 'string';
+				if (key === 'record_size_bytes') return parent.type === 'subscription_state';
+				return parent.type === 'log';
+			},
 			format: 'string'
 		});
 

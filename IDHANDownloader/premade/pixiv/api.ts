@@ -16,7 +16,13 @@ export interface Artwork {
 	original: string | null;
 }
 
-export class PixivRateLimitError extends Error {
+export class PixivHttpError extends Error {
+	readonly status: number;
+
+	constructor(label: string, status: number) {
+		super(`${label} returned HTTP ${status}`);
+		this.status = status;
+	}
 }
 
 async function request<T>(
@@ -34,7 +40,7 @@ async function request<T>(
 	});
 
 	// The downloader retries using Retry-After before the parser sees a final 429.
-	if (response.status === 429) throw new PixivRateLimitError(`${label} returned HTTP 429`);
+	if (response.status < 200 || response.status >= 300) throw new PixivHttpError(label, response.status);
 
 	const result = v.parseJson(response, v.object, label);
 	const error = v.boolean(result.error, `${label}.error`);

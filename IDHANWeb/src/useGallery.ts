@@ -97,11 +97,11 @@ function useVisibleRows(count: number, list: boolean, tileSize: number) {
 	return {container, rowStyle, ...range};
 }
 
-export function useGallery(options: SearchOptions, rev: number, list: boolean, tileSize: number) {
+export function useGallery(options: SearchOptions | undefined, rev: number, list: boolean, tileSize: number) {
 	const {client} = useArchive();
 	const [attempt, retry] = useState(0);
 	const key = JSON.stringify([options, rev, attempt]);
-	const search = useLoad(key, (signal) => client.search(options, signal));
+	const search = useLoad(key, (signal) => options ? client.search(options, signal) : Promise.resolve(emptyIds));
 	const ids = search.data ?? emptyIds;
 	useLayoutEffect(() => window.scrollTo(0, 0), [key]);
 
@@ -146,7 +146,7 @@ export function useGallery(options: SearchOptions, rev: number, list: boolean, t
 		ids, metadata: cache.records, missing: cache.missing, loaded: current?.loaded ?? 0,
 		tagCounts: current?.tagCounts, container, rowStyle, paddingTop, paddingBottom,
 		visible: ids.slice(start, end),
-		loading: !search.data,
+		loading: options !== undefined && !search.data,
 		error: search.error || error,
 		retry: () => search.error ? retry((n) => n + 1) : reload((n) => n + 1),
 	};

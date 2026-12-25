@@ -51,6 +51,7 @@ RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 	response.extension = std::move( entry.extension );
 	response.file_mtime = std::move( entry.file_mtime );
 	response.file_ctime = std::move( entry.file_ctime );
+	response.imported_at = entry.imported_at;
 	response.parsed = std::move( entry.parsed );
 	response.archive_id = std::move( entry.archive_id );
 	response.encrypted = std::move( entry.encrypted );
@@ -91,6 +92,31 @@ static http::HTTPTask< http::JsonResult< RecordInfoResponse > > singleRecordInfo
 	if ( !entry ) co_return http::Response::error( 404, "Record ID was not found" );
 
 	auto response { recordInfoResponse( std::move( *entry ) ) };
+	if ( !response.subscription_ids.empty() )
+	{
+		db::DBBindings bindings {};
+		bindings.bind( response.subscription_ids );
+		const auto rows {
+			co_await db
+				.query(
+					//language=postgresql
+					R"SQL(
+						SELECT s.subscription_id, g.subscription_group_id, g.name, s.values::text
+						FROM subscriptions s
+						JOIN subscription_groups g USING (subscription_group_id)
+						WHERE s.subscription_id = ANY($1)
+						ORDER BY s.subscription_id
+					)SQL",
+					std::move( bindings ) )
+				.rows< SubscriptionID, SubscriptionGroupID, std::string, std::string >()
+		};
+
+		auto& subscriptions { response.subscriptions.emplace() };
+		subscriptions.reserve( rows.size() );
+		for ( auto [ subscription_id, group_id, name, parameters ] : rows )
+			subscriptions.push_back( { subscription_id, group_id, std::move( name ), { std::move( parameters ) } } );
+	}
+
 	if ( !response.archive_ids.empty() )
 	{
 		db::DBBindings bindings {};

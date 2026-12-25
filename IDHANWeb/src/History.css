@@ -1,15 +1,27 @@
 .history {
     display: flex;
     flex-direction: column;
-    height: calc(100dvh - 74px);
-    min-height: 360px;
+    min-height: calc(100dvh - 74px);
+    gap: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.history-chart {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    margin: 0;
     gap: 6px;
+}
+
+.history-chart h3 {
+    margin: 0;
 }
 
 .history svg {
     display: block;
-    flex: 1;
-    min-height: 200px;
+    flex: 1 0 220px;
+    min-height: 220px;
     width: 100%;
     background: #131518;
     cursor: crosshair;
@@ -49,8 +61,4 @@
 
 .history input::placeholder {
     color: var(--muted);
-}
-
-.history .axes button:first-of-type {
-    margin-right: auto;
 }

@@ -32,7 +32,8 @@ origin for both connections.
 ## Library shortcuts
 
 - Enter comma-separated tags, a record number such as `#42`, or a SHA-256 digest in the search box.
-- The library opens in **Thumbnails** with `rating:safe`. Edit the search or choose **Clear tags** to browse beyond it.
+- The library opens in **Thumbnails** with a blank search box and waits for a search. Submit an empty search to browse
+  all records.
 - Use the **Size** slider beside **Thumbnails** to change the displayed tile size from 100px to 512px.
   The gallery requests the smallest configured thumbnail that covers the tile, or the largest available size.
   With the default configuration a 140px tile uses a 256px thumbnail.

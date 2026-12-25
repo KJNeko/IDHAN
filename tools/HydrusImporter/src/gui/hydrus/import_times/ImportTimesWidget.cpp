@@ -83,8 +83,7 @@ void ImportTimesWidget::processedFiles( const std::size_t count, const std::size
 {
 	m_status->recordProgress();
 	ui->fileCount->setText(
-		QString( "Files: %L1 (%L2 processed)\nBackdated in IDHAN: %L3" )
-			.arg( m_max_files )
+		QString( "Files: %L1 (%L2 processed)\nUpdated in IDHAN: %L3" ).arg( m_max_files )
 			.arg( count )
 			.arg( updated ) );
 	ui->progressBar->setValue( m_max_files == 0 ? 0 : static_cast< int >( ( count * 100 ) / m_max_files ) );

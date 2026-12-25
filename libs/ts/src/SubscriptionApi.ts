@@ -1,6 +1,12 @@
 import {Http, jsonBody, query} from './Http.js';
 import type {SubscriptionGroupSettings} from './events.js';
+import type {IntegerFields} from './internal/integers.js';
 import type {RecordID} from './ids.js';
+
+const subscriptionSizes: IntegerFields = {
+	keys: ['record_size_bytes'],
+	include: parent => 'record_count' in parent && 'id' in parent
+};
 
 /** A subscription the server suggests, because files downloaded outside any subscription point to it. */
 export interface SubscriptionRecommendation {
@@ -20,6 +26,8 @@ export interface ScheduledSubscription {
 	id: number;
 	enabled: boolean;
 	dead: boolean;
+	/** Known bytes across all distinct linked records, independent of the preview limit. */
+	record_size_bytes?: bigint;
 	/** Running now. */
 	active: boolean;
 	/** Waiting for a free slot in its group. */
@@ -43,13 +51,16 @@ export class SubscriptionApi {
 	}
 
 	public schedule(signal?: AbortSignal): Promise<ScheduledGroup[]> {
-		return this.http.json('/subscriptions?include_records=false', {signal});
+		return this.http.json('/subscriptions?include_records=false', {signal}, subscriptionSizes);
 	}
 
 	public groupsWithRecords(signal?: AbortSignal, record_limit?: number): Promise<(Omit<ScheduledGroup, 'items'> & {
 		items: (ScheduledSubscription & { record_ids: RecordID[] })[]
 	})[]> {
-		return this.http.json('/subscriptions' + query({include_records: true, record_limit}), {signal});
+		return this.http.json('/subscriptions' + query({
+			include_records: true,
+			record_limit
+		}), {signal}, subscriptionSizes);
 	}
 
 	/** Each subscription's snapshot is ascending. Only its last IDs can be among the newest. */
@@ -74,8 +85,14 @@ export class SubscriptionApi {
 		return this.http.json(`/subscriptions/${id}/records` + query(options), {signal});
 	}
 
-	public add(groupId: number, parameters: SubscriptionRecommendation['parameters'], enabled = true): Promise<void> {
-		return this.http.update(`/subscriptions/groups/${groupId}/add`, {parameters, enabled});
+	public createSubscription(groupId: number, parameters: SubscriptionRecommendation['parameters'], enabled = true): Promise<{
+		id: number
+	}> {
+		return this.http.json(`/subscriptions/groups/${groupId}/add`, jsonBody({parameters, enabled}));
+	}
+
+	public async add(groupId: number, parameters: SubscriptionRecommendation['parameters'], enabled = true): Promise<void> {
+		await this.createSubscription(groupId, parameters, enabled);
 	}
 
 	public generators(signal?: AbortSignal): Promise<{

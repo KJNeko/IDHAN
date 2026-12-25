@@ -162,6 +162,12 @@ body:has(.viewer[open]) {
     white-space: normal;
 }
 
+.viewer-tags .viewer-subscription {
+    max-width: 100%;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
 .viewer-entry {
     display: flex;
     align-items: center;

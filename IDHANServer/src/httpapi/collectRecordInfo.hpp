@@ -35,6 +35,7 @@ struct RecordInfoEntry
 	std::optional< std::string > extension {};
 	std::optional< std::int64_t > file_mtime {};
 	std::optional< std::int64_t > file_ctime {};
+	std::optional< std::int64_t > imported_at {};
 
 	std::optional< bool > parsed {};
 

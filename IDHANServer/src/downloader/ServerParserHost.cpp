@@ -232,6 +232,7 @@ class ServerParserHost final : public ParserHost
 	bool m_is_subscription;
 	bool m_recommends_subscriptions;
 	std::optional< SubscriptionID > m_subscription;
+	ServerParserRecordLinked m_record_linked;
 	ProgressObserver m_progress;
 	std::shared_ptr< const ParserAuthorization > m_authorization;
 
@@ -258,6 +259,7 @@ class ServerParserHost final : public ParserHost
 		const bool is_subscription,
 		const bool recommends_subscriptions,
 		const std::optional< SubscriptionID > subscription,
+		ServerParserRecordLinked record_linked,
 		ProgressObserver progress,
 		std::shared_ptr< const ParserAuthorization > authorization ) :
 	  m_db( db ),
@@ -270,6 +272,7 @@ class ServerParserHost final : public ParserHost
 	  m_is_subscription( is_subscription ),
 	  m_recommends_subscriptions( recommends_subscriptions ),
 	  m_subscription( subscription ),
+	  m_record_linked( std::move( record_linked ) ),
 	  m_progress( std::move( progress ) ),
 	  m_authorization( std::move( authorization ) )
 	{}
@@ -506,7 +509,7 @@ class ServerParserHost final : public ParserHost
 		const auto& imported { imported_e.value() };
 		if ( imported.status == Failed ) throw std::runtime_error { "Downloaded file has an unrecognized MIME type" };
 
-		if ( imported.status == Deleted ) throw std::runtime_error { "Downloaded file was previously deleted" };
+		if ( imported.status == Deleted ) throw PreviouslyDeletedFile {};
 
 		co_return co_await finishImport(
 			imported.record_id,
@@ -625,6 +628,7 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	{
 		try
 		{
+			co_await m_record_linked( *m_subscription );
 			httpapi::DownloaderStateFeed::global().publishSubscriptionRecord( m_session, *m_subscription, record );
 		}
 		catch ( const std::exception& error )
@@ -661,6 +665,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	const bool is_subscription,
 	const bool recommends_subscriptions,
 	const std::optional< SubscriptionID > subscription,
+	ServerParserRecordLinked record_linked,
 	ProgressObserver progress,
 	std::shared_ptr< const ParserAuthorization > authorization )
 {
@@ -675,6 +680,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		is_subscription,
 		recommends_subscriptions,
 		subscription,
+		std::move( record_linked ),
 		std::move( progress ),
 		std::move( authorization ) );
 }

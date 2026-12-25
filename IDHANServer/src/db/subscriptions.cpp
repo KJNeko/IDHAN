@@ -535,10 +535,11 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 		       s.session_id, floor(extract(epoch FROM s.last_finished_at))::bigint, s.last_error, s.seconds_per_post,
 		       s.rate_post_count, s.rate_window_seconds, s.last_imported_count,
 		       floor(extract(epoch FROM s.latest_post_at))::bigint, ({}) IS TRUE,
-		       records.record_count, records.record_ids
+		       records.record_count, records.record_size_bytes, records.record_ids
 		FROM subscription_groups AS g LEFT JOIN subscriptions AS s USING (subscription_group_id)
 		LEFT JOIN LATERAL (
 		    SELECT count(*)::bigint AS record_count,
+		           COALESCE(sum(fi.size), 0)::bigint AS record_size_bytes,
 		           CASE WHEN $1::boolean THEN array_agg(record_id ORDER BY record_id) END AS record_ids
 		    FROM (
 		        SELECT logged.record_id
@@ -550,6 +551,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 		        JOIN session_url_records AS linked USING (session_url_id)
 		        WHERE work.session_id = s.session_id
 		    ) AS linked_records
+		    LEFT JOIN file_info AS fi USING (record_id)
 		) AS records ON true
 		WHERE $2::integer[] IS NULL OR s.subscription_id = ANY ($2)
 		ORDER BY g.subscription_group_id, s.subscription_id
@@ -588,6 +590,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 				std::optional< std::int64_t >,
 				bool,
 				std::int64_t,
+				std::int64_t,
 				std::optional< std::vector< RecordID > > >()
 	};
 	std::vector< SubscriptionGroupStatus > groups;
@@ -624,6 +627,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 		  latest_post_at,
 		  ready,
 		  record_count,
+		  record_size_bytes,
 		  record_ids ] : rows )
 	{
 		if ( groups.empty() || groups.back().id != group_id )
@@ -664,6 +668,7 @@ runtime::Task< std::vector< SubscriptionGroupStatus > > subscriptionStatus(
 			  .latest_post_at = latest_post_at,
 			  .ready = ready,
 			  .record_count = record_count,
+			  .record_size_bytes = record_size_bytes,
 			  .record_ids = std::move( record_ids ).value_or( std::vector< RecordID > {} ) } );
 	}
 

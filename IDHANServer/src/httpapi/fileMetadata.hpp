@@ -42,6 +42,14 @@ struct RecordInfoResponse
 		RecordID record_id;
 	};
 
+	struct Subscription
+	{
+		SubscriptionID id;
+		SubscriptionGroupID group_id;
+		std::string group_name;
+		http::JsonDocument parameters;
+	};
+
 	struct Tag
 	{
 		std::string domain;
@@ -52,6 +60,7 @@ struct RecordInfoResponse
 	Hashes hashes;
 	std::vector< ArchiveID > archive_ids;
 	std::vector< SubscriptionID > subscription_ids;
+	http::possiblyMissing< std::vector< Subscription > > subscriptions {};
 	//! Containing records for single-record lookups. Archive IDs and record IDs are distinct.
 	http::possiblyMissing< std::vector< ArchiveRecord > > archive_records {};
 	std::vector< Tag > tags;
@@ -61,6 +70,8 @@ struct RecordInfoResponse
 	http::possiblyMissing< std::string > extension {};
 	http::possiblyMissing< std::int64_t > file_mtime {};
 	http::possiblyMissing< std::int64_t > file_ctime {};
+	//! Unix microseconds, including any original import date restored from Hydrus.
+	http::possiblyMissing< std::int64_t > imported_at {};
 	http::possiblyMissing< bool > parsed {};
 	http::possiblyMissing< std::string > simple_type {};
 	//! Parser modules define the fields inside this metadata object.

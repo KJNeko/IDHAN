@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <queue>
 #include <string>
 
@@ -28,6 +29,21 @@ class logger;
 namespace idhan
 {
 class SHA256;
+
+struct StoredFileHistory
+{
+	std::string sha256;
+	std::int64_t import_time;
+	std::int64_t size;
+};
+
+struct DeletedFileHistory
+{
+	std::string sha256;
+	std::optional< std::int64_t > import_time;
+	std::int64_t delete_time;
+	std::int64_t size;
+};
 
 struct VersionInfo
 {
@@ -110,6 +126,10 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	QFuture< RecordID > getRandomActiveRecord();
 
 	QFuture< std::int64_t > setImportTimes( const std::vector< std::pair< std::string, std::int64_t > >& import_times );
+
+	QFuture< std::int64_t > importStoredHistory( const std::vector< StoredFileHistory >& files );
+
+	QFuture< std::int64_t > importDeletedHistory( const std::vector< DeletedFileHistory >& files );
 
 	QFuture< VersionInfo > queryVersion();
 
@@ -278,6 +298,8 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 	QFuture< void > setDownloaderSecrets( const QJsonObject& updates );
 
   private:
+
+	QFuture< std::int64_t > postHistory( const UrlVariant& path, const QJsonArray& records );
 
 	QFuture< std::vector< TagID > > requestTagIds(
 		const std::vector< std::pair< std::string, std::string > >& tags,

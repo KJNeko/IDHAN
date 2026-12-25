@@ -16,11 +16,13 @@
 #include "Config.hpp"
 #include "DownloadProgress.hpp"
 #include "ServerParserHost.hpp"
+#include "db/bandwidth.hpp"
 #include "db/downloadSessions.hpp"
 #include "db/downloaderUserAgents.hpp"
 #include "httpapi/EventSessions.hpp"
 #include "httpapi/DownloaderStateFeed.hpp"
 #include "httpapi/downloadSession.hpp"
+#include "idhan/downloader/DeadSubscriptionError.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/OAuthAuthorizationRequired.hpp"
 #include "idhan/downloader/session/QueuedImport.hpp"
@@ -33,6 +35,8 @@ namespace idhan::downloader
 
 class DownloaderStats
 {
+	std::mutex m_bandwidth_mutex;
+	db::BandwidthLogs m_bandwidth;
 	std::mutex m_mutex;
 	std::map< DownloadSessionID, Json::Value > m_sessions;
 	Json::Value m_network { Json::objectValue };
@@ -67,6 +71,63 @@ class DownloaderStats
 	}
 
   public:
+
+	void recordNetwork( const std::string& host, const network::NetworkContext::NetworkSample sample )
+	{
+		using namespace std::chrono;
+		const auto second { floor< seconds >( system_clock::now() ).time_since_epoch().count() };
+		const std::lock_guard lock { m_bandwidth_mutex };
+		auto& counts { m_bandwidth[ second ][ host ] };
+		if ( sample.bytes )
+		{
+			counts.bytes_received += static_cast< std::int64_t >( sample.bytes );
+			return;
+		}
+
+		++counts.requests;
+		counts.duration_ms += sample.duration_ms;
+		if ( sample.canceled )
+			++counts.canceled;
+		else if ( sample.failed )
+			++counts.transport_errors;
+		else if ( sample.status >= 500 )
+			++counts.server_errors;
+		else if ( sample.status >= 400 )
+		{
+			++counts.client_errors;
+			if ( sample.status == 429 ) ++counts.rate_limited;
+		}
+		else if ( sample.status >= 300 )
+			++counts.redirects;
+	}
+
+	runtime::Task<> flushBandwidth( db::DBContext& db, const bool final_flush = false )
+	{
+		db::BandwidthLogs pending;
+		{
+			const std::lock_guard lock { m_bandwidth_mutex };
+			pending.swap( m_bandwidth );
+			if ( !final_flush && !pending.empty() )
+			{
+				using namespace std::chrono;
+				const auto current { floor< seconds >( system_clock::now() ).time_since_epoch().count() };
+				m_bandwidth.insert( pending.extract( current ) );
+			}
+		}
+		if ( pending.empty() ) co_return;
+
+		try
+		{
+			co_await db::storeBandwidth( db, pending );
+		}
+		catch ( const std::exception& error )
+		{
+			log::error( "Could not persist downloader bandwidth: {}", error.what() );
+			const std::lock_guard lock { m_bandwidth_mutex };
+			for ( const auto& [ second, hosts ] : pending )
+				for ( const auto& [ host, counts ] : hosts ) m_bandwidth[ second ][ host ] += counts;
+		}
+	}
 
 	void updateSession( const DownloadSessionID id, Json::Value data ) noexcept
 	try
@@ -105,6 +166,8 @@ ServerDownloadSessions::ServerDownloadSessions(
   m_values( createServerParserValues() ),
   m_stats( std::make_shared< DownloaderStats >() )
 {
+	m_downloader.networkContext()->setBandwidthObserver(
+		[ stats = m_stats ]( const std::string& host, const auto sample ) { stats->recordNetwork( host, sample ); } );
 	m_downloader.networkContext()->setStatsObserver(
 		[ stats = std::weak_ptr { m_stats } ]( std::string_view, Json::Value data )
 		{
@@ -119,10 +182,24 @@ ServerDownloadSessions::~ServerDownloadSessions()
 		stopAdmissionSync();
 		folly::coro::co_withExecutor( m_executor, m_work.joinAsync() ).start().get();
 		m_downloader.networkContext()->setStatsObserver( {} );
+		m_downloader.networkContext()->setBandwidthObserver( {} );
+		folly::coro::co_withExecutor( m_executor, m_stats->flushBandwidth( m_db, true ) ).start().get();
 	}
 	catch ( const std::exception& error )
 	{
 		log::error( "Downloader shutdown failed: {}", error.what() );
+	}
+}
+
+runtime::Task<> ServerDownloadSessions::monitorBandwidth()
+{
+	while ( !m_stopping )
+	{
+		using namespace std::chrono;
+		const auto now { system_clock::now() };
+		const auto next { floor< seconds >( now ) + seconds { 1 } };
+		co_await folly::coro::sleep( ceil< milliseconds >( next - now ) );
+		co_await m_stats->flushBandwidth( m_db );
 	}
 }
 
@@ -138,6 +215,7 @@ runtime::Task<> ServerDownloadSessions::reloadUserAgents()
 
 runtime::Task<> ServerDownloadSessions::restore()
 {
+	m_work.add( folly::coro::co_withExecutor( m_executor, monitorBandwidth() ) );
 	co_await reloadUserAgents();
 
 	const auto learned { co_await db::learnedDownloadHosts( m_db ) };
@@ -338,15 +416,19 @@ runtime::Task< db::DownloadRemoval > ServerDownloadSessions::deleteSessionOnExec
 	co_return removed;
 }
 
-runtime::Task<> ServerDownloadSessions::downloadSessionRenamed( const DownloadSessionID id )
+runtime::Task<> ServerDownloadSessions::notifySessionChanged(
+	const DownloadSessionID id,
+	const std::optional< SessionUrlID > item )
 {
 	co_await folly::coro::co_withExecutor(
 		m_executor,
-		[]( ServerDownloadSessions& service, const DownloadSessionID session ) -> runtime::Task<>
+		[]( ServerDownloadSessions& service,
+		    const DownloadSessionID session,
+		    const std::optional< SessionUrlID > changed ) -> runtime::Task<>
 		{
-			service.sessionChanged( session );
+			service.sessionChanged( session, changed );
 			co_return;
-		}( *this, id ) );
+		}( *this, id, item ) );
 }
 
 void ServerDownloadSessions::sessionChanged( const DownloadSessionID id, const std::optional< SessionUrlID > item )
@@ -368,6 +450,18 @@ void ServerDownloadSessions::subscriptionChanged( const SubscriptionID id )
 	scheduleListUpdate();
 }
 
+runtime::Task<> ServerDownloadSessions::subscriptionRecordLinked( const SubscriptionID id )
+{
+	co_await folly::coro::co_withExecutor(
+		m_executor,
+		[]( ServerDownloadSessions& service, const SubscriptionID subscription ) -> runtime::Task<>
+		{
+			service.m_changed_record_totals.insert( subscription );
+			service.scheduleListUpdate();
+			co_return;
+		}( *this, id ) );
+}
+
 void ServerDownloadSessions::subscriptionGroupsChanged( const bool sessions_removed )
 {
 	m_replace_subscription_groups = true;
@@ -386,6 +480,7 @@ void ServerDownloadSessions::scheduleListUpdate()
 	{
 		m_session_changes = {};
 		m_changed_subscriptions.clear();
+		m_changed_record_totals.clear();
 		m_replace_subscription_groups = false;
 		return;
 	}
@@ -398,7 +493,8 @@ runtime::Task<> ServerDownloadSessions::publishListUpdates()
 {
 	const auto reset { folly::makeGuard( [ this ] { m_publishing_download_lists = false; } ) };
 	while ( !m_stopping
-	        && ( !m_session_changes.empty() || !m_changed_subscriptions.empty() || m_replace_subscription_groups ) )
+	        && ( !m_session_changes.empty() || !m_changed_subscriptions.empty() || !m_changed_record_totals.empty()
+	             || m_replace_subscription_groups ) )
 	{
 		co_await folly::coro::sleep( std::chrono::milliseconds { 500 } );
 		if ( m_stopping ) break;
@@ -406,19 +502,29 @@ runtime::Task<> ServerDownloadSessions::publishListUpdates()
 		auto session_changes { std::exchange( m_session_changes, {} ) };
 		const auto sessions { session_changes.sessions };
 		const bool replace_sessions { session_changes.replace };
-		const auto subscriptions { std::exchange( m_changed_subscriptions, {} ) };
+		auto subscriptions { std::exchange( m_changed_subscriptions, {} ) };
+		auto totals { std::exchange( m_changed_record_totals, {} ) };
 		const bool replace_groups { std::exchange( m_replace_subscription_groups, false ) };
 
 		auto& feed { httpapi::DownloaderStateFeed::global() };
 		const bool state_watched { httpapi::EventSessions::global()->hasEventSubscribers() };
 		if ( !state_watched ) feed.invalidate();
 
-		const bool subscriptions_changed { replace_groups || !subscriptions.empty() };
-		if ( state_watched && subscriptions_changed )
+		const bool full_refresh { replace_groups || !subscriptions.empty() };
+		subscriptions.merge( totals );
+		if ( state_watched && ( full_refresh || !subscriptions.empty() ) )
 		{
-			const auto refreshed { co_await folly::coro::co_awaitTry( feed.refreshSubscriptions( m_db ) ) };
+			auto refresh {
+				full_refresh ? feed.refreshSubscriptions( m_db ) :
+							   feed.refreshSubscriptionTotals( m_db, { subscriptions.begin(), subscriptions.end() } )
+			};
+			const auto refreshed { co_await folly::coro::co_awaitTry( std::move( refresh ) ) };
 			if ( refreshed.hasException() )
+			{
 				log::warn( "Could not publish subscription state: {}", refreshed.exception().what().c_str() );
+				m_changed_record_totals.insert( subscriptions.begin(), subscriptions.end() );
+				m_replace_subscription_groups |= full_refresh;
+			}
 		}
 
 		if ( state_watched && !session_changes.empty() )
@@ -678,6 +784,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 		subscription_check,
 		!subscription_session,
 		subscription_session ? active->second.subscription : std::nullopt,
+		[ this ]( SubscriptionID id ) { return subscriptionRecordLinked( id ); },
 		[ stage, progress = std::move( progress ) ]( const std::string_view type, Json::Value data )
 		{
 			if ( type == "item.parsing" ) stage->store( "parsing", std::memory_order_relaxed );
@@ -897,8 +1004,13 @@ runtime::Task<> ServerDownloadSessions::finish(
 			co_return;
 		}
 
+		const bool skipped {
+			result.hasException() && result.exception().is_compatible_with< PreviouslyDeletedFile >()
+		};
 		std::optional< std::string > error;
-		if ( result.hasException() )
+		if ( skipped )
+			log::debug( "Skipping previously deleted file in session {} item {}", session, item );
+		else if ( result.hasException() )
 			error = result.exception().what().toStdString();
 		else if ( !result.value() )
 			error = "No parser handled this URL";
@@ -909,14 +1021,18 @@ runtime::Task<> ServerDownloadSessions::finish(
 			log::warn( "Download session {} work item {} failed: {}", session, item, *error );
 		}
 
-		const auto saved { co_await db::finishDownloadWork( m_db, session, item, std::move( error ), canonical_url ) };
+		const bool dead_subscription {
+			result.hasException() && result.exception().is_compatible_with< DeadSubscriptionError >()
+		};
+		const auto saved { co_await db::finishDownloadWork(
+			m_db, session, item, std::move( error ), canonical_url, skipped, dead_subscription ) };
 		if ( saved )
 		{
 			sessionChanged( session, item );
 			if ( queued )
 				queued->settle(
 					saved->error ? ImportStatus { .state = ImportState::failed, .error = saved->error } :
-								   ImportStatus { .state = ImportState::completed } );
+								   ImportStatus { .state = skipped ? ImportState::skipped : ImportState::completed } );
 
 			const auto progress { downloadProgress( session, item ) };
 			if ( saved->error )
@@ -927,7 +1043,7 @@ runtime::Task<> ServerDownloadSessions::finish(
 				notifyProgress( progress, "item.error", std::move( details ) );
 			}
 			Json::Value data;
-			data[ "status" ] = saved->error ? "failed_error" : "completed";
+			data[ "status" ] = saved->error ? "failed_error" : skipped ? "skipped" : "completed";
 			notifyProgress( progress, "item.finished", std::move( data ) );
 		}
 	}

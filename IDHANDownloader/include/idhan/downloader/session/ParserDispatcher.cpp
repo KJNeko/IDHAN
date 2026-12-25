@@ -20,9 +20,12 @@
 #include "ParserSession.hpp"
 #include "ParserSite.hpp"
 #include "SessionValues.hpp"
+#include "idhan/downloader/DeadSubscriptionError.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/OAuthAuthorizationRequired.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
+#include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
+#include "idhan/downloader/bindings/reflect/invokeMethod.hpp"
 #include "idhan/downloader/handles/JSMethod.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
 #include "idhan/millisecondsSince.hpp"
@@ -47,6 +50,9 @@ static js::JSValueHandle wrapNative( const std::shared_ptr< JSContext >& context
 {
 	if ( error.value().isObject() )
 	{
+		if ( const auto* signal { js::bindingHandle< DeadSubscriptionSignal >( error.value().get() ) } )
+			throw DeadSubscriptionError { signal->m_instance->reason };
+
 		const auto name { js::JSObject::fromValue( error.value().duplicate() )
 		                      .and_then( []( js::JSObject value ) { return value.getProperty( "name" ); } ) };
 		if ( name && name->isString() && name->toString().value_or( "" ) == "OAuthAuthorizationRequired" )
@@ -263,6 +269,12 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 	co_return entry;
 }
 
+static DeadSubscriptionSignal deadSubscription( std::string reason )
+{
+	if ( reason.empty() ) throw std::invalid_argument { "A dead subscription requires a reason" };
+	return { std::move( reason ) };
+}
+
 js::JSValueHandle ParserDispatcher::sessionFor(
 	const ParserDispatchSite& site,
 	const ada::url_aggregator& url,
@@ -282,6 +294,7 @@ js::JSValueHandle ParserDispatcher::sessionFor(
 			context, last_run ? JS_NewInt64( context.get(), *last_run ) : JS_NULL
 		};
 		js::requireJS( subscription.defineProperty( "last_run", last_run_value, read_only_flags ) );
+		js::requireJS( subscription.defineMethod( "dead", js::invokeMethod< void, ^^deadSubscription >, 1 ) );
 		js::requireJS( session.defineProperty( "subscription", subscription.duplicate(), read_only_flags ) );
 
 		const auto values { std::make_shared< SubscriptionKeyValueStore >( m_host ) };
@@ -327,6 +340,10 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 		co_return result;
 	}
 	catch ( const folly::OperationCancelled& )
+	{
+		throw;
+	}
+	catch ( const DeadSubscriptionError& )
 	{
 		throw;
 	}
