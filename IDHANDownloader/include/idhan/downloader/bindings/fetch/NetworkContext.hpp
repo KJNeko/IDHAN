@@ -98,8 +98,6 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	void setUserAgentOverrides( UserAgentOverrides overrides );
 	void setDefaultUserAgent( std::string user_agent );
 	void setDraining( bool draining );
-	[[nodiscard]] Json::Value snapshotHostLanes();
-	void restoreHostLanes( const Json::Value& state );
 	void shutdown();
 
   private:
