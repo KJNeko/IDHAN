@@ -1,3 +1,5 @@
+import type {FileImport} from "./session.js";
+
 declare const idhan: {
 	parseHttpUrl(input: string): string | null;
 };
@@ -18,4 +20,21 @@ export function collectHttpUrls(inputs: Iterable<string>): string[] {
 	}
 
 	return [...urls];
+}
+
+export function filename(url: URL): string {
+	return url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
+}
+
+export function postFileUrls(post: URL, file: URL): FileImport["urls"] {
+	return [
+		{
+			url: post.href,
+			type: "post"
+		},
+		{
+			url: file.href,
+			type: "file"
+		}
+	];
 }

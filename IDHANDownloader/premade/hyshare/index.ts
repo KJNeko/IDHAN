@@ -1,9 +1,9 @@
+import * as z from "zod";
 import {applyOptions, discovery, generator, parser} from "../packages/sdk/decorators.js";
 import type {DiscoveryInput, DiscoveryResult, GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
-import {collectHttpUrls} from "../packages/sdk/urls.js";
-import * as v from "../packages/sdk/validation.js";
+import {collectHttpUrls, postFileUrls} from "../packages/sdk/urls.js";
 
 export const parameters = {
 	gallery: {
@@ -65,39 +65,33 @@ export const urlClasses = [
 	}
 ] as const satisfies readonly BoundURLClass<typeof parameters>[];
 
-function hash(value: unknown, label: string): string {
-	const result = v.string(value, label);
+// Matches a lowercase SHA-256, e.g. e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 
-	// Matches a lowercase SHA-256, e.g. e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.
-	if (!/^[0-9a-f]{64}$/.test(result)) {
-		throw new Error(`${label} must be a lowercase SHA-256`);
+const gallerySchema = z.object({hashes: z.array(sha256)});
+
+const postSchema = z.object({
+	hash: sha256,
+	ext: z.string(),
+	detailed_known_urls: z.array(z.object({normalised_url: z.string()})).nullish(),
+	tag_services_to_tags: z.record(z.string(), z.array(z.string())).nullish(),
+	title: z.string().nullable().default(null),
+	mime: z.string().nullable().default(null),
+	size: z.number().nullable().default(null),
+	width: z.number().nullable().default(null),
+	height: z.number().nullable().default(null),
+});
+
+async function fetchOk(url: URL, description: string): Promise<Response> {
+	const response = await fetch(url);
+
+	if (!response.ok) {
+		// An unread body holds its host's connection slot.
+		await response.body?.cancel();
+		throw new Error(`${description} returned HTTP ${response.status}`);
 	}
 
-	return result;
-}
-
-function decodeGallery(value: unknown, label: string): string[] {
-	return v.array(v.object(value, label).hashes, hash, `${label}.hashes`);
-}
-
-function decodePost(value: unknown, label: string) {
-	const post = v.object(value, label);
-
-	return {
-		hash: hash(post.hash, `${label}.hash`),
-		ext: v.string(post.ext, `${label}.ext`),
-		knownUrls: post.detailed_known_urls == null ? [] : v.array(
-			post.detailed_known_urls,
-			(entry, path) => v.string(v.object(entry, path).normalised_url, `${path}.normalised_url`),
-			"known_urls"
-		),
-		tags: post.tag_services_to_tags == null ? {} : v.stringMap(post.tag_services_to_tags, "tag_services_to_tags"),
-		title: v.nullish(post.title, v.string, "title"),
-		mime: v.nullish(post.mime, v.string, "mime"),
-		size: v.nullish(post.size, v.number, "size"),
-		width: v.nullish(post.width, v.number, "width"),
-		height: v.nullish(post.height, v.number, "height"),
-	};
+	return response;
 }
 
 @parser(
@@ -118,9 +112,14 @@ export default class HyShare {
 		input: GeneratorInput<ParameterValues<typeof parameters.gallery>>,
 		session: Session
 	): Promise<void> {
-		const id = v.nonempty(input.params.id, "Gallery ID");
-		const response = await fetch(new URL(`/gallery/${encodeURIComponent(id)}/data.json`, input.domain));
-		const hashes = await v.parseJson(response, decodeGallery, "HyShare gallery API");
+		const {id} = input.params;
+		if (id === "") throw new Error("Gallery ID must not be empty");
+
+		const response = await fetchOk(
+			new URL(`/gallery/${encodeURIComponent(id)}/data.json`, input.domain),
+			"HyShare gallery API"
+		);
+		const {hashes} = gallerySchema.parse(await response.json());
 
 		for (const hash of hashes) {
 			await session.queueFollow(
@@ -156,9 +155,9 @@ export default class HyShare {
 		input: GeneratorInput<ParameterValues<typeof parameters.post>>,
 		session: Session
 	): Promise<void> {
-		const expected = hash(input.params.hash, "File hash");
-		const response = await fetch(new URL(`/view/${expected}/data.json`, input.domain));
-		const found = await v.parseJson(response, decodePost, "HyShare post API");
+		const expected = sha256.parse(input.params.hash);
+		const response = await fetchOk(new URL(`/view/${expected}/data.json`, input.domain), "HyShare post API");
+		const found = postSchema.parse(await response.json());
 
 		if (found.hash !== expected) {
 			throw new Error(`HyShare returned hash ${found.hash} instead of ${expected}`);
@@ -170,10 +169,10 @@ export default class HyShare {
 			{url: file.href, referer: source.href},
 			{
 				filename: `${found.hash}${found.ext}`,
-				urls: v.postFileUrls(source, file),
-				discoveredUrls: collectHttpUrls(found.knownUrls),
+				urls: postFileUrls(source, file),
+				discoveredUrls: collectHttpUrls((found.detailed_known_urls ?? []).map(entry => entry.normalised_url)),
 				tags: {
-					[source.hostname]: [...new Set(Object.values(found.tags).flat())]
+					[source.hostname]: [...new Set(Object.values(found.tag_services_to_tags ?? {}).flat())]
 				},
 				metadata: {
 					site: "hyshare",

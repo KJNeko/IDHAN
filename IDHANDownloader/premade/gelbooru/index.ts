@@ -1,10 +1,10 @@
 import {decode} from "he";
-import * as validation from "../packages/sdk/validation.js";
+import * as z from "zod";
 import {applyOptions, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, QueuedImport, Session} from "../packages/sdk/session.js";
 import type {URLClassDefinition, URLClassPolicy} from "../packages/sdk/url-class.js";
-import {collectHttpUrls} from "../packages/sdk/urls.js";
+import {collectHttpUrls, filename, postFileUrls} from "../packages/sdk/urls.js";
 import {Annotation} from "../packages/sdk/annotations.js";
 import {XMLParser} from 'fast-xml-parser';
 
@@ -35,19 +35,6 @@ class PostParams {
 interface Credentials {
 	apiKey: string;
 	userId: string;
-}
-
-interface Post {
-	created_at: unknown;
-	id: string;
-	file_url: string;
-	source: string | null;
-	tags: string;
-}
-
-interface Tag {
-	name: string;
-	type: number;
 }
 
 const namespaces: Readonly<Partial<Record<number, string>>> = {
@@ -153,11 +140,13 @@ export const urlClasses = [
 ] as const satisfies readonly (URLClassDefinition | URLClassPolicy)[];
 
 function credentials(context: Session): Credentials {
-	validation.requiredSecrets(context.secrets, ["apiKey", "userID"]);
-	return {
-		apiKey: validation.nonempty(context.secrets.apiKey, "Secrets.apiKey"),
-		userId: validation.nonempty(context.secrets.userID, "Secrets.userID")
-	};
+	const {apiKey, userID} = context.secrets;
+	if (typeof apiKey !== "string" || apiKey === "" || typeof userID !== "string" || userID === "") {
+		// A thrown string reaches the user without a script stack trace.
+		throw "Gelbooru requires the apiKey and userID secrets. Configure this hostname via POST /downloader/secrets.";
+	}
+
+	return {apiKey, userId: userID};
 }
 
 type ApiParams = Readonly<Record<string, string>>;
@@ -198,26 +187,27 @@ function postUrl(site: URL, id: string): URL {
 }
 
 
-function decodePost(record: Record<string, unknown>): Post {
-	const id = validation.decimalId(record.id, "post.id");
-	const file_url = decode(validation.nonempty(record.file_url, "post.file_url"));
-	const source = validation.nullish(record.source, validation.string, "post.source");
+const postSchema = z.object({
+	id: z.union([
+		z.int().nonnegative().transform(String),
+		z.string().regex(decimalId)
+	]),
+	file_url: z.string().min(1).transform(value => decode(value)),
+	source: z.string().transform(value => decode(value)).nullish(),
+	tags: z.string().default("").transform(value => decode(value)),
+	created_at: z.string().nullish(),
+});
 
-	return {
-		id,
-		file_url,
-		source: source === null ? null : decode(source),
-		tags: record.tags === undefined ? "" : decode(validation.string(record.tags, "post.tags")),
-		created_at: record.created_at,
-	};
-}
+type Post = z.infer<typeof postSchema>;
 
-function decodeTag(record: Record<string, unknown>): Tag {
-	return {
-		name: decode(validation.nonempty(record.name, "tag.name")),
-		type: validation.numeric(record.type, "tag.type"),
-	};
-}
+const tagSchema = z.object({
+	name: z.string().min(1).transform(value => decode(value)),
+	type: z.coerce.number(),
+});
+
+type Tag = z.infer<typeof tagSchema>;
+
+const envelopeSchema = z.record(z.string(), z.unknown());
 
 interface Note {
 	updated_at: string;
@@ -252,7 +242,10 @@ async function fetchAnnotations(site: URL, auth: Credentials, id: string): Promi
 	}).toString();
 
 	const response = await fetch(url);
-	await validation.requireOk(response, "Gelbooru note API");
+	if (!response.ok) {
+		await response.body?.cancel();
+		throw new Error(`Gelbooru note API returned HTTP ${response.status}`);
+	}
 
 	const parser = new XMLParser({
 		ignoreAttributes: false,
@@ -281,12 +274,19 @@ async function requestApi(
 ): Promise<Post[] | Tag[]> {
 	const url = apiUrl(site, auth, member, params);
 	const description = `Gelbooru ${member} API`;
-	const body = await validation.jsonBody(
-		await fetch(url),
-		description,
-		`${description} returned an empty body; check the API key and user ID.`
-	);
-	const envelope = body === null || Array.isArray(body) ? null : validation.object(body, description);
+	const response = await fetch(url);
+	if (!response.ok) {
+		await response.body?.cancel();
+		throw new Error(`${description} returned HTTP ${response.status}`);
+	}
+
+	const text = await response.text();
+	if (text.trim() === "") {
+		throw new Error(`${description} returned an empty body; check the API key and user ID.`);
+	}
+
+	const body: unknown = JSON.parse(text);
+	const envelope = body === null || Array.isArray(body) ? null : envelopeSchema.parse(body);
 
 	if (envelope?.success === false || envelope?.error != null) {
 		throw new Error(`${description} reported an API error`);
@@ -298,25 +298,30 @@ async function requestApi(
 
 	const records: unknown[] = Array.isArray(entries) ? entries : [entries];
 	return member === "tag"
-		? records.map(entry => decodeTag(validation.object(entry, description)))
-		: records.map(entry => decodePost(validation.object(entry, description)));
+		? z.array(tagSchema).parse(records)
+		: z.array(postSchema).parse(records);
 }
 
 function postTimestamp(post: Post): number | undefined {
 	if (post.created_at == null) return undefined;
 
-	const raw = validation.string(post.created_at, "post.created_at");
 	// Matches Gelbooru's source timestamp, for example "Sat Dec 14 04:00:44 -0600 2024".
 	const rubyDate = /^[A-Za-z]{3} ([A-Za-z]{3}) (\d{1,2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2}) (\d{4})$/;
-	const match = rubyDate.exec(raw);
+	const match = rubyDate.exec(post.created_at);
+	let date = post.created_at;
 
-	if (match === null) return validation.postedAt(raw, "post.created_at");
+	if (match !== null) {
+		const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+		const month = months.indexOf(match[1]!);
+		if (month === -1) throw new Error("Invalid month in post.created_at");
 
-	const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-	const month = months.indexOf(match[1]!);
-	if (month === -1) throw new Error("Invalid month in post.created_at");
+		date = `${match[6]}-${String(month + 1).padStart(2, "0")}-${match[2]!.padStart(2, "0")}T${match[3]}${match[4]}:${match[5]}`;
+	}
 
-	return validation.postedAt(`${match[6]}-${String(month + 1).padStart(2, "0")}-${match[2]!.padStart(2, "0")}T${match[3]}${match[4]}:${match[5]}`, "post.created_at");
+	const milliseconds = Date.parse(date);
+	if (Number.isNaN(milliseconds)) throw new Error("Invalid date in post.created_at");
+
+	return Math.floor(milliseconds / 1000);
 }
 
 function tagNames(post: Post): string[] {
@@ -449,8 +454,8 @@ async function importPosts(
 		const options =
 			{
 				postedAt: postTimestamp(post),
-				filename: validation.filename(file),
-				urls: validation.postFileUrls(source, file),
+				filename: filename(file),
+				urls: postFileUrls(source, file),
 				discoveredUrls,
 				tags: {
 					[parserId]: namespacedTags(post, types)
@@ -538,7 +543,7 @@ export default class Gelbooru {
 
 		const store = session.subscriptionKv;
 		const stored = store && session.isSubscription ? await store.get<string>(NEWEST_POST_KEY) : undefined;
-		const known = stored === undefined ? undefined : BigInt(validation.decimalId(stored, NEWEST_POST_KEY));
+		const known = stored === undefined ? undefined : BigInt(stored);
 		let newest = known;
 		let before: bigint | undefined;
 

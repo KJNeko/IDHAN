@@ -2,7 +2,7 @@ import {applyOptions, generator, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
-import * as v from "../packages/sdk/validation.js";
+import {filename, postFileUrls} from "../packages/sdk/urls.js";
 import {
 	type Artwork,
 	availableOriginal,
@@ -120,7 +120,12 @@ function inputId(params: {
 		}
 	}
 
-	return v.decimalId(params.id, "Pixiv ID");
+	// Matches the ID in https://www.pixiv.net/artworks/123.
+	if (!/^\d+$/.test(params.id)) {
+		throw new Error("Pixiv ID must be a decimal ID");
+	}
+
+	return params.id;
 }
 
 function artworkPage(id: string, site: string): URL {
@@ -154,9 +159,9 @@ export default class Pixiv {
 		input: GeneratorInput<ParameterValues<typeof parameters.image>>,
 		session: Session
 	): Promise<void> {
-		const url = new URL(`/img-original/${v.nonempty(input.params.path, "Image path")}`, input.domain);
+		const url = new URL(`/img-original/${input.params.path}`, input.domain);
 		// Extracts the ID from an original filename, e.g. https://i.pximg.net/img-original/img/123_p0.jpg.
-		const match = /^(\d+)/.exec(v.filename(url));
+		const match = /^(\d+)/.exec(filename(url));
 
 		if (match === null || match[1] === undefined) {
 			throw new Error("Image filename has no Pixiv artwork ID");
@@ -241,9 +246,9 @@ export default class Pixiv {
 		for (const [page, file] of files.entries()) {
 			try {
 				await session.import({url: file.href, referer: source.href}, {
-					filename: v.filename(file),
+					filename: filename(file),
 					postedAt: artwork.uploadedAt === null ? undefined : Number(artwork.uploadedAt),
-					urls: v.postFileUrls(source, file),
+					urls: postFileUrls(source, file),
 					discoveredUrls: [],
 					tags: {pixiv: tags},
 					recommendedSubscriptions: [recommendation],

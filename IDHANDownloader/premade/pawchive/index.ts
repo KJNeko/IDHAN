@@ -1,8 +1,9 @@
+import * as z from "zod";
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, MetadataValue, Session} from "../packages/sdk/session.js";
 import type {BoundURLClass, ParameterDefinitions, ParameterValues, URLClassPolicy} from "../packages/sdk/url-class.js";
-import * as v from "../packages/sdk/validation.js";
+import {postFileUrls} from "../packages/sdk/urls.js";
 
 const PAGE_SIZE = 50;
 
@@ -70,50 +71,51 @@ export const urlClasses = [
 	},
 ] as const satisfies readonly (BoundURLClass<typeof parameters> | URLClassPolicy)[];
 
-function decodeCreators(value: unknown, label: string): string[] {
-	return v.array(
-		value,
-		(entry, path) => v.string(v.object(entry, path).id, `${path}.id`),
-		label
-	);
-}
+const dateString = z.string()
+.refine(value => !Number.isNaN(Date.parse(value)), "Invalid date")
+.transform(value => new Date(value).toISOString());
 
-function decodeFile(value: unknown, label: string) {
-	const file = v.object(value, label);
+const creatorPostsSchema = z.array(z.object({id: z.string()}));
 
-	return {
-		name: v.nonempty(file.name, `${label}.name`),
-		path: v.nonempty(file.path, `${label}.path`)
-	};
-}
+const fileSchema = z.object({
+	name: z.string().min(1),
+	path: z.string().min(1),
+});
 
-type File = ReturnType<typeof decodeFile>;
+type File = z.infer<typeof fileSchema>;
 
-function decodePost(value: unknown, label: string) {
-	const post = v.object(value, label);
+const postSchema = z.object({
+	title: z.string().nullable().default(null),
+	published: dateString.nullable().default(null),
+	edited: dateString.nullable().default(null),
+	added: dateString.nullable().default(null),
+	file: fileSchema.nullish(),
+	attachments: z.array(fileSchema).nullish(),
+});
 
-	return {
-		title: v.nullish(post.title, v.string, "title"),
-		published: v.nullish(post.published, v.date, "published"),
-		edited: v.nullish(post.edited, v.date, "edited"),
-		added: v.nullish(post.added, v.date, "added"),
-		file: v.nullish(post.file, decodeFile, "file"),
-		attachments: post.attachments == null ? [] : v.array(post.attachments, decodeFile, "attachments"),
-	};
+async function fetchOk(url: URL, referer: URL | string, description: string): Promise<Response> {
+	const response = await fetch(url, {headers: {Referer: String(referer)}});
+
+	if (!response.ok) {
+		// An unread body holds its host's connection slot.
+		await response.body?.cancel();
+		throw new Error(`${description} returned HTTP ${response.status}`);
+	}
+
+	return response;
 }
 
 function creatorPath(params: ParameterValues<typeof parameters.creator>): string {
-	const service = encodeURIComponent(v.nonempty(params.service, "Service"));
-	const creator = encodeURIComponent(v.nonempty(params.creator, "Creator ID"));
+	const {service, creator} = params;
+	if (service === "" || creator === "") throw new Error("Service and creator ID must not be empty");
 
-	return `/${service}/user/${creator}`;
+	return `/${encodeURIComponent(service)}/user/${encodeURIComponent(creator)}`;
 }
 
 function postUrl(site: URL, params: ParameterValues<typeof parameters.post>): URL {
-	return new URL(
-		`${creatorPath(params)}/post/${encodeURIComponent(v.nonempty(params.id, "Post ID"))}`,
-		site
-	);
+	if (params.id === "") throw new Error("Post ID must not be empty");
+
+	return new URL(`${creatorPath(params)}/post/${encodeURIComponent(params.id)}`, site);
 }
 
 function mediaOrigin(site: URL, configured: string): URL {
@@ -145,9 +147,9 @@ async function importFile(
 	await session.import(
 		{url: url.href, referer: source.href},
 		{
-			postedAt: v.postedAt(metadata.published, "published"),
+			postedAt: typeof metadata.published === "string" ? Math.floor(Date.parse(metadata.published) / 1000) : undefined,
 			filename: file.name,
-			urls: v.postFileUrls(source, url),
+			urls: postFileUrls(source, url),
 			discoveredUrls: [],
 			tags: {
 				pawchive: [
@@ -206,14 +208,10 @@ export default class Pawchive {
 			const url = new URL(`/api/v1${path}`, site);
 			url.searchParams.set("o", String(offset));
 
-			const ids = await v.fetchJson(
-				url,
-				{headers: {Referer: new URL(path, site).href}},
-				decodeCreators,
-				"Pawchive creator API"
-			);
+			const response = await fetchOk(url, new URL(path, site), "Pawchive creator API");
+			const posts = creatorPostsSchema.parse(await response.json());
 
-			for (const id of ids) {
+			for (const {id} of posts) {
 				await session.queueFollow(
 					{
 						url: postUrl(
@@ -227,7 +225,7 @@ export default class Pawchive {
 				);
 			}
 
-			if (ids.length < PAGE_SIZE) {
+			if (posts.length < PAGE_SIZE) {
 				return;
 			}
 		}
@@ -239,12 +237,8 @@ export default class Pawchive {
 		session: Session
 	): Promise<void> {
 		const source = postUrl(new URL(input.domain), input.params);
-		const found = await v.fetchJson(
-			new URL(`/api/v1${source.pathname}`, source),
-			{headers: {Referer: source.href}},
-			decodePost,
-			"Pawchive post API"
-		);
+		const response = await fetchOk(new URL(`/api/v1${source.pathname}`, source), source, "Pawchive post API");
+		const found = postSchema.parse(await response.json());
 		const metadata = {
 			site: "pawchive",
 			service: input.params.service,
@@ -257,9 +251,9 @@ export default class Pawchive {
 		};
 
 		const files: { file: File; metadata: Record<string, MetadataValue> }[] =
-			found.file === null ? [] : [{file: found.file, metadata}];
+			found.file ? [{file: found.file, metadata}] : [];
 		if (this.importAttachments) {
-			for (const [attachment, file] of found.attachments.entries()) {
+			for (const [attachment, file] of (found.attachments ?? []).entries()) {
 				files.push({file, metadata: {...metadata, attachment}});
 			}
 		}
