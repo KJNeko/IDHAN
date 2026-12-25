@@ -14,6 +14,10 @@ node_modules/
 # Generated Hydrus headers
 /IDHAN/include/hydrus
 
+# Generated API clients
+/IDHANDownloader/premade/*/generated/
+/IDHANDOwnloader/premade/e621/openapi.yaml
+
 # JetBrains
 .idea/
 .run/

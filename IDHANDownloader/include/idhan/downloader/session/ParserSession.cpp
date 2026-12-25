@@ -25,7 +25,7 @@
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
-#include "idhan/downloader/bindings/reflect/readOption.hpp"
+#include "idhan/downloader/bindings/url/URL.hpp"
 #include "idhan/io/IOUring.hpp"
 
 namespace idhan::downloader
@@ -51,20 +51,23 @@ static JSValue convertFromNative( JSContext* ctx, ImportOutcome&& outcome )
 	return object.release();
 }
 
-static std::expected< std::optional< std::string >, js::JSException > optionalStringProperty(
-	const char* name,
-	const js::JSValueHandle& value )
+static std::optional< std::string > urlText( const js::JSValueHandle& value )
 {
-	if ( value.isUndefined() ) return std::nullopt;
+	if ( value.isString() ) return js::requireJS( value.toString() );
 
-	if ( !value.isString() ) throw std::invalid_argument { std::string { "Expected a string property " } + name };
+	if ( const auto* url = js::bindingHandle< ::URL >( value.get() ) ) return std::string { url->m_instance->href() };
 
-	return value.toString();
+	return std::nullopt;
 }
 
-static std::optional< std::string > stringProperty( const js::JSObject& object, const char* name )
+static std::optional< std::string > urlProperty( const js::JSObject& object, const char* name )
 {
-	return js::requireJS( js::readOption( object, name, optionalStringProperty, name ) );
+	const auto value { js::requireJS( object.getProperty( name ) ) };
+	auto url { urlText( value ) };
+	if ( !url && !value.isUndefined() )
+		throw std::invalid_argument { std::format( "Expected a URL property {}", name ) };
+
+	return url;
 }
 
 static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile(
@@ -113,7 +116,7 @@ network::NetworkContext::Request ParserSession::requestFor(
 	const js::JSObject& options,
 	std::optional< std::string > referer ) const
 {
-	const auto url { stringProperty( options, "url" ) };
+	const auto url { urlProperty( options, "url" ) };
 	if ( !url ) throw std::invalid_argument { "A request requires a url" };
 
 	const auto headers { js::requireJS( options.getProperty( "headers" ) ) };
@@ -241,14 +244,12 @@ static Json::Value recommendedSubscriptions( const Json::Value& recommendations,
 js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 {
 	const auto context { options.context() };
-	std::optional< std::string > url;
+	auto url { urlText( options ) };
 	Json::Value tags;
-	if ( options.isString() )
-		url = js::requireJS( options.toString() );
-	else
+	if ( !url )
 	{
 		const auto object { objectOf( std::move( options ) ) };
-		url = stringProperty( object, "url" );
+		url = urlProperty( object, "url" );
 		tags = jsonFromJS( js::requireJS( object.getProperty( "tags" ) ) );
 	}
 
@@ -330,12 +331,12 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	else
 	{
 		UrlImport job { {}, std::move( name ), std::move( description ) };
-		if ( file.isString() )
-			job.request = requestFor( js::requireJS( file.toString() ), std::nullopt );
+		if ( const auto url { urlText( file ) } )
+			job.request = requestFor( *url, std::nullopt );
 		else
 		{
 			const auto options { objectOf( std::move( file ) ) };
-			auto referer { stringProperty( options, "referer" ) };
+			auto referer { urlProperty( options, "referer" ) };
 			const auto option { js::requireJS( options.getProperty( "refererRequired" ) ) };
 			const bool required { option.isUndefined() ? referer.has_value() : option.toBool() };
 			if ( required && !referer ) throw std::invalid_argument { "refererRequired needs a referer URL" };

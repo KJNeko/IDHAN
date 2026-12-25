@@ -4,12 +4,9 @@ const imageOrigin = "https://i.pximg.net";
 
 export interface Artwork {
 	id: string;
-	title: string;
-	author: { id: string; name: string; account: string | null };
+	author: { id: string; name: string };
 	tags: string[];
 	uploadedAt: string | null;
-	rating: number | null;
-	aiType: number | null;
 	animated: boolean;
 	pageCount: number;
 	original: string | null;
@@ -52,14 +49,10 @@ const artistSchema = z.object({illusts: artworkIds, manga: artworkIds});
 
 const directArtworkSchema = z.object({
 	id: decimalId,
-	title: z.string(),
 	author_details: z.object({
 		user_id: decimalId,
 		user_name: z.string(),
-		user_account: z.string(),
 	}),
-	x_restrict: optionalNumber,
-	ai_type: optionalNumber,
 	illust_type: optionalNumber,
 	ugoira_meta: record.nullish(),
 	url_big: z.string().nullable().default(null),
@@ -75,12 +68,8 @@ const webTags = z.array(z.union([
 
 const webArtworkSchema = z.object({
 	id: decimalId,
-	title: z.string(),
 	userId: decimalId,
 	userName: z.string(),
-	userAccount: z.string().nullable().default(null),
-	xRestrict: optionalNumber,
-	aiType: optionalNumber,
 	illustType: z.coerce.number().int().min(0).max(2),
 	pageCount: z.coerce.number().int().min(1),
 	uploadDate: dateString.nullish(),
@@ -121,10 +110,7 @@ function decodeDirectArtwork(value: unknown): Artwork {
 
 	return {
 		id: details.id,
-		title: details.title,
-		author: {id: author.user_id, name: author.user_name, account: author.user_account},
-		rating: details.x_restrict,
-		aiType: details.ai_type,
+		author: {id: author.user_id, name: author.user_name},
 		animated: details.ugoira_meta != null || details.illust_type === 2,
 		original: details.url_big,
 		pageCount: details.page_count ?? 0,
@@ -139,10 +125,7 @@ function decodeWebArtwork(value: unknown): Artwork {
 
 	return {
 		id: details.id,
-		title: details.title,
-		author: {id: details.userId, name: details.userName, account: details.userAccount},
-		rating: details.xRestrict,
-		aiType: details.aiType,
+		author: {id: details.userId, name: details.userName},
 		animated: details.illustType === 2,
 		original: details.urls?.original ?? null,
 		pageCount: details.pageCount,

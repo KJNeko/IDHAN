@@ -57,9 +57,15 @@ static void redirectAsGet( Network::Request& request )
 		} );
 }
 
+bool isRedirectStatus( const long status )
+{
+	return std::ranges::contains( redirect_statuses, status );
+}
+
 folly::coro::Task< Network::Response > sendFollowingRedirects(
 	std::shared_ptr< Network > network,
-	Network::Request request )
+	Network::Request request,
+	const RedirectMode mode )
 {
 	for ( unsigned redirects {};; ++redirects )
 	{
@@ -70,7 +76,13 @@ folly::coro::Task< Network::Response > sendFollowingRedirects(
 			};
 
 		auto& response { response_e.value() };
-		if ( !std::ranges::contains( redirect_statuses, response.status ) ) co_return std::move( response );
+		if ( !isRedirectStatus( response.status ) || mode == RedirectMode::manual ) co_return std::move( response );
+
+		if ( mode == RedirectMode::error )
+		{
+			response.body->cancel();
+			throw std::invalid_argument { "Request was redirected at " + response.url };
+		}
 
 		const auto location { std::ranges::find_if(
 			response.headers,
@@ -194,13 +206,7 @@ folly::coro::Task<> importDirectUrl(
 	const std::string href { url.get_href() };
 	Json::Value metadata { Json::objectValue };
 	metadata[ "filename" ] = importFilename( url );
-	Json::Value source { Json::objectValue };
-	source[ "url" ] = href;
-	source[ "type" ] = "file";
-	metadata[ "urls" ].append( source );
-	metadata[ "discoveredUrls" ] = Json::Value { Json::arrayValue };
 	metadata[ "tags" ] = Json::Value { Json::objectValue };
-	metadata[ "metadata" ] = Json::Value { Json::objectValue };
 	auto filename { metadata[ "filename" ].asString() };
 	const auto& cancellation { co_await folly::coro::co_current_cancellation_token };
 	co_await importUrl(

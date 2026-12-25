@@ -1,9 +1,8 @@
 import * as z from "zod";
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
-import type {DomainContext, MetadataValue, Session} from "../packages/sdk/session.js";
+import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {BoundURLClass, ParameterDefinitions, ParameterValues, URLClassPolicy} from "../packages/sdk/url-class.js";
-import {postFileUrls} from "../packages/sdk/urls.js";
 
 const PAGE_SIZE = 50;
 
@@ -85,16 +84,13 @@ const fileSchema = z.object({
 type File = z.infer<typeof fileSchema>;
 
 const postSchema = z.object({
-	title: z.string().nullable().default(null),
 	published: dateString.nullable().default(null),
-	edited: dateString.nullable().default(null),
-	added: dateString.nullable().default(null),
 	file: fileSchema.nullish(),
 	attachments: z.array(fileSchema).nullish(),
 });
 
-async function fetchOk(url: URL, referer: URL | string, description: string): Promise<Response> {
-	const response = await fetch(url, {headers: {Referer: String(referer)}});
+async function fetchOk(url: URL, referer: URL, description: string): Promise<Response> {
+	const response = await fetch(url, {headers: {Referer: referer.href}});
 
 	if (!response.ok) {
 		// An unread body holds its host's connection slot.
@@ -105,63 +101,40 @@ async function fetchOk(url: URL, referer: URL | string, description: string): Pr
 	return response;
 }
 
-function creatorPath(params: ParameterValues<typeof parameters.creator>): string {
-	const {service, creator} = params;
-	if (service === "" || creator === "") throw new Error("Service and creator ID must not be empty");
-
-	return `/${encodeURIComponent(service)}/user/${encodeURIComponent(creator)}`;
-}
-
-function postUrl(site: URL, params: ParameterValues<typeof parameters.post>): URL {
-	if (params.id === "") throw new Error("Post ID must not be empty");
-
-	return new URL(`${creatorPath(params)}/post/${encodeURIComponent(params.id)}`, site);
-}
-
-function mediaOrigin(site: URL, configured: string): URL {
-	const origin = configured === ""
-		? (
-			site.hostname === "pawchive.pw"
-				? "https://file.pawchive.pw"
-				: site.origin
-		)
-		: configured;
-	const url = new URL(origin);
-
-	if (url.protocol !== "https:" && url.protocol !== "http:") {
-		throw new Error("Media origin must use HTTP(S)");
-	}
-
-	return url;
-}
-
 async function importFile(
 	session: Session,
 	file: File,
 	source: URL,
-	metadata: Record<string, MetadataValue>,
+	service: string,
+	creator: string,
+	published: string | null,
 	configuredOrigin: string,
 ): Promise<void> {
-	const url = new URL(`/data${file.path}`, mediaOrigin(source, configuredOrigin));
+	const defaultOrigin = source.hostname === "pawchive.pw" ? "https://file.pawchive.pw" : source.origin;
+	const mediaOrigin = new URL(configuredOrigin === "" ? defaultOrigin : configuredOrigin);
+
+	if (mediaOrigin.protocol !== "https:" && mediaOrigin.protocol !== "http:") {
+		throw new Error("Media origin must use HTTP(S)");
+	}
+
+	const url = new URL(`/data${file.path}`, mediaOrigin);
 	url.searchParams.set("f", file.name);
 	await session.import(
-		{url: url.href, referer: source.href},
+		{url, referer: source},
 		{
-			postedAt: typeof metadata.published === "string" ? Math.floor(Date.parse(metadata.published) / 1000) : undefined,
+			postedAt: published === null ? undefined : Math.floor(Date.parse(published) / 1000),
 			filename: file.name,
-			urls: postFileUrls(source, url),
-			discoveredUrls: [],
+			postUrl: source,
 			tags: {
 				pawchive: [
-					`service:${metadata.service}`,
-					`creator:${metadata.creatorId}`
+					`service:${service}`,
+					`creator:${creator}`
 				]
 			},
 			recommendedSubscriptions: [{
 				generator: "creator",
-				params: {service: String(metadata.service), creator: String(metadata.creatorId)}
+				params: {service, creator}
 			}],
-			metadata,
 		}
 	);
 }
@@ -203,26 +176,22 @@ export default class Pawchive {
 		session: Session
 	): Promise<void> {
 		const site = new URL(input.domain);
-		const path = creatorPath(input.params);
+		const {service, creator} = input.params;
+		if (service === "" || creator === "") throw new Error("Service and creator ID must not be empty");
+
+		const path = `/${encodeURIComponent(service)}/user/${encodeURIComponent(creator)}`;
 		for (let offset = 0; ; offset += PAGE_SIZE) {
 			const url = new URL(`/api/v1${path}`, site);
 			url.searchParams.set("o", String(offset));
 
 			const response = await fetchOk(url, new URL(path, site), "Pawchive creator API");
 			const posts = creatorPostsSchema.parse(await response.json());
+			console.log(`Creator ${service}/${creator} has ${posts.length} posts at offset ${offset}`);
 
 			for (const {id} of posts) {
-				await session.queueFollow(
-					{
-						url: postUrl(
-							site,
-							{
-								...input.params,
-								id
-							}
-						).href
-					}
-				);
+				if (id === "") throw new Error("Post ID must not be empty");
+
+				await session.queueFollow({url: new URL(`${path}/post/${encodeURIComponent(id)}`, site)});
 			}
 
 			if (posts.length < PAGE_SIZE) {
@@ -236,32 +205,26 @@ export default class Pawchive {
 		input: GeneratorInput<ParameterValues<typeof parameters.post>>,
 		session: Session
 	): Promise<void> {
-		const source = postUrl(new URL(input.domain), input.params);
+		const {service, creator, id} = input.params;
+		if (service === "" || creator === "") throw new Error("Service and creator ID must not be empty");
+		if (id === "") throw new Error("Post ID must not be empty");
+
+		const source = new URL(
+			`/${encodeURIComponent(service)}/user/${encodeURIComponent(creator)}/post/${encodeURIComponent(id)}`,
+			input.domain
+		);
 		const response = await fetchOk(new URL(`/api/v1${source.pathname}`, source), source, "Pawchive post API");
 		const found = postSchema.parse(await response.json());
-		const metadata = {
-			site: "pawchive",
-			service: input.params.service,
-			creatorId: input.params.creator,
-			postId: input.params.id,
-			title: found.title,
-			published: found.published,
-			edited: found.edited,
-			added: found.added,
-		};
 
-		const files: { file: File; metadata: Record<string, MetadataValue> }[] =
-			found.file ? [{file: found.file, metadata}] : [];
-		if (this.importAttachments) {
-			for (const [attachment, file] of (found.attachments ?? []).entries()) {
-				files.push({file, metadata: {...metadata, attachment}});
-			}
-		}
+		const files: File[] = found.file ? [found.file] : [];
+		if (this.importAttachments) files.push(...found.attachments ?? []);
+
+		console.log(`Importing ${files.length} files from post ${service}/${creator}/${id}`);
 
 		const failures: unknown[] = [];
-		for (const entry of files) {
+		for (const file of files) {
 			try {
-				await importFile(session, entry.file, source, entry.metadata, this.mediaOrigin);
+				await importFile(session, file, source, service, creator, found.published, this.mediaOrigin);
 			} catch (error) {
 				failures.push(error);
 			}

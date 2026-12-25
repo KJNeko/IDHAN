@@ -1,38 +1,41 @@
 import * as z from "zod";
-import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
+import {applyOptions, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
-import {collectHttpUrls, filename, postFileUrls} from "../packages/sdk/urls.js";
+import type {URLClassDefinition, URLClassPolicy} from "../packages/sdk/url-class.js";
+import {collectHttpUrls, filename} from "../packages/sdk/urls.js";
+import type {BasicPost, ExtendedPost} from "./generated/api/index.js";
+import {posts_index, posts_show} from "./generated/api/index.js";
+import {client} from "./generated/api/client.gen.js";
 
 const PAGE_SIZE = 200;
 const NEWEST_POST_KEY = "newestPostId";
 
-export const parameters = {
-	search: {
-		tags: {
-			name: "Tags",
-			type: "string",
-			optional: true,
-			default: ""
-		}
-	},
-	post: {
-		// Decimal ID in https://e621.net/posts/123.
-		id: {
-			name: "Post ID",
-			type: "string",
-			pattern: "^\\d+$"
-		},
-	},
-	preview: {
-		md5: {
-			name: "Post MD5",
-			type: "string",
-			pattern: "^[0-9a-fA-F]{32}$"
-		},
-	},
-} as const satisfies Record<string, ParameterDefinitions>;
+class SearchParams {
+	@parameter({
+		name: "Tags",
+		type: "string"
+	})
+	tags: string = "";
+}
+
+class PostParams {
+	@parameter({
+		name: "Post ID",
+		type: "string",
+		pattern: "^\\d+$"
+	})
+	id: string = "";
+}
+
+class PreviewParams {
+	@parameter({
+		name: "Post MD5",
+		type: "string",
+		pattern: "^[0-9a-fA-F]{32}$"
+	})
+	md5: string = "";
+}
 
 const parserId = "e621";
 
@@ -106,7 +109,7 @@ export const urlClasses = [
 			},
 		],
 	}
-] as const satisfies readonly BoundURLClass<typeof parameters>[];
+] as const satisfies readonly (URLClassDefinition | URLClassPolicy)[];
 
 // Matches decimal IDs, e.g. 123 in https://e621.net/posts/123.
 const decimalId = z.union([
@@ -114,48 +117,16 @@ const decimalId = z.union([
 	z.string().regex(/^\d+$/)
 ]);
 
-const dateString = z.string().refine(value => !Number.isNaN(Date.parse(value)), "Invalid date");
-
-const gallerySchema = z.array(z.object({id: decimalId}));
-
 const lookupSchema = z.object({id: decimalId});
 
-const postSchema = z.object({
-	id: decimalId,
-	files: z.object({
-		meta: z.object({
-			md5: z.string().nullable().default(null),
-			ext: z.string().nullable().default(null),
-			size: z.number().nullable().default(null),
-		}),
-		original: z.object({
-			url: z.string().nullish(),
-			width: z.number().nullable().default(null),
-			height: z.number().nullable().default(null),
-		}),
-	}),
-	tags: z.record(z.string(), z.array(z.string())),
-	relationships: z.object({
-		parent_id: decimalId.nullable(),
-		children: z.array(decimalId),
-	}),
-	sources: z.array(z.string()).nullish(),
-	rating: z.string().nullable().default(null),
-	created_at: dateString.nullable().default(null),
-	updated_at: z.string().nullable().default(null),
-	uploader_id: decimalId.nullable().default(null),
-	uploader_name: z.string().nullable().default(null),
-	stats: z.object({
-		score: z.object({total: z.number()}).nullish(),
-		fav_count: z.number().nullish(),
-	}).nullish(),
-	flags: z.object({deleted: z.boolean().nullish()}).nullish(),
+// The client throws the parsed error body, which does not include the HTTP status.
+client.interceptors.error.use((error, response) => {
+	if (error instanceof Error || response === undefined) return error;
+	return new Error(`e621 API returned HTTP ${response.status}`);
 });
 
-type Post = z.infer<typeof postSchema>;
-
-async function fetchOk(url: URL, referer: URL | string, description: string): Promise<Response> {
-	const response = await fetch(url, {headers: {Referer: String(referer)}});
+async function fetchOk(url: URL, referer: URL, description: string): Promise<Response> {
+	const response = await fetch(url, {headers: {Referer: referer.href}});
 
 	if (!response.ok) {
 		// An unread body holds its host's connection slot.
@@ -164,10 +135,6 @@ async function fetchOk(url: URL, referer: URL | string, description: string): Pr
 	}
 
 	return response;
-}
-
-function postUrl(site: URL, id: string): URL {
-	return new URL(`/posts/${id}`, site);
 }
 
 const tag_prefixes = new Map<string, string>([
@@ -182,7 +149,7 @@ const tag_prefixes = new Map<string, string>([
 	["lore", "lore:"],
 ]);
 
-function tags(post: Post): string[] {
+function tags(post: ExtendedPost): string[] {
 	return Object.entries(post.tags).flatMap(([group, names]) => {
 		const prefix = tag_prefixes.get(group) ?? "";
 		return names.map(tag => `${prefix}${tag}`);
@@ -224,57 +191,63 @@ export default class E621 {
 		await this.site.setBasicAuth(username, apiKey);
 	}
 
-	@generator("search", parameters.search)
+	@generator("search", SearchParams)
 	async search(
-		input: GeneratorInput<ParameterValues<typeof parameters.search>>,
+		input: GeneratorInput<SearchParams>,
 		session: Session
 	): Promise<void> {
 		const site = new URL(input.domain);
 		const postSite = site.hostname === "e621.net" ? new URL("https://e621.net") : site;
 		const tags = input.params.tags ?? "";
-		const url = new URL("/posts.json", site);
-		url.search = new URLSearchParams(
-			{
-				tags,
-				limit: String(PAGE_SIZE)
-			}
-		).toString();
-
 		const source = new URL("/posts", site);
 		source.searchParams.set("tags", tags);
+		const referer = input.url === undefined ? source : new URL(input.url);
+
+		console.log(`Searching "${tags}"`);
 
 		// A newest-ID cutoff is safe only for the default newest-first search.
 		const customOrder = /\border:/i.test(tags);
 		const store = customOrder ? undefined : session.subscriptionKv;
 		const stored = session.isSubscription ? await store?.get<string>(NEWEST_POST_KEY) : undefined;
-		const known = stored === undefined ? undefined : BigInt(stored);
+		const known = stored === undefined ? undefined : Number(stored);
 		let newest = known;
-		let previousLastId: string | null = null;
+		let previousLastId: number | undefined;
 
 		while (true) {
-			const response = await fetchOk(url, input.url ?? source, "e621 gallery API");
-			const ids = gallerySchema.parse(await response.json()).map(post => post.id);
+			const {data} = await posts_index({
+				baseUrl: site.origin,
+				headers: {Referer: referer.href},
+				query: {
+					tags,
+					limit: PAGE_SIZE,
+					mode: "basic",
+					...(previousLastId === undefined ? {} : {page: `b${previousLastId}`}),
+				},
+				throwOnError: true,
+			});
+			const ids = (data as BasicPost[]).map(post => post.id);
+			console.log(`Search "${tags}" page has ${ids.length} posts`);
 
 			if (store) {
-				let before = previousLastId === null ? undefined : BigInt(previousLastId);
+				let before = previousLastId;
 				for (const id of ids) {
-					const postId = BigInt(id);
-					if (before !== undefined && postId >= before) {
+					if (before !== undefined && id >= before) {
 						throw new Error("e621 search did not return strictly decreasing post IDs");
 					}
-					before = postId;
-					if (newest === undefined || postId > newest) newest = postId;
+					before = id;
+					if (newest === undefined || id > newest) newest = id;
 				}
 			}
 
 			let reachedKnown = false;
 			for (const id of ids) {
-				if (known !== undefined && BigInt(id) <= known) {
+				if (known !== undefined && id <= known) {
+					console.log(`Search "${tags}" reached known post ${known}`);
 					reachedKnown = true;
 					break;
 				}
 
-				const post = postUrl(postSite, id).href;
+				const post = new URL(`/posts/${id}`, postSite);
 				if (session.isSubscription && await session.seenUrl(post)) continue;
 				await session.queueFollow({url: post});
 			}
@@ -287,15 +260,14 @@ export default class E621 {
 			}
 
 			previousLastId = last;
-			url.searchParams.set("page", `b${last}`);
 		}
 
 		if (store && newest !== undefined) await store.set(NEWEST_POST_KEY, String(newest));
 	}
 
-	@generator("preview", parameters.preview, {urlOnly: true})
+	@generator("preview", PreviewParams, {urlOnly: true})
 	async preview(
-		input: GeneratorInput<ParameterValues<typeof parameters.preview>>,
+		input: GeneratorInput<PreviewParams>,
 		session: Session
 	): Promise<void> {
 		const site = new URL("https://e621.net");
@@ -304,25 +276,28 @@ export default class E621 {
 
 		const response = await fetchOk(lookup, site, "e621 preview post lookup");
 		const {id} = lookupSchema.parse(await response.json());
-		await session.queueFollow({url: postUrl(site, id).href});
+		console.log(`Preview ${input.params.md5} belongs to post ${id}`);
+		await session.queueFollow({url: new URL(`/posts/${id}`, site)});
 	}
 
-	@generator("post", parameters.post)
+	@generator("post", PostParams)
 	async post(
-		input: GeneratorInput<ParameterValues<typeof parameters.post>>,
+		input: GeneratorInput<PostParams>,
 		session: Session
 	): Promise<void> {
-		const id = decimalId.parse(input.params.id);
+		const id = Number(input.params.id);
 		const site = new URL(input.domain);
-		const source = postUrl(site, id);
+		const source = new URL(`/posts/${id}`, site);
 
-		// Extended mode keeps tags grouped by category.
-		const api = new URL(`/posts/${id}.json`, site);
-		api.searchParams.set("mode", "extended");
-
-		const response = await fetchOk(api, source, "e621 post API");
-		const found = postSchema.parse(await response.json());
-		const {meta, original} = found.files;
+		const {data} = await posts_show({
+			baseUrl: site.origin,
+			headers: {Referer: source.href},
+			path: {id},
+			query: {mode: "extended"},
+			throwOnError: true,
+		});
+		const found = data as ExtendedPost;
+		const {original} = found.files;
 
 		if (found.id !== id) {
 			throw new Error(`e621 returned post ${found.id} instead of ${id}`);
@@ -330,7 +305,7 @@ export default class E621 {
 
 
 		if (!original.url) {
-			if (found.flags?.deleted) {
+			if (found.flags.deleted) {
 				throw new Error(`e621 post ${id} was deleted`);
 			}
 
@@ -348,46 +323,32 @@ export default class E621 {
 			}
 
 			siblings.delete(id);
+			console.log(`Following ${siblings.size} related posts of post ${id}`);
 
 			for (const sibling of siblings) {
 				await session.queueFollow(
 					{
-						url: postUrl(site, sibling).href
+						url: new URL(`/posts/${sibling}`, site)
 					}
 				);
 			}
 		}
 
+		console.log(`Importing post ${id}`);
 		await session.import(
-			{url: file.href, referer: source.href},
+			{url: file, referer: source},
 			{
 				filename: filename(file),
-				urls: postFileUrls(source, file),
-				discoveredUrls: collectHttpUrls(found.sources ?? []),
+				postUrl: source,
+				urls: collectHttpUrls(found.sources),
 				tags: {
 					e621: tags(found)
 				},
-				recommendedSubscriptions: (found.tags.artist ?? []).map(name => ({
+				recommendedSubscriptions: found.tags.artist.map(name => ({
 					generator: "search",
 					params: {tags: name}
 				})),
-				postedAt: found.created_at === null ? undefined : Math.floor(Date.parse(found.created_at) / 1000),
-				metadata: {
-					site: "e621",
-					postId: id,
-					md5: meta.md5,
-					extension: meta.ext,
-					width: original.width,
-					height: original.height,
-					expectedSize: meta.size,
-					rating: found.rating,
-					createdAt: found.created_at,
-					updatedAt: found.updated_at,
-					uploaderId: found.uploader_id,
-					uploaderName: found.uploader_name,
-					score: found.stats?.score?.total ?? null,
-					favorites: found.stats?.fav_count ?? null,
-				},
+				postedAt: Math.floor(Date.parse(found.created_at) / 1000),
 			}
 		);
 	}

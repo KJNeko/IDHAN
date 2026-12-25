@@ -29,9 +29,20 @@ struct UrlImport
 
 void addHeader( network::NetworkContext::Request& request, std::string name, std::string value );
 
+enum class RedirectMode
+{
+	follow,
+	error,
+	manual
+};
+
+[[nodiscard]] bool isRedirectStatus( long status );
+
+//! Manual mode returns the redirect response itself.
 [[nodiscard]] folly::coro::Task< network::NetworkContext::Response > sendFollowingRedirects(
 	std::shared_ptr< network::NetworkContext > network,
-	network::NetworkContext::Request request );
+	network::NetworkContext::Request request,
+	RedirectMode mode = RedirectMode::follow );
 
 [[nodiscard]] folly::coro::Task< std::shared_ptr< js::Blob > > downloadBlob(
 	std::shared_ptr< network::NetworkContext > network,

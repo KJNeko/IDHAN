@@ -1,3 +1,4 @@
+import {spawnSync} from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {createRequire} from "node:module";
@@ -41,6 +42,19 @@ function diagnostics(diagnostics_) {
         getNewLine: () => "\n"
     }));
     return diagnostics_.some(item => item.category === ts.DiagnosticCategory.Error);
+}
+
+function generateClients() {
+    for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
+        const packageDirectory = path.join(root, entry.name);
+        if (!entry.isDirectory() || !fs.existsSync(path.join(packageDirectory, "openapi-ts.config.ts"))) continue;
+        const generator = path.join(dependencyRoot, "@hey-api", "openapi-ts", "bin", "run.js");
+        const result = spawnSync(process.execPath, [generator], {cwd: packageDirectory, encoding: "utf8"});
+        if (result.error) throw result.error;
+        if (result.status !== 0) {
+            throw new Error(`API client generation failed for ${entry.name}:\n${result.stdout}${result.stderr}`);
+        }
+    }
 }
 
 function atomicWrite(file, contents) {
@@ -147,6 +161,8 @@ async function build(program) {
     const bundleCount = files.filter(file => file.endsWith(".js")).length;
     console.log(`Built ${bundleCount} JavaScript bundles in ${outdir}`);
 }
+
+generateClients();
 
 // CMake installs dependencies in its build directory; fixtures may also live outside
 // the workspace. Resolve the same npm packages for TypeScript and esbuild.

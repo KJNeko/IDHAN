@@ -153,6 +153,7 @@ async function fetchChunk(file: File, location: DownloadLocation, range: ChunkRa
 		} catch (error) {
 			if (error instanceof MegaBandwidthLimit || attempt >= CHUNK_ATTEMPTS) throw error;
 
+			console.log(`Retrying a chunk of "${file.name}" after attempt ${attempt}:`, error);
 			await session.delay(1000 * 2 ** attempt);
 		}
 	}
@@ -196,13 +197,14 @@ async function downloadChunks(
 	}
 }
 
-async function importFile(file: File, source: string, path: string, context: ImportContext): Promise<void> {
+async function importFile(file: File, source: URL, path: string, context: ImportContext): Promise<void> {
 	if (!file.name) throw new Error('MEGA file has no decrypted filename; check the share key');
 	if (!file.key) throw new Error('MEGA file has no decryption key');
 	const decryption = await MegaDecryption.create(file.key);
 	// MEGAJS creates folder children with its global API, including directly selected children.
 	file.api = context.api;
 	const location = await locateDownload(file);
+	console.log(`Downloading "${path}" (${location.size} bytes)`);
 	const staged = await createFile();
 	const writer = staged.writable;
 	try {
@@ -216,10 +218,8 @@ async function importFile(file: File, source: string, path: string, context: Imp
 	try {
 		await context.session.import(staged, {
 			filename: file.name,
-			urls: [{url: source, type: 'post'}],
-			discoveredUrls: [],
-			tags: {},
-			metadata: {megaPath: path, megaSize: file.size}
+			postUrl: source,
+			tags: {}
 		});
 	} catch (error) {
 		await writer.abort().catch(() => undefined);
@@ -227,7 +227,7 @@ async function importFile(file: File, source: string, path: string, context: Imp
 	}
 }
 
-async function importTree(file: File, source: string, path: string, context: ImportContext): Promise<void> {
+async function importTree(file: File, source: URL, path: string, context: ImportContext): Promise<void> {
 	if (!file.directory) {
 		await importFile(file, source, path, context);
 		return;
@@ -238,7 +238,7 @@ async function importTree(file: File, source: string, path: string, context: Imp
 		if (!nodeId) throw new Error('MEGA folder entry has no node ID');
 		const childUrl = new URL(source);
 		childUrl.hash = `${childUrl.hash.slice(1).split('/file/')[0]}/file/${nodeId}`;
-		await importTree(child, childUrl.href, childPath, context);
+		await importTree(child, childUrl, childPath, context);
 	}
 }
 
@@ -270,13 +270,14 @@ export default class Mega {
 
 	@generator('shared', parameters.shared, {urlOnly: true})
 	async shared(input: GeneratorInput<ParameterValues<typeof parameters.shared>>, session: Session): Promise<void> {
-		const url = input.url;
-		if (!url) throw new Error('A MEGA share URL including its decryption key is required');
+		if (!input.url) throw new Error('A MEGA share URL including its decryption key is required');
+		const url = new URL(input.url);
 		const api = new SessionAPI(session);
-		const file = File.fromURL(url, {api});
+		const file = File.fromURL(url.href, {api});
 		// Folder links selecting a child return that child rather than mutating the root object.
 		const loaded = await file.loadAttributes();
-		const source = file.directory && loaded === file ? await file.link({}) : url;
+		console.log(`Opened shared ${loaded.directory ? 'folder' : 'file'} "${loaded.name ?? ''}"`);
+		const source = file.directory && loaded === file ? new URL(await file.link({})) : url;
 		const failures: unknown[] = [];
 		await importTree(loaded, source, loaded.name ?? '', {
 			session,

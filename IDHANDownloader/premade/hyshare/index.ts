@@ -3,7 +3,7 @@ import {applyOptions, discovery, generator, parser} from "../packages/sdk/decora
 import type {DiscoveryInput, DiscoveryResult, GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
-import {collectHttpUrls, postFileUrls} from "../packages/sdk/urls.js";
+import {collectHttpUrls} from "../packages/sdk/urls.js";
 
 export const parameters = {
 	gallery: {
@@ -75,11 +75,6 @@ const postSchema = z.object({
 	ext: z.string(),
 	detailed_known_urls: z.array(z.object({normalised_url: z.string()})).nullish(),
 	tag_services_to_tags: z.record(z.string(), z.array(z.string())).nullish(),
-	title: z.string().nullable().default(null),
-	mime: z.string().nullable().default(null),
-	size: z.number().nullable().default(null),
-	width: z.number().nullable().default(null),
-	height: z.number().nullable().default(null),
 });
 
 async function fetchOk(url: URL, description: string): Promise<Response> {
@@ -120,11 +115,12 @@ export default class HyShare {
 			"HyShare gallery API"
 		);
 		const {hashes} = gallerySchema.parse(await response.json());
+		console.log(`Gallery ${id} has ${hashes.length} files`);
 
 		for (const hash of hashes) {
 			await session.queueFollow(
 				{
-					url: new URL(`/view/${hash}`, response.url).href
+					url: new URL(`/view/${hash}`, response.url)
 				}
 			);
 		}
@@ -165,23 +161,16 @@ export default class HyShare {
 
 		const source = new URL(`/view/${found.hash}`, response.url);
 		const file = new URL(`/file/${found.hash}`, response.url);
+		const knownUrls = (found.detailed_known_urls ?? []).map(entry => entry.normalised_url);
+		console.log(`Importing file ${found.hash}`);
 		await session.import(
-			{url: file.href, referer: source.href},
+			{url: file, referer: source},
 			{
 				filename: `${found.hash}${found.ext}`,
-				urls: postFileUrls(source, file),
-				discoveredUrls: collectHttpUrls((found.detailed_known_urls ?? []).map(entry => entry.normalised_url)),
+				postUrl: source,
+				urls: collectHttpUrls(knownUrls),
 				tags: {
 					[source.hostname]: [...new Set(Object.values(found.tag_services_to_tags ?? {}).flat())]
-				},
-				metadata: {
-					site: "hyshare",
-					sha256: found.hash,
-					title: found.title,
-					mime: found.mime,
-					size: found.size,
-					width: found.width,
-					height: found.height,
 				},
 			}
 		);

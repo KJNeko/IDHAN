@@ -2,10 +2,12 @@
 
 #include <spdlog/spdlog.h>
 
+#include <filesystem>
 #include <stdexcept>
 #include <utility>
 
 #include "bindings/installBindings.hpp"
+#include "bindings/misc/Console.hpp"
 #include "handles/JSFunc.hpp"
 
 namespace idhan::js
@@ -106,6 +108,10 @@ static simdjson::dom::element parseExport(
 std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance::loadBytecode(
 	const ParserScript& script ) const
 {
+	const auto parser_name { std::filesystem::path { script.filename() }.stem().string() };
+	auto console_e { idhan::js::installConsole( m_runtime, parser_name ) };
+	if ( !console_e ) return std::unexpected { std::move( console_e.error() ) };
+
 	spdlog::trace( "Loading parser bytecode for {}", script.filename() );
 	const auto bytecode { script.bytecode() };
 

@@ -1,9 +1,9 @@
 function(idhan_compile_parsers TARGET_NAME SOURCE_DIR CONFIG OUTPUT_DIR)
 	file(GLOB_RECURSE PARSER_TYPESCRIPT CONFIGURE_DEPENDS "${SOURCE_DIR}/*.ts" "${SOURCE_DIR}/*.mts")
 	# Match sources under generated output or installed dependency directories.
-	list(FILTER PARSER_TYPESCRIPT EXCLUDE REGEX "/(dist|node_modules)/")
+	list(FILTER PARSER_TYPESCRIPT EXCLUDE REGEX "/(dist|node_modules|generated)/")
 	file(GLOB_RECURSE PARSER_JAVASCRIPT CONFIGURE_DEPENDS "${SOURCE_DIR}/packages/*.js" "${SOURCE_DIR}/packages/*.mjs" "${SOURCE_DIR}/packages/*.mts")
-	file(GLOB PARSER_MANIFESTS CONFIGURE_DEPENDS "${SOURCE_DIR}/*/package.json")
+	file(GLOB PARSER_MANIFESTS CONFIGURE_DEPENDS "${SOURCE_DIR}/*/package.json" "${SOURCE_DIR}/*/openapi.yaml")
 	set(PARSER_BUNDLES "${OUTPUT_DIR}/.idhan-bundles.json")
 	foreach (SOURCE IN LISTS PARSER_TYPESCRIPT)
 		file(RELATIVE_PATH RELATIVE "${SOURCE_DIR}" "${SOURCE}")

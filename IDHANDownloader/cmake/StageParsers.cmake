@@ -1,20 +1,16 @@
 cmake_minimum_required(VERSION 3.28)
 
-# Only remove files previously staged by this operation. Generated API clients
-# and independently supplied parser packages can share the destination directory.
 file(MAKE_DIRECTORY "${DESTINATION}")
-# These generated packages belonged to the removed client-generation pipeline.
 file(REMOVE_RECURSE "${DESTINATION}/packages/pawchive-api")
 file(REMOVE "${DESTINATION}/packages/zod.js")
 set(STAGED_FILES "")
 
 file(GLOB_RECURSE FILES RELATIVE "${SOURCE}" LIST_DIRECTORIES false "${SOURCE}/*")
-# Exclude local dependencies and output, e.g. sdk/node_modules/ and dist/gelbooru.js.
 list(FILTER FILES EXCLUDE REGEX "(^|/)(node_modules|dist)/")
 
-# Package manifests and TypeScript are authoring input only.
 list(FILTER FILES EXCLUDE REGEX "(^|/)package(-lock)?\\.json$")
 list(FILTER FILES EXCLUDE REGEX "\\.(ts|mts|cts|tsx)$")
+list(FILTER FILES EXCLUDE REGEX "(^|/)openapi\\.yaml$")
 list(FILTER FILES EXCLUDE REGEX "(^|/)secrets(\\.example)?\\.json$")
 
 foreach (RELATIVE IN LISTS FILES)

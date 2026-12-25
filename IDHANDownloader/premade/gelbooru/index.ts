@@ -2,9 +2,9 @@ import {decode} from "he";
 import * as z from "zod";
 import {applyOptions, generator, option, parameter, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
-import type {DomainContext, QueuedImport, Session} from "../packages/sdk/session.js";
+import type {DomainContext, FileImport, FileRequest, QueuedImport, Session} from "../packages/sdk/session.js";
 import type {URLClassDefinition, URLClassPolicy} from "../packages/sdk/url-class.js";
-import {collectHttpUrls, filename, postFileUrls} from "../packages/sdk/urls.js";
+import {collectHttpUrls, filename} from "../packages/sdk/urls.js";
 import {Annotation} from "../packages/sdk/annotations.js";
 import {XMLParser} from 'fast-xml-parser';
 
@@ -45,8 +45,6 @@ const namespaces: Readonly<Partial<Record<number, string>>> = {
 	5: "meta",
 };
 
-const parserId = "gelbooru";
-
 // Whitespace between the sources in a post's source field, e.g. the gap in "https://x.com/a/status/1 https://www.pixiv.net/en/artworks/2".
 const SOURCE_SEPARATOR = /\s+/;
 
@@ -62,7 +60,7 @@ export const urlClasses = [
 		],
 		sortQueryParameters: true,
 		requestRate: {requests: 2, seconds: 1},
-		parser: parserId,
+		parser: 'gelbooru',
 		url_patterns: [
 			{
 				name: "Tag search",
@@ -107,7 +105,7 @@ export const urlClasses = [
 						}
 					}
 				],
-				// The search a post was opened from, e.g. tags=wolf in https://gelbooru.com/index.php?page=post&s=view&id=1&tags=wolf.
+				// https://gelbooru.com/index.php?page=post&s=view&id=1&tags=wolf.
 				removeQuery: ["tags"],
 			},
 		],
@@ -142,50 +140,11 @@ export const urlClasses = [
 function credentials(context: Session): Credentials {
 	const {apiKey, userID} = context.secrets;
 	if (typeof apiKey !== "string" || apiKey === "" || typeof userID !== "string" || userID === "") {
-		// A thrown string reaches the user without a script stack trace.
-		throw "Gelbooru requires the apiKey and userID secrets. Configure this hostname via POST /downloader/secrets.";
+		throw "Gelbooru requires the apiKey and userID secrets.";
 	}
 
 	return {apiKey, userId: userID};
 }
-
-type ApiParams = Readonly<Record<string, string>>;
-
-function apiUrl(
-	site: URL,
-	auth: Credentials,
-	section: "post" | "tag",
-	params: ApiParams,
-): URL {
-	const url = new URL("/index.php", site);
-	url.search = new URLSearchParams(
-		{
-			page: "dapi",
-			s: section,
-			q: "index",
-			json: "1",
-			...params,
-			api_key: auth.apiKey,
-			user_id: auth.userId,
-		}
-	).toString();
-
-	return url;
-}
-
-function postUrl(site: URL, id: string): URL {
-	const url = new URL("/index.php", site);
-	url.search = new URLSearchParams(
-		{
-			page: "post",
-			s: "view",
-			id
-		}
-	).toString();
-
-	return url;
-}
-
 
 const postSchema = z.object({
 	id: z.union([
@@ -264,15 +223,7 @@ async function fetchAnnotations(site: URL, auth: Credentials, id: string): Promi
 	}));
 }
 
-function requestApi(site: URL, auth: Credentials, member: "post", params: ApiParams): Promise<Post[]>;
-function requestApi(site: URL, auth: Credentials, member: "tag", params: ApiParams): Promise<Tag[]>;
-async function requestApi(
-	site: URL,
-	auth: Credentials,
-	member: "post" | "tag",
-	params: ApiParams,
-): Promise<Post[] | Tag[]> {
-	const url = apiUrl(site, auth, member, params);
+async function fetchRecords(url: URL, member: "post" | "tag"): Promise<unknown[]> {
 	const description = `Gelbooru ${member} API`;
 	const response = await fetch(url);
 	if (!response.ok) {
@@ -296,10 +247,73 @@ async function requestApi(
 	const entries = Array.isArray(body) ? body : envelope?.[member];
 	if (entries == null) return [];
 
-	const records: unknown[] = Array.isArray(entries) ? entries : [entries];
-	return member === "tag"
-		? z.array(tagSchema).parse(records)
-		: z.array(postSchema).parse(records);
+	return Array.isArray(entries) ? entries : [entries];
+}
+
+async function fetchSearchPage(site: URL, auth: Credentials, tags: string, before: bigint | undefined): Promise<Post[]> {
+	const query = before === undefined ? tags : `${tags} id:<${before}`.trim();
+
+	const url = new URL("/index.php", site);
+	url.search = new URLSearchParams(
+		{
+			page: "dapi",
+			s: "post",
+			q: "index",
+			json: "1",
+			limit: String(POST_PAGE_SIZE),
+			pid: "0",
+			tags: query,
+			api_key: auth.apiKey,
+			user_id: auth.userId,
+		}
+	).toString();
+
+	return z.array(postSchema).parse(await fetchRecords(url, "post"));
+}
+
+async function fetchPost(site: URL, auth: Credentials, id: string): Promise<Post> {
+	const url = new URL("/index.php", site);
+	url.search = new URLSearchParams(
+		{
+			page: "dapi",
+			s: "post",
+			q: "index",
+			json: "1",
+			id,
+			api_key: auth.apiKey,
+			user_id: auth.userId,
+		}
+	).toString();
+
+	const [post] = z.array(postSchema).parse(await fetchRecords(url, "post"));
+
+	if (post === undefined) {
+		throw new Error(`Gelbooru has no post ${id}`);
+	}
+
+	if (post.id !== id) {
+		throw new Error(`Gelbooru returned an unexpected post for ${id}`);
+	}
+
+	return post;
+}
+
+async function fetchTags(site: URL, auth: Credentials, names: readonly string[]): Promise<Tag[]> {
+	const url = new URL("/index.php", site);
+	url.search = new URLSearchParams(
+		{
+			page: "dapi",
+			s: "tag",
+			q: "index",
+			json: "1",
+			names: names.join(" "),
+			limit: String(TAG_BATCH_SIZE),
+			api_key: auth.apiKey,
+			user_id: auth.userId,
+		}
+	).toString();
+
+	return z.array(tagSchema).parse(await fetchRecords(url, "tag"));
 }
 
 function postTimestamp(post: Post): number | undefined {
@@ -329,18 +343,6 @@ function tagNames(post: Post): string[] {
 	return post.tags.split(/\s+/).filter(Boolean);
 }
 
-function postSearchTags(tags: string, before: bigint | undefined): string {
-	// Matches whitespace separating search terms, e.g. "cat sort:score".
-	const filters = tags.split(/\s+/).filter(term => term !== "" && !term.toLowerCase().startsWith("sort:"));
-	filters.push("sort:id:desc");
-
-	if (before !== undefined) {
-		filters.push(`id:<${before}`);
-	}
-
-	return filters.join(" ");
-}
-
 function olderPostCursor(posts: readonly Post[], before: bigint | undefined): bigint | undefined {
 	let cursor = before;
 
@@ -366,7 +368,7 @@ async function tagTypes(
 	const types = new Map<string, number>();
 	const missing: string[] = [];
 
-	for (const name of names) {
+	for (const name of new Set(names)) {
 		const cached = context.kv.get<number>("tag-type:" + name);
 
 		if (cached === undefined) {
@@ -378,15 +380,7 @@ async function tagTypes(
 	}
 
 	for (let index = 0; index < missing.length; index += TAG_BATCH_SIZE) {
-		const tags = await requestApi(
-			site,
-			auth,
-			"tag",
-			{
-				names: missing.slice(index, index + TAG_BATCH_SIZE).join(" "),
-				limit: String(TAG_BATCH_SIZE),
-			}
-		);
+		const tags = await fetchTags(site, auth, missing.slice(index, index + TAG_BATCH_SIZE));
 
 		for (const tag of tags) {
 			types.set(tag.name, tag.type);
@@ -412,81 +406,58 @@ function creatorNames(post: Post, types: ReadonlyMap<string, number>): string[] 
 	return tagNames(post).filter(name => types.get(name) === 1);
 }
 
-function creatorTags(post: Post, types: ReadonlyMap<string, number>): string[] {
-	return creatorNames(post, types).map(name => `creator:${name}`);
+function sourceUrls(post: Post): URL[] {
+	return collectHttpUrls((post.source ?? "").split(SOURCE_SEPARATOR));
 }
 
+async function followSources(session: Session, post: Post, types: ReadonlyMap<string, number>): Promise<void> {
+	const creators = creatorNames(post, types).map(name => `creator:${name}`);
+	const sources = sourceUrls(post);
+	if (sources.length > 0) console.log(`Following ${sources.length} sources of post ${post.id}`);
 
-async function importPosts(
-	context: Session,
+	for (const url of sources) {
+		await session.queueFollow({url, tags: {gelbooru: creators}});
+	}
+}
+
+async function describeImport(
 	site: URL,
 	auth: Credentials,
-	posts: readonly Post[],
-	followSource: boolean,
-): Promise<QueuedImport[]> {
-	const names = [...new Set(posts.flatMap(tagNames))];
-	const types = await tagTypes(
-		context,
-		site,
-		auth,
-		names
-	);
-
-	const queued: QueuedImport[] = [];
-	const failures: unknown[] = [];
-	for (const post of posts) {
-		const id = post.id;
-		const source = postUrl(site, id);
-		const file = new URL(post.file_url, site);
-		const discoveredUrls = collectHttpUrls((post.source ?? "").split(SOURCE_SEPARATOR));
-
-		if (followSource) {
-			for (const url of discoveredUrls) {
-				await context.queueFollow(
-					{
-						url,
-						tags: {[parserId]: creatorTags(post, types)}
-					}
-				);
-			}
+	post: Post,
+	types: ReadonlyMap<string, number>,
+): Promise<{ request: FileRequest; metadata: FileImport }> {
+	const file = new URL(post.file_url, site);
+	const source = new URL("/index.php", site);
+	source.search = new URLSearchParams(
+		{
+			page: "post",
+			s: "view",
+			id: post.id
 		}
+	).toString();
 
-		const options =
-			{
-				postedAt: postTimestamp(post),
-				filename: filename(file),
-				urls: postFileUrls(source, file),
-				discoveredUrls,
-				tags: {
-					[parserId]: namespacedTags(post, types)
-				},
-				annotations: await fetchAnnotations(site, auth, id),
-				metadata: {
-					site: "gelbooru",
-					host: site.hostname,
-					postId: id
-				},
-				recommendedSubscriptions: creatorNames(post, types).map(name => ({
-					generator: "search",
-					params: {tags: name}
-				})),
-			} as const;
-
-		try {
-			queued.push(await context.import({url: file.href, referer: source.href}, options));
-		} catch (error) {
-			failures.push(new Error(`Could not queue Gelbooru post ${id}: ${String(error)}`, {cause: error}));
+	return {
+		request: {url: file, referer: source},
+		metadata: {
+			postedAt: postTimestamp(post),
+			filename: filename(file),
+			postUrl: source,
+			urls: sourceUrls(post),
+			tags: {
+				gelbooru: namespacedTags(post, types)
+			},
+			annotations: await fetchAnnotations(site, auth, post.id),
+			recommendedSubscriptions: creatorNames(post, types).map(name => ({
+				generator: "search",
+				params: {tags: name}
+			})),
 		}
-	}
-	if (failures.length > 0)
-		throw new AggregateError(failures, String(failures[0]));
-
-	return queued;
+	};
 }
 
 @parser(
 	{
-		id: parserId,
+		id: 'gelbooru',
 		version: 1,
 		cookies: [
 			{
@@ -504,7 +475,7 @@ export default class Gelbooru {
 		{
 			type: "boolean",
 			default: false,
-			description: "Submit a post's source URL back to the parser pipeline.",
+			description: "Follows source urls found.",
 		}
 	)
 	accessor followSource = false;
@@ -541,6 +512,8 @@ export default class Gelbooru {
 		const site = new URL(input.domain);
 		const auth = credentials(session);
 
+		console.log(`Searching "${tags}"`);
+
 		const store = session.subscriptionKv;
 		const stored = store && session.isSubscription ? await store.get<string>(NEWEST_POST_KEY) : undefined;
 		const known = stored === undefined ? undefined : BigInt(stored);
@@ -548,16 +521,7 @@ export default class Gelbooru {
 		let before: bigint | undefined;
 
 		for (let page = 0; ; ++page) {
-			const posts = await requestApi(
-				site,
-				auth,
-				"post",
-				{
-					limit: String(POST_PAGE_SIZE),
-					pid: "0",
-					tags: postSearchTags(tags, before),
-				}
-			);
+			const posts = await fetchSearchPage(site, auth, tags, before);
 			before = olderPostCursor(posts, before);
 
 			if (page === 0 && posts[0] !== undefined) {
@@ -566,13 +530,23 @@ export default class Gelbooru {
 			}
 
 			const fresh = known === undefined ? posts : posts.filter(post => BigInt(post.id) > known);
-			const queued = await importPosts(
-				session,
-				site,
-				auth,
-				fresh,
-				this.followSource
-			);
+			console.log(`Search "${tags}" page has ${posts.length} posts, importing ${fresh.length}`);
+			const types = await tagTypes(session, site, auth, fresh.flatMap(tagNames));
+
+			const queued: QueuedImport[] = [];
+			const failures: unknown[] = [];
+			for (const post of fresh) {
+				if (this.followSource) await followSources(session, post, types);
+
+				const {request, metadata} = await describeImport(site, auth, post, types);
+				try {
+					queued.push(await session.import(request, metadata));
+				} catch (error) {
+					failures.push(new Error(`Could not queue Gelbooru post ${post.id}: ${String(error)}`, {cause: error}));
+				}
+			}
+			if (failures.length > 0)
+				throw new AggregateError(failures, String(failures[0]));
 
 			const lastPage = posts.length < POST_PAGE_SIZE;
 			const reachedKnown = fresh.length < posts.length;
@@ -597,22 +571,13 @@ export default class Gelbooru {
 
 		const site = new URL(input.domain);
 		const auth = credentials(session);
-		const posts = await requestApi(site, auth, "post", {id});
+		const post = await fetchPost(site, auth, id);
+		const types = await tagTypes(session, site, auth, tagNames(post));
 
-		if (posts.length === 0) {
-			throw new Error(`Gelbooru has no post ${id}`);
-		}
+		if (this.followSource) await followSources(session, post, types);
 
-		if (posts.some((entry) => entry.id !== id)) {
-			throw new Error(`Gelbooru returned an unexpected post for ${id}`);
-		}
-
-		await importPosts(
-			session,
-			site,
-			auth,
-			posts,
-			this.followSource
-		);
+		const {request, metadata} = await describeImport(site, auth, post, types);
+		console.log(`Importing post ${id}`);
+		await session.import(request, metadata);
 	}
 }

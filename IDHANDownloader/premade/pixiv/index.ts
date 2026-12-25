@@ -2,7 +2,7 @@ import {applyOptions, generator, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
 import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
-import {filename, postFileUrls} from "../packages/sdk/urls.js";
+import {filename} from "../packages/sdk/urls.js";
 import {
 	type Artwork,
 	availableOriginal,
@@ -128,10 +128,6 @@ function inputId(params: {
 	return params.id;
 }
 
-function artworkPage(id: string, site: string): URL {
-	return new URL(`/artworks/${id}`, site);
-}
-
 async function artworkFiles(artwork: Artwork, source: URL): Promise<URL[]> {
 	if (artwork.animated) {
 		return [await fetchUgoiraFile(artwork.id, source)];
@@ -167,7 +163,8 @@ export default class Pixiv {
 			throw new Error("Image filename has no Pixiv artwork ID");
 		}
 
-		await session.queueFollow({url: artworkPage(match[1], "https://www.pixiv.net").href});
+		console.log(`Image belongs to artwork ${match[1]}`);
+		await session.queueFollow({url: new URL(`/artworks/${match[1]}`, "https://www.pixiv.net")});
 	}
 
 	@generator("user", parameters.user)
@@ -191,10 +188,11 @@ export default class Pixiv {
 		const store = session.subscriptionKv;
 		const previous = store && session.isSubscription ? await store.get<string[]>(seenArtworksKey) : undefined;
 		const seen = new Set(previous ?? []);
+		const fresh = ids.filter(id => !seen.has(id));
+		console.log(`Artist ${artistId} has ${ids.length} artworks, following ${fresh.length}`);
 
-		for (const id of ids) {
-			if (seen.has(id)) continue;
-			await session.queueFollow({url: artworkPage(id, input.domain).href});
+		for (const id of fresh) {
+			await session.queueFollow({url: new URL(`/artworks/${id}`, input.domain)});
 		}
 
 		await store?.set(seenArtworksKey, ids);
@@ -206,16 +204,18 @@ export default class Pixiv {
 		session: Session
 	): Promise<void> {
 		const id = inputId(input.params);
-		const source = artworkPage(id, input.domain);
+		const source = new URL(`/artworks/${id}`, input.domain);
 
 		let artwork: Artwork;
 		try {
 			artwork = await fetchDirectArtwork(id, source);
 		} catch (error) {
 			if (error instanceof PixivHttpError && error.status === 429) throw error;
+			console.log(`Direct lookup of artwork ${id} failed, trying the web API:`, error);
 			artwork = await fetchArtworkDetails(id, source);
 		}
 		const files = await artworkFiles(artwork, source);
+		console.log(`Importing ${files.length} files from artwork ${id}`);
 		await this.importArtwork(artwork, source, session, files);
 	}
 
@@ -229,30 +229,16 @@ export default class Pixiv {
 			`pixiv id:${author.id}`,
 		])];
 		const recommendation = {generator: "user", params: {id: author.id}, label: author.name};
-		const metadata = {
-			site: "pixiv",
-			postId: artwork.id,
-			pageCount: files.length,
-			title: artwork.title,
-			authorId: author.id,
-			authorName: author.name,
-			authorAccount: author.account,
-			uploadedAt: artwork.uploadedAt,
-			rating: artwork.rating,
-			aiType: artwork.aiType,
-		};
 
 		const failures: unknown[] = [];
-		for (const [page, file] of files.entries()) {
+		for (const file of files) {
 			try {
-				await session.import({url: file.href, referer: source.href}, {
+				await session.import({url: file, referer: source}, {
 					filename: filename(file),
 					postedAt: artwork.uploadedAt === null ? undefined : Number(artwork.uploadedAt),
-					urls: postFileUrls(source, file),
-					discoveredUrls: [],
+					postUrl: source,
 					tags: {pixiv: tags},
 					recommendedSubscriptions: [recommendation],
-					metadata: {...metadata, page},
 				});
 			} catch (error) {
 				failures.push(error);

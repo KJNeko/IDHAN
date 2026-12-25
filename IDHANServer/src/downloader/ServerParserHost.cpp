@@ -58,30 +58,24 @@ static runtime::Task<> associateUrls(
 
 		return std::move( *url );
 	};
-	const auto append = [ &urls, &canonicalize ]( const Json::Value& value, const std::string_view field )
-	{
-		if ( !value.isString() ) return;
 
-		urls.push_back( canonicalize( value.asString(), field ) );
-	};
+	const auto& post { metadata[ "postUrl" ] };
+	if ( post.isString() )
+	{
+		auto url { canonicalize( post.asString(), "metadata.postUrl" ) };
+		if ( url.type == URLType::post ) post_urls.push_back( url.url );
+		urls.push_back( std::move( url ) );
+	}
 
 	const auto& associated { metadata[ "urls" ] };
 	if ( associated.isArray() )
 	{
 		for ( const auto& entry : associated )
 		{
-			if ( !entry.isObject() || !entry[ "url" ].isString() ) continue;
+			if ( !entry.isString() ) continue;
 
-			auto url { canonicalize( entry[ "url" ].asString(), "metadata.urls[].url" ) };
-			if ( url.type == URLType::post ) post_urls.push_back( url.url );
-			urls.push_back( std::move( url ) );
+			urls.push_back( canonicalize( entry.asString(), "metadata.urls[]" ) );
 		}
-	}
-
-	const auto& discovered { metadata[ "discoveredUrls" ] };
-	if ( discovered.isArray() )
-	{
-		for ( const auto& entry : discovered ) append( entry, "metadata.discoveredUrls[]" );
 	}
 
 	std::string canonical_direct;
@@ -170,19 +164,11 @@ static runtime::Task<> associateAnnotations( db::DBContext& db, const RecordID r
 	const auto& annotations { metadata[ "annotations" ] };
 	if ( annotations.isNull() ) co_return;
 
-	std::string post_url;
-	for ( const auto& entry : metadata[ "urls" ] )
-	{
-		if ( !entry.isObject() || entry[ "type" ] != "post" || !entry[ "url" ].isString() ) continue;
+	const auto& post_url { metadata[ "postUrl" ] };
+	if ( !post_url.isString() ) throw std::invalid_argument { "Annotations require metadata.postUrl" };
 
-		post_url = entry[ "url" ].asString();
-		break;
-	}
-
-	if ( post_url.empty() ) throw std::invalid_argument { "Annotations require a post URL in metadata.urls[]" };
-
-	auto canonical { helpers::canonicalizeUrl( post_url ) };
-	if ( !canonical ) throw std::invalid_argument { "Invalid URL in metadata.urls[].url" };
+	auto canonical { helpers::canonicalizeUrl( post_url.asString() ) };
+	if ( !canonical ) throw std::invalid_argument { "Invalid URL in metadata.postUrl" };
 
 	co_await db::replaceFileAnnotations( db, record, std::move( *canonical ), annotations );
 }
