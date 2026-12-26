@@ -1,18 +1,18 @@
-import { defineConfig } from 'vite';
+import {defineConfig} from 'vite';
 import react from '@vitejs/plugin-react';
-import { API_PREFIXES, WS_PREFIXES } from './src/api/prefixes';
+import {API_PREFIXES} from './src/api/prefixes';
 
-const SERVER_TARGET = process.env.IDHAN_DEV_TARGET ?? 'http://dev.idhan:16609';
+const SERVER_TARGET = process.env.IDHAN_DEV_TARGET ?? 'http://127.0.0.1:16609';
 
-const proxy = Object.fromEntries(
-  API_PREFIXES.map((prefix) => [
-    prefix,
-    { target: SERVER_TARGET, changeOrigin: false, ws: WS_PREFIXES.includes(prefix) },
-  ]),
-);
+const proxy = Object.fromEntries(API_PREFIXES.map((prefix) => [prefix, {
+	target: SERVER_TARGET,
+	changeOrigin: false,
+	ws: prefix === '/events'
+}]));
 
 export default defineConfig({
-  plugins: [react()],
-  server: { port: 5173, proxy },
-  build: { outDir: 'dist', emptyOutDir: true, sourcemap: true },
+	plugins: [react()],
+	define: {'import.meta.env.IDHAN_DEV_TARGET': JSON.stringify(SERVER_TARGET)},
+	server: {port: 5173, proxy},
+	build: {outDir: 'dist', emptyOutDir: true, sourcemap: true},
 });

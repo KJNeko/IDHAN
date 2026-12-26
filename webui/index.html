@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta content="width=device-width, initial-scale=1" name="viewport">
+    <meta content="light dark" name="color-scheme">
+    <title>IDHAN Monitor</title>
+    <link href="/style.css" rel="stylesheet">
+    <script src="/app.js" type="module"></script>
+</head>
+<body>
+<main>
+    <header>
+        <h1>IDHAN</h1>
+        <p class="connection" data-state="connecting" id="connection" role="status">Connecting…</p>
+    </header>
+
+    <section aria-label="Downloader totals" class="stats" id="stats">
+        <div class="stat" id="stat-sessions">
+            <span class="stat-label">Sessions</span>
+            <span class="stat-value">-</span>
+            <span class="stat-note"></span>
+        </div>
+        <div class="stat" id="stat-active-items">
+            <span class="stat-label">Active items</span>
+            <span class="stat-value">-</span>
+            <span class="stat-note"></span>
+        </div>
+        <div class="stat" id="stat-queued-items">
+            <span class="stat-label">Queued items</span>
+            <span class="stat-value">-</span>
+            <span class="stat-note"></span>
+        </div>
+        <div class="stat" id="stat-active-requests">
+            <span class="stat-label">Active requests</span>
+            <span class="stat-value">-</span>
+            <span class="stat-note"></span>
+        </div>
+        <div class="stat" id="stat-queued-requests">
+            <span class="stat-label">Queued requests</span>
+            <span class="stat-value">-</span>
+            <span class="stat-note"></span>
+        </div>
+        <div class="stat" id="stat-hosts">
+            <span class="stat-label">Host lanes</span>
+            <span class="stat-value">-</span>
+            <span class="stat-note"></span>
+        </div>
+    </section>
+
+    <div class="dashboard">
+        <div class="live-panels">
+            <section aria-labelledby="subscriptions-heading" class="panel">
+                <div class="panel-header">
+                    <h2 id="subscriptions-heading">Subscriptions</h2>
+                </div>
+                <div aria-labelledby="subscriptions-heading" class="panel-scroll" role="region" tabindex="0">
+                    <p class="empty" id="empty-subscriptions">No subscription activity observed.</p>
+                    <h3 class="list-heading" hidden id="active-subscriptions-heading">Running</h3>
+                    <ul aria-labelledby="active-subscriptions-heading" class="process-list"
+                        id="active-subscriptions"></ul>
+                    <h3 class="list-heading" hidden id="subscription-history-heading">Recent outcomes</h3>
+                    <ol aria-labelledby="subscription-history-heading" class="process-list"
+                        id="subscription-history"></ol>
+                </div>
+            </section>
+            <section aria-labelledby="active-heading" class="panel">
+                <div class="panel-header">
+                    <h2 id="active-heading">Active processes</h2>
+                </div>
+                <div aria-labelledby="active-heading" class="panel-scroll" role="region" tabindex="0">
+                    <p class="empty" id="empty-active">No active processes observed.</p>
+                    <ul class="process-list" id="active"></ul>
+                </div>
+            </section>
+        </div>
+
+        <section aria-labelledby="history-heading" class="panel history-panel">
+            <div class="panel-header">
+                <h2 id="history-heading">History</h2>
+                <span class="metadata">Timings are measured from when this page receives events.</span>
+            </div>
+            <div aria-labelledby="history-heading" class="panel-scroll" id="history-scroll" role="region" tabindex="0">
+                <p class="empty" id="empty-history">Waiting for events…</p>
+                <ol class="process-list" id="history"></ol>
+            </div>
+        </section>
+
+        <section aria-labelledby="downloader-heading" class="panel downloader-panel" id="downloader-panel">
+            <div class="panel-header">
+                <h2 id="downloader-heading">Downloader</h2>
+                <span class="badge" data-tone="warn" hidden id="draining">Draining</span>
+                <time class="metadata" id="stats-updated"></time>
+            </div>
+            <div aria-labelledby="downloader-heading" class="panel-scroll" role="region" tabindex="0">
+                <p class="empty" id="empty-stats">Waiting for downloader stats…</p>
+                <div hidden id="stats-detail">
+                    <h3 class="list-heading" id="queue-chart-heading">Queued requests by host</h3>
+                    <ul aria-labelledby="queue-chart-heading" class="queue-chart" id="queue-chart"></ul>
+                    <h3 class="list-heading">Host lanes</h3>
+                    <p class="empty" id="empty-lanes">No hosts contacted yet.</p>
+                    <ul class="process-list" id="host-lanes"></ul>
+                    <h3 class="list-heading">Session queues</h3>
+                    <p class="empty" id="empty-session-queues">No open sessions.</p>
+                    <ul class="process-list" id="session-queues"></ul>
+                    <details class="event raw-stats" id="stats-raw-details">
+                        <summary>Latest stats payload</summary>
+                        <pre id="stats-raw"></pre>
+                    </details>
+                </div>
+            </div>
+        </section>
+    </div>
+</main>
+</body>
+</html>

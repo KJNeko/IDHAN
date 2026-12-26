@@ -20,10 +20,8 @@
 namespace idhan::ipc
 {
 
-//! Enough control-message space for MAX_FRAME_FDS descriptors.
 constexpr std::size_t CMSG_CAPACITY { CMSG_SPACE( sizeof( int ) * MAX_FRAME_FDS ) };
 
-//! Pulls any SCM_RIGHTS descriptors out of a received message into \p out.
 void collectFds( msghdr& message, std::vector< UniqueFd >& out )
 {
 	for ( cmsghdr* header { CMSG_FIRSTHDR( &message ) }; header != nullptr; header = CMSG_NXTHDR( &message, header ) )
@@ -36,27 +34,6 @@ void collectFds( msghdr& message, std::vector< UniqueFd >& out )
 		const int* fds { reinterpret_cast< const int* >( CMSG_DATA( header ) ) };
 		for ( std::size_t i = 0; i < count; ++i ) out.emplace_back( fds[ i ] );
 	}
-}
-
-//! Writes every byte of \p data, retrying on interruption.
-[[nodiscard]] std::expected< void, std::string > sendAll( const int sock, const std::span< const std::byte > data )
-{
-	std::size_t sent { 0 };
-
-	while ( sent < data.size() )
-	{
-		const ssize_t result { ::send( sock, data.data() + sent, data.size() - sent, MSG_NOSIGNAL ) };
-
-		if ( result < 0 )
-		{
-			if ( errno == EINTR ) continue;
-			return std::unexpected( errnoMessage( "writing frame body failed" ) );
-		}
-
-		sent += static_cast< std::size_t >( result );
-	}
-
-	return {};
 }
 
 std::expected< std::pair< UniqueFd, UniqueFd >, std::string > createChannel()
@@ -78,69 +55,6 @@ std::expected< void, std::string > setNonBlocking( const int sock )
 		return std::unexpected( errnoMessage( "setting socket non-blocking failed" ) );
 
 	return {};
-}
-
-std::expected< void, std::string > sendFrame(
-	const int sock,
-	const Json::Value& body,
-	const std::span< const int > fds )
-{
-	if ( fds.size() > MAX_FRAME_FDS )
-		return std::unexpected(
-			std::format( "frame carries {} descriptors, at most {} allowed", fds.size(), MAX_FRAME_FDS ) );
-
-	Json::StreamWriterBuilder builder {};
-	builder[ "indentation" ] = "";
-	builder[ "commentStyle" ] = "None";
-	const std::string payload { Json::writeString( builder, body ) };
-
-	if ( payload.size() > MAX_FRAME_BODY )
-		return std::unexpected(
-			std::format( "frame body of {} bytes exceeds the {} byte limit", payload.size(), MAX_FRAME_BODY ) );
-
-	Header header { .m_body_expected = static_cast< std::uint32_t >( payload.size() ),
-		            .m_fds_expected = static_cast< std::uint32_t >( fds.size() ) };
-
-	std::array< std::byte, CMSG_CAPACITY > control {};
-
-	iovec iov { .iov_base = &header, .iov_len = sizeof( header ) };
-
-	msghdr message {};
-	message.msg_iov = &iov;
-	message.msg_iovlen = 1;
-
-	if ( !fds.empty() )
-	{
-		message.msg_control = control.data();
-		message.msg_controllen = CMSG_SPACE( sizeof( int ) * fds.size() );
-
-		cmsghdr* const header_cmsg { CMSG_FIRSTHDR( &message ) };
-		header_cmsg->cmsg_level = SOL_SOCKET;
-		header_cmsg->cmsg_type = SCM_RIGHTS;
-		header_cmsg->cmsg_len = CMSG_LEN( sizeof( int ) * fds.size() );
-		std::memcpy( CMSG_DATA( header_cmsg ), fds.data(), sizeof( int ) * fds.size() );
-	}
-
-	ssize_t header_sent { 0 };
-	while ( true )
-	{
-		header_sent = ::sendmsg( sock, &message, MSG_NOSIGNAL );
-		if ( header_sent >= 0 ) break;
-		if ( errno == EINTR ) continue;
-		return std::unexpected( errnoMessage( "writing frame header failed" ) );
-	}
-
-	if ( static_cast< std::size_t >( header_sent ) < sizeof( header ) )
-	{
-		const std::span< const std::byte > header_bytes {
-			reinterpret_cast< const std::byte* >( &header ), sizeof( header )
-		};
-		const auto result_e { sendAll( sock, header_bytes.subspan( static_cast< std::size_t >( header_sent ) ) ) };
-		if ( !result_e.has_value() ) return std::unexpected( result_e.error() );
-	}
-
-	return sendAll(
-		sock, std::span< const std::byte > { reinterpret_cast< const std::byte* >( payload.data() ), payload.size() } );
 }
 
 std::expected< void, std::string > FrameWriter::enqueue( const Json::Value& body, const std::span< const int > fds )
@@ -222,7 +136,6 @@ std::expected< bool, std::string > FrameWriter::drain( const int sock )
 		if ( written < 0 )
 		{
 			if ( errno == EINTR ) continue;
-			// EWOULDBLOCK is EAGAIN on Linux, so testing both is redundant here.
 			if ( errno == EAGAIN ) return false;
 			return std::unexpected( errnoMessage( "writing frame failed" ) );
 		}
@@ -273,7 +186,6 @@ std::expected< std::vector< Frame >, std::string > FrameReader::read( const int 
 			if ( received < 0 )
 			{
 				if ( errno == EINTR ) continue;
-				// EWOULDBLOCK is EAGAIN on Linux, so testing both is redundant here.
 				if ( errno == EAGAIN ) break;
 				return std::unexpected( errnoMessage( "reading frame failed" ) );
 			}
@@ -352,40 +264,6 @@ std::expected< std::vector< Frame >, std::string > FrameReader::read( const int 
 	}
 
 	return completed;
-}
-
-std::expected< Frame, std::string > readFrameBlocking( const int sock, const std::chrono::milliseconds timeout )
-{
-	const auto deadline { std::chrono::steady_clock::now() + timeout };
-
-	FrameReader reader {};
-
-	while ( true )
-	{
-		auto frames { reader.read( sock ) };
-		if ( !frames ) return std::unexpected( frames.error() );
-
-		if ( !frames->empty() ) return std::move( frames->front() );
-
-		if ( reader.atEof() )
-			return std::unexpected( std::string { "peer closed the channel before sending a frame" } );
-
-		const auto now { std::chrono::steady_clock::now() };
-		if ( now >= deadline ) return std::unexpected( std::string { "timed out waiting for a frame" } );
-
-		const auto remaining { std::chrono::duration_cast< std::chrono::milliseconds >( deadline - now ) };
-
-		pollfd waiting { .fd = sock, .events = POLLIN, .revents = 0 };
-		const int ready { ::poll( &waiting, 1, static_cast< int >( remaining.count() ) ) };
-
-		if ( ready < 0 )
-		{
-			if ( errno == EINTR ) continue;
-			return std::unexpected( errnoMessage( "poll on the worker channel failed" ) );
-		}
-
-		if ( ready == 0 ) return std::unexpected( std::string { "timed out waiting for a frame" } );
-	}
 }
 
 } // namespace idhan::ipc

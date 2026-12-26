@@ -40,7 +40,7 @@ struct IDHANTaskAwaiter
 
 //! Lazy coroutine task. Do not store capturing-lambda coroutines to await later; the closure can die
 //! before the body runs.
-template < typename T = void >
+template < typename T >
 struct [[nodiscard]] IDHANTask
 {
 	struct promise_type;
@@ -102,63 +102,6 @@ struct [[nodiscard]] IDHANTask
 		void setContinuation( const std::coroutine_handle<> handle ) { continuation_ = handle; }
 
 		std::optional< T > value {};
-		std::exception_ptr exception_ {};
-		std::coroutine_handle<> continuation_ { std::noop_coroutine() };
-	};
-
-	auto operator co_await() const noexcept { return IDHANTaskAwaiter< promise_type > { coro_ }; }
-
-	handle_type coro_;
-};
-
-template <>
-struct [[nodiscard]] IDHANTask< void >
-{
-	struct promise_type;
-	using handle_type = std::coroutine_handle< promise_type >;
-
-	IDHANTask( const handle_type handle ) : coro_( handle ) {}
-
-	IDHANTask( const IDHANTask& ) = delete;
-
-	IDHANTask( IDHANTask&& other ) noexcept : coro_( other.coro_ ) { other.coro_ = nullptr; }
-
-	~IDHANTask()
-	{
-		if ( coro_ ) coro_.destroy();
-	}
-
-	IDHANTask& operator=( const IDHANTask& ) = delete;
-
-	IDHANTask& operator=( IDHANTask&& other ) noexcept
-	{
-		if ( std::addressof( other ) == this ) return *this;
-		if ( coro_ ) coro_.destroy();
-
-		coro_ = other.coro_;
-		other.coro_ = nullptr;
-		return *this;
-	}
-
-	struct promise_type
-	{
-		IDHANTask<> get_return_object() { return IDHANTask<> { handle_type::from_promise( *this ) }; }
-
-		static std::suspend_always initial_suspend() { return {}; }
-
-		void return_void() {}
-
-		static auto final_suspend() noexcept { return IDHANTaskFinalAwaiter< promise_type > {}; }
-
-		void unhandled_exception() { exception_ = std::current_exception(); }
-
-		void result() const
-		{
-			if ( exception_ != nullptr ) std::rethrow_exception( exception_ );
-		}
-
-		void setContinuation( const std::coroutine_handle<> handle ) { continuation_ = handle; }
-
 		std::exception_ptr exception_ {};
 		std::coroutine_handle<> continuation_ { std::noop_coroutine() };
 	};

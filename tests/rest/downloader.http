@@ -1,0 +1,81 @@
+@base_url = http://192.168.1.40:16609
+@gelbooru_tags = nayanaiti no_panties
+
+# Set api_key in your private HTTP Client environment. Set download_url to a URL
+# handled by one of your configured parsers. Edit gelbooru_tags to change the
+# generator's search. Run all four requests in order.
+
+### Create a download session with a server-generated name
+POST {{base_url}}/downloader/sessions/create
+X-API-Key: {{api_key}}
+Content-Type: application/json
+
+{}
+
+> {%
+    client.global.clear("downloader_session_id");
+    client.test("Session created", function () {
+        client.assert(response.status === 201, "Expected HTTP 201");
+        client.assert(Number.isInteger(response.body.id) && response.body.id > 0, "Expected a session ID");
+        client.global.set("downloader_session_id", String(response.body.id));
+    });
+%}
+
+### Add a URL to the session
+POST {{base_url}}/downloader/session/{{downloader_session_id}}/add
+X-API-Key: {{api_key}}
+Content-Type: application/json
+
+{
+  "urls": [
+    "{{download_url}}"
+  ]
+}
+
+> {%
+    client.test("URL queued", function () {
+        client.assert(response.status === 202, "Expected HTTP 202");
+    });
+%}
+
+### Queue a Gelbooru tag search using a generator
+POST {{base_url}}/downloader/session/{{downloader_session_id}}/add
+X-API-Key: {{api_key}}
+Content-Type: application/json
+
+{
+  "generators": [
+    {
+      "parser": "gelbooru",
+      "generator": "search",
+      "params": {
+        "tags": "{{gelbooru_tags}}"
+      }
+    }
+  ]
+}
+
+> {%
+    client.test("Generator queued", function () {
+        client.assert(response.status === 202, "Expected HTTP 202");
+    });
+%}
+
+### Get session status and items
+GET {{base_url}}/downloader/session/{{downloader_session_id}}
+X-API-Key: {{api_key}}
+
+> {%
+    client.test("Session status includes queued work", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+        client.assert(response.body.session.id === Number(client.global.get("downloader_session_id")),
+            "Expected the session created above");
+        const items = response.body.items;
+        client.assert(Array.isArray(items), "Expected session items");
+        client.assert(items.some(item => item.parent_id === null && typeof item.url === "string"),
+            "Expected the submitted URL item");
+        client.assert(items.some(item => item.generator_invocation?.parser === "gelbooru"
+                && item.generator_invocation.generator === "search"),
+            "Expected a Gelbooru tag search generator item");
+    });
+%}

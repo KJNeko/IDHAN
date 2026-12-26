@@ -13,13 +13,13 @@ namespace idhan::mime
 //! A specialization must retain the base MIME string while selecting a distinct internal variant.
 static bool specializes( const MimeID specialized, const MimeID base_id )
 {
-	const auto specialized_name { mime_ids::mime_names.find( specialized ) };
-	const auto base_name { mime_ids::mime_names.find( base_id ) };
+	const auto specialized_name { mime_ids::mimeName( specialized ) };
+	if ( !specialized_name ) return false;
 
-	if ( specialized_name == mime_ids::mime_names.end() ) return false;
-	if ( base_name == mime_ids::mime_names.end() ) return false;
+	const auto base_name { mime_ids::mimeName( base_id ) };
+	if ( !base_name ) return false;
 
-	return specialized_name->second == base_name->second;
+	return *specialized_name == *base_name;
 }
 
 runtime::Task< MimeID > specializeMimeID(

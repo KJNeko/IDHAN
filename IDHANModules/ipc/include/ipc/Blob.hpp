@@ -34,15 +34,10 @@ class Blob
 	Blob( Blob&& other ) noexcept;
 	Blob& operator=( Blob&& other ) noexcept;
 
-	[[nodiscard]] static std::expected< Blob, std::string > fromFile( const std::filesystem::path& path );
-
-	[[nodiscard]] static std::expected< Blob, std::string > fromFd( int source, std::size_t size );
-
 	[[nodiscard]] static std::expected< Blob, std::string > fromBytes( std::span< const std::byte > bytes );
 
 	[[nodiscard]] static std::expected< Blob, std::string > adopt( UniqueFd fd );
 
-	//! Adopts a worker-produced immutable memfd, rejecting mutable or oversized descriptors.
 	[[nodiscard]] static std::expected< Blob, std::string > adoptSealed(
 		UniqueFd fd,
 		std::size_t maximum_size = MAX_IPC_BLOB_BYTES );

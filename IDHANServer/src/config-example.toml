@@ -4,89 +4,49 @@
 #user = "idhan"
 #password = "idhan"
 #database = "idhan-db"
-# Application schema; created automatically.
-# Missing extensions are created in extension_schema when permitted; otherwise ask the database administrator.
-# Startup rejects public.idhan_info; migrate public installations manually first.
 #schema = "idhan"
-# Extension namespace; created when missing and permitted. Existing extensions are not moved.
 #extension_schema = "public"
 
 [server]
 #port = 16609
-# HTTP event loop threads. Zero means every thread this machine has.
 #io_threads = 4
 #job_threads = 4
 #use_stdout = true
-# Staging directory, Keep this on fast storage or in RAM.
 #temp_path = "/tmp/idhan"
 
 [host]
-# Set either to "" to disable that listener. Both use [server] port.
 #ipv4_listen = "127.0.0.1"
 #ipv6_listen = "::1"
 #use_tls = false
-# Required when use_tls is true unless self_sign_tls is enabled.
 #server_cert_path = "./server.crt"
 #server_key_path = "./server.key"
-# Generate a persistent localhost certificate when both paths are absent. Browsers
-# will still require you to trust this certificate before treating it as secure.
 #self_sign_tls = true
 
 [logging]
-# Level: trace, debug, info, warn, error, or critical.
 level = "info"
-# Output directory.
 path = "./log"
-# Entries held in memory for the /log endpoint. Zero disables the endpoint.
 #buffer_size = 1000000
-# Logs a warning when a request outruns its performance threshold.
 #enable_perf_warnings = false
 
 [thumbnails]
-# Generated thumbnail cache directory.
 #path = "./thumbnails"
-# Enables the on-disk cache. Read once at startup.
 #cache = true
-# Purges cached thumbnails at startup only; missing thumbnails regenerate on request.
 #purge_on_boot = false
-# Cacheable square edge lengths in pixels; other sizes are served but not cached. Read once at startup.
 #cacheable_sizes = [128, 256, 512]
 
 [modules]
-# IDHANModuleRunner path; auto-discovered beside the server, then on the install path.
 #runner_path = "/usr/bin/IDHANModuleRunner"
 
-# Unlike the server, module workers are rationed: left unset, pool_threads * render_threads comes to
-# a quarter of this machine's threads. Setting either one explicitly overrides that. Zero on either
-# means every thread this machine has.
-
-# Calls one worker process runs at once; nested module calls require more than one.
 pool_threads = 4
-
-# Number of threads each runner is allowed (Total count is pool_threads * render_threads)
-# If a module is marked as singlethreaded, it will instead turn these into pools, So you'll have pool_threads * render_thread pools instead.
 render_threads = 2
 
-# Worker RSS limit in MiB, checked when idle. This is a floor; larger module limits take precedence.
 #rss_limit_mb = 2048
-
-# Idle time in seconds before a persistent worker is retired.
 #idle_timeout_sec = 300
-
-# Heartbeat interval and missed-heartbeat grace period in milliseconds; grace controls liveness.
 #heartbeat_interval_ms = 1000
 #liveness_grace_ms = 5000
-
-# Maximum nested module-call depth, counted in calls.
 #max_call_depth = 4
-
-# Seconds to wait at startup for a library description; timed-out libraries are skipped.
 #describe_timeout_sec = 10
 
-# Per-library overrides. The table name is the module file stem, and any of pool_threads,
-# render_threads, rss_limit_mb, idle_timeout_sec, heartbeat_interval_ms and liveness_grace_ms
-# may be set. Anything left out falls back to the [modules] value above.
-# Libraries: IDHANVips, IDHANFFmpeg, IDHANPsd, IDHANArchive, IDHANUgoira, IDHANEmbedding.
 #[modules.IDHANVips]
 #pool_threads = 8
 #render_threads = 2
@@ -95,82 +55,38 @@ render_threads = 2
 #pool_threads = 2
 #render_threads = 8
 
-[embeddings]
-# Model directory; each model subdirectory needs model.onnx and model.json.
-# Defaults beside IDHANModuleRunner; set this to override that location.
-#model_path = "/usr/share/idhan/models"
-
-[plugins]
-# WebUI plugin directory; each plugin needs manifest.json. Overrides must remain under the static root.
-#path = "./static/plugins"
-
 [cluster]
-# Acknowledge missing writable cluster marker/root recovery; reset to false before recovery.
-# Check that the intended storage is mounted. Existing conflicting markers are never replaced.
-# Requires a writable TOML file and directory; true environment/CLI overrides are rejected.
 #recreate_missing_markers = false
-# Concurrent files per cluster scan; overridable per request by "concurrency" and clamped to 1..64.
 scan_concurrency = 12
 
 [downloader]
-# Download known direct URLs again instead of reusing their stored file.
+#enabled = true
+# Set to false to allow duplicate follow entries in the session history.
+#discard_seen_follows = true
 #force_download = false
-# Directory containing parser JavaScript modules. The packaged server uses its bundled parsers.
-#parser_directory = "/usr/share/idhan/downloader"
-# URL-class routing directory or legacy JSON file. Defaults to url-classes in parser_directory.
-#url_classes = "/usr/share/idhan/downloader/url-classes"
-# URL classes without requestRate are limited to one request every five seconds.
-# Set requestRate to false for an explicitly unthrottled class or host.
-# Wire version offered to sites: "1.1", "2", or "3". HTTP/3 is preferred and falls back when unavailable.
+#parser_path = "./downloaders/parsers"
+#watch_scripts = true
+#script_watch_interval_ms = 500
+#script_watch_debounce_ms = 250
 #http_version = "3"
 
-# Threads driving the HTTP lanes. 0 takes max(2, hardware threads / 2).
 #io_threads = 0
-# How long a lane keeps its connections open after the last request was queued for its host.
-# Keeping them open is what lets HTTP/2 and HTTP/3 multiplex the next batch over one connection.
 #lane_keep_alive_seconds = 30
-# A request that fails stops its whole lane for this long before anything else is dispatched to the
-# host. Failures arriving during the pause join it rather than extending it. Repeated failures past
-# the pause widen it exponentially. 0 keeps only that widening.
 #lane_error_backoff_seconds = 30
-# A busy unthrottled lane spreads across this many connections so one fast host is not capped by a
-# single IO thread. Rate limited lanes always stay at one.
-#max_shards_per_lane = 4
-# In-flight HTTP requests per download session before the session stops starting new scripts.
+#lane_concurrency = 1
 #session_inflight_requests = 64
-# Memory budget for one script worker's runtime, covering every script in flight on that worker.
-# The whole downloader is bounded by script_threads times this, not by the number of sessions.
 #worker_memory_limit = 268435456
-# Stack ceiling for one script worker's runtime.
 #worker_stack_limit = 1048576
-# Threads that execute parser JavaScript, shared by every session. Each owns one script runtime,
-# and a work item stays on the thread whose runtime holds its realm. A script awaiting a request
-# leaves its thread free, so this bounds concurrent JavaScript, not concurrent downloads.
-#script_threads = 4
-# Bounds one uninterrupted run of JavaScript, excluding synchronous host callbacks such as
-# database operations. Time awaiting an HTTP request is also excluded.
+#parser_instances = 1
+#import_threads = 4
 #script_burst_timeout_ms = 5000
-# Ceiling on a response body idhan.request materialises in memory. Imports stream and ignore it.
 #max_response_bytes = 33554432
-# Sent with every downloader request. Empty uses the built-in "Mozilla/5.0 (compatible; IDHAN Client)",
-# which mirrors the form Hydrus ships because that is what boorus are already configured to accept.
 #user_agent = ""
-# Existing tag domain used for parser-supplied tags.
 #tag_domain = "default"
-# Secrets exposed through idhan.secret() live in the downloader_secrets table, not in this file.
-# Set them by POSTing an object of string values to /downloader/secrets and read them back with
-# GET /downloader/secrets. The shipped gelbooru parser needs two, both from the site's account
-# options page:
-#   {"gelbooru.apiKey": "...", "gelbooru.userID": "..."}
-# Gelbooru accepts these only as query parameters, so they appear in downloader request logs and in
-# the debug panel's pending request URLs. Keep that in mind when sharing either.
 
-# Overrides for the flags a parser declares in its manifest. Keys are flag names, so they must be
-# quoted. Anything left out keeps the parser's own default.
-[downloader.flags]
-# Submit a gelbooru post's source URL back to the pipeline. On by default.
-"gelbooru.followSource" = true
+[subscriptions]
+# Days since the newest post before a fully synced subscription is marked dead and no longer scheduled.
+dead_after_days = 365
 
 [parser.cbz]
-# Falls back to the .cbz extension when the archive's contents are inconclusive.
 #guess_with_extension = true

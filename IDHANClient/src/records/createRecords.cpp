@@ -149,41 +149,4 @@ QFuture< std::vector< RecordID > > IDHANClient::createRecords( const std::vector
 	return promise->future();
 }
 
-QFuture< std::optional< RecordID > > IDHANClient::getRecordID( const std::string& sha256 )
-{
-	auto promise { std::make_shared< QPromise< std::optional< RecordID > > >() };
-
-	auto handleResponse = [ promise ]( QNetworkReply* response )
-	{
-		const auto data { response->readAll() };
-
-		const QJsonDocument doc { QJsonDocument::fromJson( data ) };
-
-		const auto& object { doc.object() };
-
-		if ( object[ "found" ].toBool() )
-		{
-			const auto record_id { doc.object()[ "record_id" ].toInteger() };
-			promise->addResult( record_id );
-			promise->finish();
-			response->deleteLater();
-		}
-		else
-		{
-			promise->addResult( std::nullopt );
-			promise->finish();
-			response->deleteLater();
-		}
-	};
-
-	QUrl url { "/records/search" };
-	QUrlQuery query {};
-	query.addQueryItem( "sha256", QString::fromStdString( sha256 ) );
-	url.setQuery( query );
-
-	sendClientGet( url, handleResponse, defaultErrorHandler( promise ) );
-
-	return promise->future();
-}
-
 } // namespace idhan

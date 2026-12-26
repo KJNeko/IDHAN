@@ -3,11 +3,11 @@
 #include <toml++/toml.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <ranges>
 #include <string>
-#include <unordered_map>
 #include <variant>
 
 #include "logging/log.hpp"
@@ -17,7 +17,6 @@ struct std::hash< std::pair< std::string, std::string > >
 {
 	std::size_t operator()( const std::pair< std::string, std::string >& p ) const noexcept
 	{
-		// boost::hash_combine (matches the server's SHA256.hpp)
 		std::size_t seed { 0 };
 		seed ^= std::hash< std::string > {}( p.first ) + 0x9e3779b9 + ( seed << 6 ) + ( seed >> 2 );
 		seed ^= std::hash< std::string > {}( p.second ) + 0x9e3779b9 + ( seed << 6 ) + ( seed >> 2 );
@@ -29,7 +28,6 @@ namespace idhan::config
 {
 using ConfigType = std::variant< std::string, std::size_t >;
 
-//! Locations to search for config info, Searches user path first, then the inverse of this list
 #if defined( __linux__ )
 constexpr std::array< std::string_view, 4 > config_paths {
 	{ "/usr/share/idhan/config.toml", "/etc/idhan/config.toml", "~/.config/idhan/config.toml", "./config.toml" }
@@ -60,7 +58,6 @@ std::string_view getUserConfigPath();
 	return std::nullopt;
 }
 
-//! Parses an integer written as text, without letting a malformed one abort the process.
 template < typename T >
 [[nodiscard]] std::optional< T > parseIntegral( const std::string_view value, const std::string_view source )
 {
@@ -123,7 +120,6 @@ template < typename T >
 		{
 			return std::string( value );
 		}
-		// Same ordering as tryGetEnv: bool is integral, so it has to be taken first.
 		else if constexpr ( std::is_same_v< T, bool > )
 		{
 			if ( const auto parsed { parseBool( value ) } ) return *parsed;
@@ -216,8 +212,6 @@ template < typename T >
 	return std::nullopt;
 }
 
-//! Read a homogeneous TOML array (e.g. `sizes = [128, 256, 512]`) from a single file. Elements that
-//! don't parse to T are skipped rather than aborting the whole array.
 template < typename T >
 [[nodiscard]] std::optional< std::vector< T > > getArrayFromFile(
 	const std::string_view path,
@@ -263,7 +257,6 @@ template < typename T >
 	return std::nullopt;
 }
 
-//! Array counterpart of getValue: same priority-path search, returns the first file that defines the key.
 template < typename T >
 [[nodiscard]] std::optional< std::vector< T > > getArray( const std::string_view group, const std::string_view name )
 {
@@ -294,61 +287,6 @@ template < typename T >
 	return default_value;
 }
 
-//! Every boolean key in a group, for tables whose keys are not known ahead of time (parser flags).
-//! Keys may be quoted, so `"gelbooru.followSource" = true` is one key, not a nested path.
-[[nodiscard]] inline std::unordered_map< std::string, bool > getBoolTableFromFile(
-	const std::string_view path,
-	const std::string_view group )
-{
-	std::unordered_map< std::string, bool > output {};
-	const std::filesystem::path p { expand_home( path ) };
-
-	if ( !std::filesystem::exists( p ) ) return output;
-
-	try
-	{
-		auto config = toml::parse_file( p.string() );
-		auto* table = config.at_path( group ).as_table();
-
-		if ( table == nullptr ) return output;
-
-		for ( const auto& [ key, value ] : *table )
-		{
-			if ( const auto* boolean = value.as_boolean() )
-			{
-				output.insert_or_assign( std::string { key.str() }, **boolean );
-				continue;
-			}
-
-			if ( const auto* text = value.as_string() )
-				if ( const auto parsed { parseBool( **text ) } )
-					output.insert_or_assign( std::string { key.str() }, *parsed );
-		}
-	}
-	catch ( const toml::parse_error& err )
-	{
-		log::warn( "Failed to parse config file: {}", err.what() );
-	}
-
-	return output;
-}
-
-[[nodiscard]] inline std::unordered_map< std::string, bool > getBoolTable( const std::string_view group )
-{
-	std::unordered_map< std::string, bool > output {};
-	const auto user_config_path { getUserConfigPath() };
-	if ( !user_config_path.empty() )
-	{
-		output = getBoolTableFromFile( user_config_path, group );
-		return output;
-	}
-
-	for ( const auto& path : config_paths )
-		for ( auto& [ key, value ] : getBoolTableFromFile( path, group ) ) output.insert_or_assign( key, value );
-
-	return output;
-}
-
 template < typename T >
 [[nodiscard]] std::optional< T > getValue( const std::string_view group, const std::string_view name )
 {
@@ -356,7 +294,6 @@ template < typename T >
 
 	if ( auto result = tryGetEnv< T >( group, name ); result ) return *result;
 
-	// --config replaces the file search outright: when one was named, no other file is consulted.
 	if ( const auto user_config_path { getUserConfigPath() }; !user_config_path.empty() )
 	{
 		return getValueFromFile< T >( user_config_path, group, name );
@@ -416,5 +353,7 @@ template < typename T >
 void setLocation( std::filesystem::path path );
 
 std::filesystem::path getLogPath();
+
+[[nodiscard]] std::chrono::days subscriptionDeadAfter();
 
 } // namespace idhan::config

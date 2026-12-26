@@ -17,8 +17,19 @@ static runtime::Task< std::optional< RecordID > > findRecordWith( const SHA256& 
 	db::DBBindings bindings {};
 	bindings.bind( std::vector< std::byte > { sha256.data().begin(), sha256.data().end() } );
 
-	const auto rows { co_await db.query( "SELECT record_id FROM records WHERE sha256 = $1", std::move( bindings ) )
-		                  .template rows< RecordID >() };
+	const auto rows{
+		co_await db
+				 .query(
+					 //language=postgresql
+					 R"SQL(
+					SELECT
+					    record_id
+					FROM records
+					WHERE sha256 = $1
+				)SQL",
+					 std::move( bindings ) )
+				 .template rows< RecordID >()
+	};
 
 	if ( rows.empty() ) co_return std::nullopt;
 	co_return std::get< 0 >( rows.row( 0 ) );
@@ -30,28 +41,27 @@ static runtime::Task< std::expected< RecordID, std::string > > createRecordWith(
 	const auto existing { co_await findRecordWith( sha256, db ) };
 	if ( existing ) co_return *existing;
 
-	constexpr std::size_t max_tries { 16 };
+	db::DBBindings bindings {};
+	bindings.bind( std::vector< std::byte > { sha256.data().begin(), sha256.data().end() } );
 
-	for ( std::size_t tries { 0 }; tries < max_tries; ++tries )
-	{
-		db::DBBindings bindings {};
-		bindings.bind( std::vector< std::byte > { sha256.data().begin(), sha256.data().end() } );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					INSERT INTO records (sha256)
+					    VALUES ($1)
+					ON CONFLICT (sha256)
+					    DO SELECT
+					RETURNING record_id
+				)SQL",
+				std::move( bindings ) )
+			.template rows< RecordID >()
+	};
 
-		const auto rows {
-			co_await db
-				.query(
-					"INSERT INTO records (sha256) VALUES ($1) ON CONFLICT DO NOTHING RETURNING record_id",
-					std::move( bindings ) )
-				.template rows< RecordID >()
-		};
+	if ( rows.empty() ) co_return std::unexpected( std::format( "Failed to insert record {}", sha256.hex() ) );
 
-		if ( !rows.empty() ) co_return std::get< 0 >( rows.row( 0 ) );
-
-		const auto found { co_await findRecordWith( sha256, db ) };
-		if ( found ) co_return *found;
-	}
-
-	co_return std::unexpected( std::format( "Failed to insert record {}", sha256.hex() ) );
+	co_return std::get< 0 >( rows.row( 0 ) );
 }
 
 runtime::Task< std::optional< RecordID > > recordForHash( const SHA256& sha256, db::DBContext& db )
@@ -69,6 +79,29 @@ runtime::Task< std::expected< RecordID, std::string > > ensureRecord(
 	db::DBTransaction& transaction )
 {
 	co_return co_await createRecordWith( sha256, transaction );
+}
+
+runtime::Task<> addRecordTagMappings(
+	DBContext& db,
+	const RecordID record_id,
+	const std::vector< TagID >& tag_ids,
+	const TagDomainID tag_domain_id )
+{
+	DBBindings bindings;
+	bindings.bind( record_id );
+	bindings.bind( tag_ids );
+	bindings.bind( tag_domain_id );
+	co_await db
+		.query(
+			//language=postgresql
+			R"SQL(
+			INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
+			SELECT $1, tag_id, $3
+			FROM UNNEST($2) AS tags(tag_id)
+			ON CONFLICT DO NOTHING
+		)SQL",
+			std::move( bindings ) )
+		.result();
 }
 
 } // namespace idhan::db

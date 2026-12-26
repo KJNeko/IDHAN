@@ -5,8 +5,12 @@
 #include <spdlog/spdlog.h>
 #pragma GCC diagnostic pop
 
+#include <csignal>
 #include <filesystem>
 #include <memory>
+#include <thread>
+#include <string>
+#include <vector>
 
 #include "ConnectionArguments.hpp"
 #include "filesystem/clusters/ClusterManager.hpp"
@@ -20,6 +24,11 @@ class CPUThreadPoolExecutor;
 namespace idhan::db
 {
 class DBContext;
+}
+
+namespace idhan::downloader
+{
+class ServerDownloadSessions;
 }
 
 namespace idhan::maintenance
@@ -53,8 +62,9 @@ class ServerContext
 
 	std::shared_ptr< folly::CPUThreadPoolExecutor > m_db_executor {};
 	std::unique_ptr< db::DBContext > m_db_context {};
+	std::unique_ptr< folly::CPUThreadPoolExecutor > m_download_executor {};
+	std::unique_ptr< downloader::ServerDownloadSessions > m_downloads {};
 
-	// Keep module health checks alive while hash workers drain, including failed startup.
 	std::unique_ptr< maintenance::ModuleMaintenance > m_module_maintenance {};
 	std::unique_ptr< maintenance::HashMaintenance > m_hash_maintenance {};
 	std::unique_ptr< maintenance::TagCountMaintenance > m_tag_count_maintenance {};
@@ -71,7 +81,7 @@ class ServerContext
 	ServerContext( const ConnectionArguments& arguments );
 
 	static std::shared_ptr< spdlog::logger > createLogger( const ConnectionArguments& arguments );
-	void run();
+	void run( const sigset_t& shutdown_signals );
 
 	~ServerContext();
 };

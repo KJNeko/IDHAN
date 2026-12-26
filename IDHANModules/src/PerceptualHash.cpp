@@ -22,13 +22,11 @@ static constexpr int PHASH_DIMENSION { 8 };
 static constexpr int TINY_DIMENSION { PHASH_DIMENSION * 4 };
 static constexpr int ALPHA_PRESCALE_MAX { 256 };
 
-//! cv::COLOR_RGB2GRAY's fixed-point Rec.601 luma weights for CV_8U; they sum to exactly 1 << LUMA_SHIFT.
 static constexpr int LUMA_SHIFT { 15 };
 static constexpr int LUMA_R { 9798 };
 static constexpr int LUMA_G { 19235 };
 static constexpr int LUMA_B { 3735 };
 
-//! Fixed-point precision matching OpenCV INTER_RESIZE_COEF_BITS.
 static constexpr int LINEAR_COEF_BITS { 11 };
 static constexpr int LINEAR_COEF_SCALE { 1 << LINEAR_COEF_BITS };
 
@@ -44,9 +42,7 @@ static constexpr PerceptualHash BLANK_HASH {
 };
 static constexpr std::uint8_t BLANK_MAX_DISTANCE { 4 };
 
-//! Hydrus translucency threshold for alpha-channel detection.
 static constexpr int ALPHA_OPAQUE_FLOOR { 251 };
-//! Hydrus visibility threshold for alpha-channel detection.
 static constexpr int ALPHA_TRANSPARENT_CEILING { 4 };
 
 struct Plane
@@ -92,7 +88,6 @@ static std::uint8_t luma( const int r, const int g, const int b )
 	return static_cast< std::uint8_t >( weighted >> LUMA_SHIFT );
 }
 
-//! Match OpenCV computeResizeAreaTab area-overlap weights.
 static std::vector< AreaWeight > areaWeights( const int ssize, const int dsize, const int cn, const double scale )
 {
 	std::vector< AreaWeight > tab {};
@@ -117,7 +112,6 @@ static std::vector< AreaWeight > areaWeights( const int ssize, const int dsize, 
 	return tab;
 }
 
-//! Match OpenCV INTER_AREA coefficient setup for an enlarged axis.
 static std::vector< LinearWeight > linearWeights( const int ssize, const int dsize )
 {
 	const double inv_scale { static_cast< double >( dsize ) / ssize };
@@ -195,7 +189,6 @@ static Plane resizeLinear( const Plane& src, const int dst_width, const int dst_
 	return dst;
 }
 
-//! Match OpenCV INTER_AREA resize while buffering one source row at a time.
 class AreaResizer
 {
 	int m_src_width;
@@ -309,8 +302,6 @@ static Plane compositeOverWhite( const Plane& rgba )
 	return gray;
 }
 
-//! Sum data[i] * cos(pi * (2i + 1) * k / 2n). Pair symmetric terms for exact cancellation of
-//! zero coefficients, matching Hydrus's FFT-based DCT.
 static double cosineSum( const std::span< const double > data, const int k )
 {
 	const auto count { static_cast< int >( data.size() ) };
@@ -422,7 +413,6 @@ static std::expected< VipsImagePtr, ModuleError > prepareImage( VipsImage* image
 	g_object_ref( image );
 	VipsImagePtr current { image };
 
-	// Apply EXIF orientation to every format; Hydrus skips PNG orientation.
 	VipsImage* oriented { nullptr };
 	if ( vips_autorot( current.get(), &oriented, nullptr ) != 0 ) return std::unexpected( "Failed to orient image" );
 	current.reset( oriented );
@@ -489,12 +479,6 @@ static std::expected< void, ModuleError > readRows( VipsImage* image, Consume&& 
 	return {};
 }
 
-bool isPerceptualHashMime( const MimeID mime_id )
-{
-	return mime_id == mime_ids::IMAGE_JPEG || mime_id == mime_ids::IMAGE_PNG || mime_id == mime_ids::IMAGE_WEBP
-	    || mime_id == mime_ids::IMAGE_AVIF || mime_id == mime_ids::IMAGE_TIFF;
-}
-
 std::uint8_t perceptualHashDistance( const PerceptualHash& left, const PerceptualHash& right )
 {
 	unsigned int distance { 0 };
@@ -520,7 +504,6 @@ std::expected< std::optional< PerceptualHash >, ModuleError > generatePerceptual
 	const int bands { vips_image_get_bands( source ) };
 	if ( width < 1 || height < 1 || bands < 1 ) return std::unexpected( "Cannot hash an empty image" );
 
-	// Match OpenCV's CMYK inversion for JPEGs without a color profile.
 	const bool is_cmyk { bands == 4 && vips_image_get_interpretation( source ) == VIPS_INTERPRETATION_CMYK };
 	const bool has_alpha { !is_cmyk && ( bands == 2 || bands >= 4 ) };
 

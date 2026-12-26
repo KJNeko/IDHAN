@@ -15,7 +15,6 @@ ThumbnailInfo::ThumbnailInfo( VipsImagePtr&& image, const bool do_cache_thumbnai
   cache_thumbnail( do_cache_thumbnail )
 {
 	std::size_t output_length { 0 };
-	// vips_image_write_to_memory returns a g_malloc'd buffer owned by the caller (freed with g_object_unref).
 	void* image_data { vips_image_write_to_memory( image.get(), &output_length ) };
 	if ( !image_data ) throw std::runtime_error( "vips_image_write_to_memory failed" );
 
@@ -35,7 +34,6 @@ std::expected< ThumbnailInfo, ModuleError > ThumbnailerModuleI::createThumbnailF
 	auto thumbnail_e { createThumbnailRaw( data, width, height ) };
 	if ( !thumbnail_e.has_value() ) return std::unexpected( thumbnail_e.error() );
 
-	// Anything that is not raw RGB arrives already encoded; there are no loose pixels to wrap.
 	auto& thumbnail { thumbnail_e.value() };
 	if ( thumbnail.m_format != ThumbnailFormat::RGB ) return std::move( thumbnail );
 
@@ -70,11 +68,6 @@ std::expected< ThumbnailInfo, ModuleError > ThumbnailerModuleI::createThumbnailF
 	info.m_format = ThumbnailFormat::ENCODED;
 
 	return info;
-}
-
-bool ThumbnailerModuleI::canHandle( const MimeID mime_id )
-{
-	return std::ranges::contains( handleableMimes(), mime_id );
 }
 
 ModuleType ThumbnailerModuleI::type()

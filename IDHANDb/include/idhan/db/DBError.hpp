@@ -65,6 +65,4 @@ class DBOperationCancelled final : public std::runtime_error
 	DBOperationCancelled();
 };
 
-[[noreturn]] void fatalConnectionFailure( std::uint64_t connection_id, std::string operation, DBDiagnostics );
-
 } // namespace idhan::db

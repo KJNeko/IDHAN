@@ -54,13 +54,13 @@ class JobRuntime
 
 	void enqueue( const std::shared_ptr< JobContext >& ctx );
 
-
-
 	[[nodiscard]] folly::Executor::KeepAlive<> executor() const;
 
 	[[nodiscard]] std::shared_ptr< JobContext > getJob( idhan::JobID id );
 
 	[[nodiscard]] std::vector< std::shared_ptr< JobContext > > getAllJobs();
+
+	[[nodiscard]] idhan::http::SSEInitialEvent eventSnapshot();
 
 	JobRuntime();
 	~JobRuntime();
@@ -87,28 +87,6 @@ class JobContext
 };
 
 [[nodiscard]] idhan::JobID generateNewJobID();
-
-struct JobIDWaitable
-{
-	idhan::JobID m_id { 0 };
-
-	static bool await_ready() noexcept { return false; }
-
-	template < typename Promise >
-	bool await_suspend( std::coroutine_handle< Promise > h ) noexcept
-	{
-		static_assert( requires { h.promise().m_status->m_id; }, "Promise must have m_status->m_id" );
-		m_id = h.promise().m_status->m_id;
-		return false;
-	}
-
-	[[nodiscard]] idhan::JobID await_resume() const noexcept { return m_id; }
-};
-
-[[nodiscard]] inline JobIDWaitable getJobID()
-{
-	return {};
-}
 
 struct SetJobResponseWaitable
 {

@@ -3,7 +3,7 @@
 #include <fcntl.h>
 
 #include "MimeIDs.hpp"
-#include "filesystem/io/IOUring.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "logging/log.hpp"
 #include "signatures.hpp"
 
@@ -64,11 +64,6 @@ runtime::Task< MimeID > prescanMime( MimeReader reader )
 
 	log::trace( "Pre-scan matched no signature" );
 	co_return mime_ids::UNKNOWN;
-}
-
-runtime::Task< MimeID > prescanMimeForPath( std::filesystem::path path )
-{
-	co_return co_await prescanMime( MimeReader { std::make_shared< FileIOUring >( path ) } );
 }
 
 runtime::Task< MimeID > prescanMimeForFd( const int fd, const std::size_t size )

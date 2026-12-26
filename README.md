@@ -2,7 +2,7 @@
 
 IDHAN is a media management and archival server program written in C++ for people with large collections of media. It
 uses the same style of tagging media files as sites like gelbooru and danbooru. The
-recommended setup is to use docker and use the webui or a 3rd-party client
+recommended setup is to use Docker with a separate client. IDHAN does not bundle a WebUI.
 
 > AI use is allowed, But if you do not **HEAVILY REVIEW** the output, I will personally come and bust down your door.
 
@@ -17,28 +17,11 @@ Dev: ![Dev Build](https://github.com/KJNeko/IDHAN/actions/workflows/docker-build
 
 Issues should be brought up [here](https://github.com/KJNeko/IDHAN/issues)
 
-## Table of Contents
+# Guides
 
-- [Screenshots](#screenshots)
-- [Features](#features)
-- [Performance](#performance)
-- [Getting Started](#getting-started)
-- [Server docs](#server-docs)
+[Quickstart](docs/quickstart.md)
 
-# Screenshots
-
-<table>
-<tr>
-<td width="33%" align="center"><img src="docs/images/search.webp" alt="1" width="100%"><br>1</td>
-<td width="33%" align="center"><img src="docs/images/embedding.webp" alt="2" width="100%"><br>2</td>
-<td width="33%" align="center"><img src="docs/images/urls_tags.webp" alt="3" width="100%"><br>3</td>
-</tr>
-<tr>
-<td width="33%" align="center"><img src="docs/images/notes.webp" alt="4" width="100%"><br>4</td>
-<td width="33%" align="center"><img src="docs/images/imports.webp" alt="5" width="100%"><br>5</td>
-<td width="33%" align="center"><img src="docs/images/db_stats.webp" alt="6" width="100%"><br>6</td>
-</tr>
-</table>
+[Parsers](docs/downloader/server/Overview.md)
 
 # Features
 
@@ -50,7 +33,6 @@ Issues should be brought up [here](https://github.com/KJNeko/IDHAN/issues)
 - Expandable mime types
 - Expandable file metadata parsing
 - Archive support
-- Example WebClient
 - Hydrus DB import tool
 - Notes for for post descriptions
 - Module based file thumbnailers
@@ -71,7 +53,7 @@ If you don't know what Hydrus is, Just skip this section
 
 If your library is small, You likely don't want to use IDHAN. Alternatively, if you are unhappy with the performance of
 Hydrus, You
-might want to try IDHAN. It's still recommended to use Hydrus currently for downloaders.
+might want to try IDHAN.
 
 ### IDHAN
 
@@ -86,27 +68,10 @@ might want to try IDHAN. It's still recommended to use Hydrus currently for down
 - More tested and stable.
 - Lack of needing to manage a DB.
 
-# Getting started
-
-- [Docker Guide](docs/docker.md)
-- [Building from source](docs/build.md) (Not recommended currently)
-- [Configuration options](docs/config.md)
-- [Quickstart guide](docs/setup.md)
-- [Migrating from Hydrus](docs/migrating-from-hydrus.md)
-
 # Server docs
 
 The server listens on port **16609** by default. Interactive API docs (Swagger UI) are available at `/api` when the
 server is running.
-
-Additional documentation:
-
-- [Database schema](docs/database-schema.md)
-- [Tag system triggers](docs/tag-system-triggers.md)
-- [Job system](docs/jobs.md)
-- [Downloader architecture](docs/downloader.md)
-- [WebUI plugins](docs/webui-plugins.md)
-- [Known issues](docs/known-issues.md)
 
 # Performance
 

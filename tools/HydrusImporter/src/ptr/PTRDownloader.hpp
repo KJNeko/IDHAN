@@ -18,19 +18,12 @@
 namespace idhan::hydrus::ptr
 {
 
-//! Downloads PTR (public tag repository) update files from a Hydrus PTR server into an output
-//! directory, resuming from previously cached metadata and rate-limiting requests. Drive it with
-//! startSync(); progress and completion are reported via the signals below. Writes its progress
-//! and state incrementally to ptr_metadata.json (index-by-index, plus a periodic heartbeat) so a
-//! PTRImportWorker pointed at the same directory can import concurrently instead of waiting for
-//! the whole sync to finish.
 class PTRDownloader : public QObject
 {
 	Q_OBJECT
 
   public:
 
-	//! Current stage of the download.
 	enum class State
 	{
 		Idle,
@@ -54,12 +47,6 @@ class PTRDownloader : public QObject
 	void cancel();
 
 	State state() const { return m_state; }
-
-	int totalFiles() const { return m_total_downloads; }
-
-	int downloadedFiles() const { return m_completed_downloads; }
-
-	int lastUpdateIndex() const { return m_last_update_index; }
 
   signals:
 
@@ -86,7 +73,6 @@ class PTRDownloader : public QObject
 	MetadataUpdate parseMetadataBytes( const QByteArray& data );
 	bool loadCachedMetadata();
 	void buildDownloadQueue();
-	void processUpdateResponse( const QString& hash_hex, const QByteArray& data );
 
 	static constexpr const char* METADATA_FILENAME = "metadata.ptrupdate";
 	static constexpr std::chrono::hours METADATA_MAX_AGE { 24 };
@@ -104,12 +90,10 @@ class PTRDownloader : public QObject
 	QString m_persist_state { "running" };
 	QTimer m_heartbeat_timer;
 
-	// Metadata tracking
 	MetadataUpdate m_metadata;
 	int m_last_update_index { -1 };
 	std::set< std::string > m_downloaded_hashes;
 
-	// Download queue
 	std::vector< std::string > m_pending_downloads;
 	int m_current_download_index { 0 };
 	int m_total_downloads { 0 };
@@ -118,7 +102,6 @@ class PTRDownloader : public QObject
 	std::unordered_map< std::string, int > m_hash_to_index;
 	std::unordered_map< int, int > m_remaining_for_index;
 
-	// Rate limiting: 5s fixed delay between downloads
 };
 
 } // namespace idhan::hydrus::ptr

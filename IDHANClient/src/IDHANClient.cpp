@@ -13,7 +13,6 @@
 
 namespace idhan
 {
-
 IDHANClient* IDHANClient::m_instance { nullptr };
 
 VersionInfo handleVersionInfo( QNetworkReply* reply )
@@ -24,18 +23,8 @@ VersionInfo handleVersionInfo( QNetworkReply* reply )
 	const QJsonDocument json_doc { QJsonDocument::fromJson( data ) };
 	const auto json = json_doc.object();
 
-	// logging::info( "Data recieved: {}", std::string_view( data.data(), data.size() ) );
-
 	const auto server_version { json[ "idhan_server_version" ].toObject() };
 	const auto api_version { json[ "idhan_api_version" ].toObject() };
-
-	/*
-	logging::debug(
-		"Recieved info from server at {}, IDHAN version: {}, API version: {}",
-		reply->url().toString(),
-		server_version[ "string" ].toString(),
-		api_version[ "string" ].toString() );
-		*/
 
 	VersionInfo info {};
 
@@ -99,6 +88,7 @@ IDHANClient& IDHANClient::instance()
 }
 
 IDHANClient::IDHANClient(
+	[[maybe_unused]] QCoreApplication& app,
 	const QString& client_name,
 	const QString& hostname,
 	const qint16 port,
@@ -187,10 +177,7 @@ void IDHANClient::sendClientJson(
 
 	setUrlInfo( url );
 
-	// logging::debug( "Sending request to {}", url.toString().toStdString() );
-
 	QNetworkRequest request { url };
-	// request.setTransferTimeout( std::chrono::seconds( 10 ) );
 	request.setHeader( QNetworkRequest::ContentTypeHeader, json_str_thing );
 	request.setRawHeader( "accept", json_str_thing );
 	addKeyHeader( request );
@@ -274,7 +261,6 @@ void IDHANClient::sendClientJson(
 		responseHandler( response );
 	};
 
-	// Read errors on finished so the complete response body is available.
 	const auto response_connection { QObject::connect( response, &QNetworkReply::finished, responseSlot ) };
 
 	if ( response->isFinished() )
@@ -288,57 +274,12 @@ void IDHANClient::sendClientJson(
 	}
 }
 
-QFuture< void > IDHANClient::createFileCluster(
-	const std::filesystem::path& server_path,
-	const std::string& cluster_name,
-	const std::size_t byte_limit,
-	const std::uint16_t ratio,
-	const bool readonly )
-{
-	QJsonObject object {};
-	object[ "readonly" ] = readonly;
-	object[ "name" ] = QString::fromStdString( cluster_name );
-	QJsonObject size {};
-	size[ "limit" ] = static_cast< qint64 >( byte_limit );
-	object[ "size" ] = size;
-	object[ "ratio" ] = ratio;
-	object[ "path" ] = QString::fromStdString( server_path.string() );
-
-	auto promise { std::make_shared< QPromise< void > >() };
-
-	auto handleResponse = [ promise ]( QNetworkReply* response )
-	{
-		const auto data { response->readAll() };
-		if ( !response->isFinished() ) throw std::runtime_error( "Failed to read response" );
-
-		const QJsonDocument doc { QJsonDocument::fromJson( data ) };
-
-		promise->finish();
-		response->deleteLater();
-	};
-
-	QJsonDocument doc {};
-	doc.setObject( object );
-
-	sendClientPost( std::move( doc ), "/clusters/add", handleResponse, defaultErrorHandler( promise ) );
-
-	return promise->future();
-}
-
 IDHANClient::~IDHANClient()
 {
-	//cleanup logger we created
 	spdlog::info( "Destroying logger" );
 	m_logger->flush();
 	spdlog::drop( m_logger->name() );
 	m_instance = nullptr;
-}
-
-QFuture< bool > IDHANClient::validConnection()
-{
-	return queryVersion()
-	    .then( []( const VersionInfo& ) -> bool { return true; } )
-	    .onFailed( []( const std::exception& ) { return false; } );
 }
 
 void IDHANClient::setAPIKey( const QString& key )
@@ -357,5 +298,4 @@ void IDHANClient::openConnection( const QString& hostname, const qint16 port, co
 
 	m_url_template.setScheme( use_tls ? "https" : "http" );
 }
-
 } // namespace idhan

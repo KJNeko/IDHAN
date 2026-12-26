@@ -12,11 +12,9 @@
 namespace premade
 {
 
-//! What the normalizer replaces, and with what.
 constexpr std::string_view SPACE { " " };
 constexpr std::string_view META_SPACE { "▁" };
 
-//! Length in bytes of the UTF-8 sequence beginning with \p lead.
 [[nodiscard]] std::size_t sequenceLength( const unsigned char lead )
 {
 	if ( ( lead & 0x80 ) == 0x00 ) return 1;
@@ -26,7 +24,6 @@ constexpr std::string_view META_SPACE { "▁" };
 	return 1;
 }
 
-//! Packs an ordered pair of vocabulary ids into one key.
 [[nodiscard]] constexpr std::uint64_t pairKey( const std::int32_t left, const std::int32_t right )
 {
 	return ( static_cast< std::uint64_t >( static_cast< std::uint32_t >( left ) ) << 32 )
@@ -259,36 +256,6 @@ std::vector< std::int64_t > BpeTokenizer::encode( const std::string_view text ) 
 	encoded.resize( m_context_length, m_pad_id );
 
 	return encoded;
-}
-
-std::vector< std::string > BpeTokenizer::encodePieces( const std::string_view text ) const
-{
-	std::string normalised {};
-	normalised.reserve( text.size() );
-
-	for ( const char character : text )
-	{
-		if ( character == SPACE.front() )
-			normalised += META_SPACE;
-		else
-			normalised.push_back( character );
-	}
-
-	auto ids { applyMerges( normalised ) };
-	if ( m_eos_id >= 0 ) ids.push_back( m_eos_id );
-
-	std::vector< std::string > pieces {};
-	pieces.reserve( ids.size() );
-
-	for ( const auto id : ids )
-	{
-		if ( id >= 0 && static_cast< std::size_t >( id ) < m_tokens.size() )
-			pieces.push_back( m_tokens[ static_cast< std::size_t >( id ) ] );
-		else
-			pieces.push_back( std::format( "<id {}>", id ) );
-	}
-
-	return pieces;
 }
 
 } // namespace premade
