@@ -22,11 +22,31 @@ class ImportableFile;
 namespace idhan::downloader
 {
 
+class ParserHost;
 class ParserSite;
 
 struct DeadSubscriptionSignal
 {
 	[[= js::Getter( "reason" )]] std::string reason;
+};
+
+struct UnavailableSignal
+{
+	[[= js::Getter( "reason" )]] std::string reason;
+};
+
+class SessionSubscription
+{
+	std::shared_ptr< ParserHost > m_host;
+
+  public:
+
+	explicit SessionSubscription( const std::shared_ptr< ParserHost >& host ) : m_host( host ) {}
+
+	[[= js::Method( "dead" )]] DeadSubscriptionSignal dead( std::string reason ) const;
+	[[= js::Method( "setCheckpoint" )]] js::JSValueHandle setCheckpoint(
+		const js::JSObject& receiver,
+		js::JSValueHandle checkpoint ) const;
 };
 
 class ParserSession
@@ -44,9 +64,9 @@ class ParserSession
 
   public:
 
-	[[= js::Getter( "isSubscription" )]] bool m_is_subscription;
-
 	ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url );
+
+	[[= js::Method( "unavailable" )]] UnavailableSignal unavailable( std::string reason ) const;
 
 	[[= js::Method( "delay" )]] folly::coro::Task<> delay( std::int64_t milliseconds ) const;
 

@@ -242,7 +242,8 @@ static runtime::Task< std::vector< DownloadSessionStatus > > readSessionStatus(
 				       count(*) FILTER (WHERE work.status = 'completed'),
 				       count(*) FILTER (WHERE work.status = 'failed_error'),
 				       count(*) FILTER (WHERE work.status = 'canceled'),
-				       count(*) FILTER (WHERE work.status = 'skipped'),
+				       count(*) FILTER (WHERE work.status IN ('skipped', 'skipped_unparsable')),
+				       count(*) FILTER (WHERE work.status = 'unavailable'),
 				       count(*) FILTER (WHERE work.status = 'failed_error' AND NOT work.error_silenced)
 				FROM download_sessions AS sessions
 				LEFT JOIN session_urls_status AS work ON work.session_id = sessions.session_id
@@ -263,15 +264,26 @@ static runtime::Task< std::vector< DownloadSessionStatus > > readSessionStatus(
 				std::int64_t,
 				std::int64_t,
 				std::int64_t,
+				std::int64_t,
 				std::int64_t >()
 	};
 	std::vector< DownloadSessionStatus > sessions;
 	sessions.reserve( rows.size() );
 	for (
-		const auto& [ session, name, subscription, pending, running, completed, failed, canceled, skipped, unresolved ] :
+		const auto& [ session, name, subscription, pending, running, completed, failed, canceled, skipped, unavailable, unresolved ] :
 		rows )
 		sessions.push_back(
-			{ session, name, subscription, pending, running, completed, failed, canceled, skipped, unresolved } );
+			{ session,
+			  name,
+			  subscription,
+			  pending,
+			  running,
+			  completed,
+			  failed,
+			  canceled,
+			  skipped,
+			  unavailable,
+			  unresolved } );
 
 	co_return sessions;
 }
@@ -303,7 +315,7 @@ static runtime::Task< std::vector< DownloadSessionWorkStatus > > readDownloadSes
 				SELECT work.session_url_id, parent_id, status::text,
 				       floor(extract(epoch FROM created_at))::bigint,
 				       floor(extract(epoch FROM finished_at))::bigint,
-				       error_message, url,
+				       error_message, unavailable_reason, url,
 				       COALESCE((
 				           SELECT jsonb_object_agg(domain, COALESCE(file_tags.value, '[]') || COALESCE(inherited.value, '[]'))
 				           FROM jsonb_each(NULLIF(queued_import.payload #> '{metadata,tags}', 'null')) AS file_tags(domain, value)
@@ -327,13 +339,15 @@ static runtime::Task< std::vector< DownloadSessionWorkStatus > > readDownloadSes
 				std::optional< std::string >,
 				std::optional< std::string >,
 				std::optional< std::string >,
+				std::optional< std::string >,
 				bool >()
 	};
 
 	std::vector< DownloadSessionWorkStatus > work;
 	work.reserve( rows.size() );
-	for ( const auto& [ entry, parent, status, created, finished, error, url, tags, generator, silenced ] : rows )
-		work.push_back( { entry, parent, status, created, finished, error, url, tags, generator, silenced } );
+	for ( const auto& [ entry, parent, status, created, finished, error, reason, url, tags, generator, silenced ] :
+	      rows )
+		work.push_back( { entry, parent, status, created, finished, error, reason, url, tags, generator, silenced } );
 
 	if ( work.empty() ) co_return work;
 
@@ -663,7 +677,7 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 	std::string sql {
 		R"SQL(
 				WITH parent AS (
-					SELECT session_id, session_url_id
+					SELECT session_id, session_url_id, root_id
 					FROM session_urls_status
 					WHERE session_id = $1 AND session_url_id = $2 AND status = 'active'
 				), identity AS (
@@ -692,6 +706,12 @@ runtime::Task< std::optional< PendingDownloadWork > > addFollowedDownloadUrl(
 					    SELECT 1
 					    FROM session_urls_status AS seen
 					    WHERE seen.session_id = $1 AND seen.url IS NOT NULL
+					      -- Keep cycle prevention within a run, but let a subscription rediscover failed work.
+					      AND (seen.status = 'unavailable' OR seen.root_id = parent.root_id OR NOT EXISTS (
+					          SELECT 1 FROM session_urls_status AS failure
+					          JOIN subscriptions AS sub ON sub.session_id = failure.session_id
+					          WHERE failure.root_id = seen.root_id AND failure.status IN ('failed_error', 'canceled')
+					      ))
 					      AND (
 					          (cardinality($6::text[]) > 0 AND seen.url_id = identity.url_id)
 					          OR (
@@ -843,11 +863,13 @@ static runtime::Task< std::vector< PendingDownloadWork > > resetDownloadWorkForR
 				R"SQL(
 					WITH reset AS (
 					    UPDATE session_urls_status AS work
-					    SET status = 'pending', finished_at = NULL, error_message = NULL, error_silenced = false
+					    SET status = 'pending', finished_at = NULL, error_message = NULL,
+					        unavailable_reason = NULL, error_silenced = false
 					    WHERE work.session_id = $1
 					      AND ($2::integer IS NULL OR work.session_url_id = $2)
 					      AND (work.status = 'failed_error' OR (
-					          $2::integer IS NOT NULL AND work.status IN ('completed', 'canceled')
+					          $2::integer IS NOT NULL
+					          AND work.status IN ('completed', 'canceled', 'skipped_unparsable', 'unavailable')
 					          AND NOT EXISTS (
 					              SELECT 1 FROM session_url_import WHERE session_url_id = work.session_url_id
 					          )
@@ -1166,14 +1188,32 @@ runtime::Task< bool > downloadSessionSeenUrl(
 	co_return std::get< 0 >( rows.row( 0 ) );
 }
 
+std::string_view downloadWorkStatus( const DownloadWorkOutcome outcome )
+{
+	switch ( outcome )
+	{
+		case DownloadWorkOutcome::completed:
+			return "completed";
+		case DownloadWorkOutcome::skipped:
+			return "skipped";
+		case DownloadWorkOutcome::skipped_unparsable:
+			return "skipped_unparsable";
+		case DownloadWorkOutcome::unavailable:
+			return "unavailable";
+	}
+
+	std::unreachable();
+}
+
 runtime::Task< std::optional< FinishedDownloadWork > > finishDownloadWork(
 	DBContext& db,
 	const DownloadSessionID session,
 	const SessionUrlID id,
 	std::optional< std::string > error,
 	std::optional< std::string > canonical_url,
-	const bool skipped,
-	const bool dead_subscription )
+	const DownloadWorkOutcome outcome,
+	const bool dead_subscription,
+	std::optional< std::string > unavailable_reason )
 {
 	if ( auto redacted { error ? downloader::redactUrls( *error ) : std::nullopt } ) error = std::move( redacted );
 
@@ -1182,8 +1222,9 @@ runtime::Task< std::optional< FinishedDownloadWork > > finishDownloadWork(
 	bindings.bind( id );
 	bindings.bind( error );
 	bindings.bind( std::move( canonical_url ) );
-	bindings.bind( skipped );
+	bindings.bind( std::string { downloadWorkStatus( outcome ) } );
 	bindings.bind( dead_subscription );
+	bindings.bind( std::move( unavailable_reason ) );
 	const auto rows {
 		co_await db
 			.query(
@@ -1204,8 +1245,9 @@ runtime::Task< std::optional< FinishedDownloadWork > > finishDownloadWork(
 				), finished AS (
 				    UPDATE session_urls_status AS work
 				    SET status = (CASE WHEN outcome.failure IS NOT NULL THEN 'failed_error'
-				                       WHEN $5::boolean THEN 'skipped' ELSE 'completed' END)::session_url_status,
+				                       ELSE $5::text END)::session_url_status,
 				        finished_at = now(), error_message = outcome.failure,
+				        unavailable_reason = CASE WHEN outcome.failure IS NULL THEN $7::text END,
 				        url_id = COALESCE(url_identity.url_id, work.url_id)
 				    FROM url_identity CROSS JOIN outcome
 				    WHERE session_id = $1 AND session_url_id = $2 AND status IN ('pending', 'active')

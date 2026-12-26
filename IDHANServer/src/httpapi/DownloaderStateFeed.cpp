@@ -74,6 +74,7 @@ struct ItemStatusEvent
 	std::string status;
 	std::optional< std::int64_t > finished_at;
 	std::optional< std::string > error_message;
+	std::optional< std::string > unavailable_reason;
 	bool error_silenced;
 };
 
@@ -254,6 +255,7 @@ static std::string itemStatus( const DownloadSessionID session, const db::Downlo
 			.status = row.status,
 			.finished_at = row.finished_at,
 			.error_message = row.error_message,
+			.unavailable_reason = row.unavailable_reason,
 			.error_silenced = row.error_silenced } );
 }
 
@@ -624,6 +626,7 @@ runtime::Task<> DownloaderStateFeed::reloadSessions( db::DBContext& db, SessionC
 					.failed = row.failed,
 					.canceled = row.canceled,
 					.skipped = row.skipped,
+					.unavailable = row.unavailable,
 					.unresolved = row.unresolved } } );
 
 	if ( full )

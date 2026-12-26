@@ -1,6 +1,5 @@
 #pragma once
 
-#include <chrono>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -13,18 +12,6 @@ namespace idhan::downloader
 {
 
 class ParserHost;
-
-struct KeyValueEntry
-{
-	std::string json;
-	std::optional< std::chrono::seconds > lifetime;
-};
-
-std::expected< KeyValueEntry, js::JSException > makeKeyValueEntry(
-	const js::JSObject& receiver,
-	const js::JSValueHandle& value,
-	const std::optional< js::JSValueHandle >& lifetime,
-	const char* invalid_json );
 
 class ParserKeyValueStore
 {

@@ -7,6 +7,7 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "IDHANTypes.hpp"
@@ -64,6 +65,7 @@ struct DownloadSessionStatus
 	std::int64_t failed;
 	std::int64_t canceled;
 	std::int64_t skipped;
+	std::int64_t unavailable;
 	std::int64_t unresolved;
 };
 
@@ -82,6 +84,7 @@ struct DownloadSessionWorkStatus
 	std::int64_t created_at;
 	std::optional< std::int64_t > finished_at;
 	std::optional< std::string > error_message;
+	std::optional< std::string > unavailable_reason;
 	std::optional< std::string > url;
 	std::optional< std::string > tags_json;
 	std::optional< std::string > generator_json;
@@ -251,6 +254,16 @@ struct SavedImport
 	SessionUrlID item,
 	std::vector< std::string > spellings );
 
+enum class DownloadWorkOutcome
+{
+	completed,
+	skipped,
+	skipped_unparsable,
+	unavailable
+};
+
+[[nodiscard]] std::string_view downloadWorkStatus( DownloadWorkOutcome outcome );
+
 struct FinishedDownloadWork
 {
 	std::optional< std::string > error;
@@ -262,8 +275,9 @@ struct FinishedDownloadWork
 	SessionUrlID id,
 	std::optional< std::string > error,
 	std::optional< std::string > canonical_url,
-	bool skipped,
-	bool dead_subscription );
+	DownloadWorkOutcome outcome,
+	bool dead_subscription,
+	std::optional< std::string > unavailable_reason );
 [[nodiscard]] runtime::Task<> requeueDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
 
 } // namespace idhan::db

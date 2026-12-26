@@ -9,17 +9,15 @@ import type {
 	ParserMetadata
 } from './parser.js';
 import type {DomainContext, Session} from './session.js';
-import type {ParameterDefinitions, ParameterValues} from './url-class.js';
+import type {ParameterDefinition, ParameterDefinitions} from './url-class.js';
 import {SDK_VERSION} from './version.js';
 
 type MethodRegistration = Omit<GeneratorMetadata, 'method'>;
 type GeneratorOptions = Pick<GeneratorMetadata, 'urlOnly'>;
 
-type GeneratorMethod<This, Parameters extends ParameterDefinitions> =
-	(this: This, input: GeneratorInput<ParameterValues<Parameters>>, session: Session) => Promise<void>;
+type GeneratorMethod<This, Params extends object> =
+	(this: This, input: GeneratorInput<Params>, session: Session) => Promise<void>;
 
-// The decorator implementation owns this metadata. Neither Symbol.metadata nor reflect-metadata
-// is required in QuickJS. TypeScript lowers standard decorators before the module is loaded.
 const registrations = new WeakMap<object, MethodRegistration>();
 
 const discoveryRegistrations = new WeakMap<object, string>();
@@ -28,58 +26,60 @@ const optionRegistrations = new WeakMap<object, OptionMetadata>();
 
 const classOptions = new WeakMap<object, readonly OptionMetadata[]>();
 
+type ParameterOptions = ParameterDefinition & { readonly default?: never };
+type ParameterValue<Options extends ParameterOptions> =
+	(Options extends { type: 'integer' } ? number : string) |
+	(Options extends { optional: true } ? undefined : never);
 
-type ParameterConstructor<T extends object = object> = new () => T;
+const parameterFields = new WeakMap<object, Map<string, ParameterOptions>>();
 
-interface ParameterOptions {
-	name: string;
-	type: "string" | "integer";
-	optional?: boolean;
-	minimum?: number;
-	maximum?: number;
-	pattern?: string;
-}
-
-const parameterRegistrations = new WeakMap<object, Map<string, ParameterOptions>>();
-
-export function parameter(options: ParameterOptions) {
-	return function <This extends object, Value>(
+/** Field initializers supply parameter defaults. */
+export function parameter<const Options extends ParameterOptions>(options: Options) {
+	return function decorateParameter<This extends object, Value extends ParameterValue<Options>>(
 		_target: undefined,
-		context: ClassFieldDecoratorContext<This, Value>
+		context: ClassFieldDecoratorContext<This, Value>,
 	): void {
-		if (context.static || context.private || typeof context.name !== "string") {
-			throw new Error("Parameters must be public instance fields with string names");
+		if (context.static || context.private || typeof context.name !== 'string') {
+			throw new Error('@parameter requires a public instance field with a string name');
 		}
 
 		const name = context.name;
 		context.addInitializer(function () {
-			let fields = parameterRegistrations.get(this);
-			if (fields === undefined) {
+			let fields = parameterFields.get(this);
+			if (!fields) {
 				fields = new Map();
-				parameterRegistrations.set(this, fields);
+				parameterFields.set(this, fields);
 			}
-
-			fields.set(name, {...options});
+			if (fields.has(name)) throw new Error(`Duplicate parameter: ${name}`);
+			fields.set(name, options);
 		});
 	};
 }
 
-/** Constructs a data-only parameter class to collect decorators and initialized defaults. */
-export function describeParameters(Parameters: ParameterConstructor): ParameterDefinitions {
-	const instance = new Parameters();
-	const definitions: Record<string, ParameterDefinitions[string]> = Object.create(null);
-	for (const [name, options] of parameterRegistrations.get(instance) ?? []) {
-		const value: unknown = Reflect.get(instance, name);
-		if (value !== undefined && typeof value !== "string" && typeof value !== "number") {
-			throw new Error("Invalid parameter default: " + name);
-		}
+function describeParameters(Params: new () => object): ParameterDefinitions {
+	const instance = new Params();
+	const fields = parameterFields.get(instance);
+	const definitions: Record<string, ParameterDefinition> = Object.create(null);
 
-		definitions[name] = value === undefined ? {...options} : {...options, default: value};
+	for (const name of Object.keys(instance)) {
+		if (!fields?.has(name)) throw new Error(`Missing @parameter on ${Params.name}.${name}`);
+	}
+
+	for (const [name, field] of fields ?? []) {
+		const value: unknown = Reflect.get(instance, name);
+		if (value === undefined) {
+			definitions[name] = field;
+		} else if (field.type === 'string' && typeof value === 'string') {
+			definitions[name] = {...field, default: value};
+		} else if (field.type === 'integer' && typeof value === 'number' && Number.isSafeInteger(value)) {
+			definitions[name] = {...field, default: value};
+		} else {
+			throw new Error(`Invalid default for ${Params.name}.${name}`);
+		}
 	}
 
 	return definitions;
 }
-
 
 function validateOption(value: unknown, definition: OptionDefinition, name: string):
 	boolean | number | string | readonly string[] {
@@ -136,7 +136,6 @@ type OptionAccessorValue<Definition extends OptionDefinition> =
 			Definition extends { readonly type: 'string' } ? string :
 				readonly string[];
 
-/** TypeScript rejects an accessor whose type differs from the declared option type. */
 export function option<Definition extends OptionDefinition>(definition: Definition) {
 	if (definition.type !== 'number' && ('minimum' in definition || 'integer' in definition)) {
 		throw new Error('@option minimum and integer constraints require a number accessor');
@@ -160,9 +159,8 @@ export function option<Definition extends OptionDefinition>(definition: Definiti
 		const name = context.name;
 
 		return {
-			init(value: Value): Value {
-				// Validate the actual initializer and keep array defaults independent between instances.
-				return validateOption(value, definition, name) as Value;
+			init(): Value {
+				return validateOption(definition.default, definition, name) as Value;
 			},
 		};
 	};
@@ -205,10 +203,7 @@ function collectOptions(prototype: object): OptionMetadata[] {
 	return options;
 }
 
-/**
- * Call once from the concrete, most-derived constructor after all option accessors initialize.
- * Reusable base constructors must leave application of overrides to the concrete parser.
- */
+/** Call once in the concrete constructor after all accessors initialize. */
 export function applyOptions(instance: object, overrides: Readonly<Record<string, unknown>>): void {
 	const constructor: unknown = Reflect.get(instance, 'constructor');
 
@@ -237,17 +232,14 @@ export function applyOptions(instance: object, overrides: Readonly<Record<string
 	}
 }
 
-/** IDs identify parser operations, so independently installed URL classes can reference them. */
-export function generator<Params extends object>(id: string, parameters: ParameterConstructor<Params>, options?: GeneratorOptions):
-	<This>(method: (this: This, input: GeneratorInput<Params>, session: Session) => Promise<void>,
-		   context: ClassMethodDecoratorContext<This, (this: This, input: GeneratorInput<Params>, session: Session) => Promise<void>>) => void;
-export function generator<const Parameters extends ParameterDefinitions>(id: string, parameters: Parameters, options?: GeneratorOptions):
-	<This>(method: GeneratorMethod<This, Parameters>, context: ClassMethodDecoratorContext<This, GeneratorMethod<This, Parameters>>) => void;
-export function generator(id: string, source: ParameterDefinitions | ParameterConstructor, options: GeneratorOptions = {}) {
-	const parameters = typeof source === "function" ? describeParameters(source) : source;
-	return function decorateGenerator<This, Args extends unknown[]>(
-		method: (this: This, ...args: Args) => Promise<void>,
-		context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Promise<void>>,
+export function generator<Params extends object>(
+	id: string, Parameters: new () => Params, options: GeneratorOptions = {}
+) {
+	const parameters = describeParameters(Parameters);
+
+	return function decorateGenerator<This>(
+		method: GeneratorMethod<This, Params>,
+		context: ClassMethodDecoratorContext<This, GeneratorMethod<This, Params>>,
 	): void {
 		if (id.trim() === '') {
 			throw new Error('Generator ID must not be empty');
@@ -272,7 +264,7 @@ export function generator(id: string, source: ParameterDefinitions | ParameterCo
 type DiscoveryMethod<This> = (this: This, input: DiscoveryInput, session: Session) =>
 	Promise<DiscoveryResult | null>;
 
-/** Identifies a site's URL class; returning null is an ordinary negative probe result. */
+/** Return null for an unrecognized site. */
 export function discovery(urlClass: string) {
 	return function decorateDiscovery<This>(
 		method: DiscoveryMethod<This>,
@@ -350,7 +342,6 @@ export interface ParserDefinition {
 	readonly oauth?: ParserMetadata['oauth'];
 }
 
-/** Collects method declarations at module evaluation, without constructing a parser instance. */
 export function parser(definition: ParserDefinition) {
 	return function decorateParser<Class extends new (site: DomainContext) => object>(
 		constructor: Class,

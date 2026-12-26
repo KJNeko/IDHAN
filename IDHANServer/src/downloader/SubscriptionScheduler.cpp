@@ -124,7 +124,14 @@ runtime::Task<> ServerDownloadSessions::checkSubscriptions()
 			due->id,
 			due->initial_sync_complete,
 			db::SubscriptionRunCounts {
-				root.session, root.id, 0, 0, due->previous_download_count, due->generator, due->parameters } );
+				root.session,
+				root.id,
+				0,
+				0,
+				due->previous_download_count,
+				due->generator,
+				due->parameters,
+				due->last_run } );
 	}
 }
 

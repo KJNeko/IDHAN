@@ -16,7 +16,6 @@
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
 #include "db/subscriptionRecommendations.hpp"
-#include "db/subscriptionValues.hpp"
 #include "db/subscriptions.hpp"
 #include "filesystem/hashFile.hpp"
 #include "filesystem/recordFilePath.hpp"
@@ -238,7 +237,7 @@ class ServerParserHost final : public ParserHost
 	ServerParserFollow m_follow;
 	ServerParserImport m_queue_import;
 	Json::Value m_inherited_tags;
-	bool m_is_subscription;
+	std::optional< ParserSubscriptionRun > m_run;
 	std::optional< SubscriptionID > m_subscription;
 	ServerParserRecordLinked m_record_linked;
 	ProgressObserver m_progress;
@@ -264,7 +263,7 @@ class ServerParserHost final : public ParserHost
 		ServerParserFollow follow,
 		ServerParserImport queue_import,
 		Json::Value inherited_tags,
-		const bool is_subscription,
+		const std::optional< ParserSubscriptionRun > run,
 		const std::optional< SubscriptionID > subscription,
 		ServerParserRecordLinked record_linked,
 		ProgressObserver progress,
@@ -276,45 +275,34 @@ class ServerParserHost final : public ParserHost
 	  m_follow( std::move( follow ) ),
 	  m_queue_import( std::move( queue_import ) ),
 	  m_inherited_tags( std::move( inherited_tags ) ),
-	  m_is_subscription( is_subscription ),
+	  m_run( run ),
 	  m_subscription( subscription ),
 	  m_record_linked( std::move( record_linked ) ),
 	  m_progress( std::move( progress ) ),
 	  m_authorization( std::move( authorization ) )
 	{}
 
-	[[nodiscard]] bool isSubscription() const override { return m_is_subscription; }
-
 	folly::coro::Task< bool > seenUrl( std::string url ) override
 	{
 		co_return co_await db::downloadSessionSeenUrl( m_db, m_item, helpers::urlSpellings( url ) );
 	}
 
-	[[nodiscard]] bool hasSubscriptionValues() const override { return m_subscription.has_value(); }
-
-	folly::coro::Task< std::optional< std::int64_t > > subscriptionLastRun() override
+	folly::coro::Task< std::optional< ParserSubscription > > loadSubscription() override
 	{
-		if ( !m_subscription ) co_return std::nullopt;
+		if ( !m_run || !m_subscription ) co_return std::nullopt;
 
-		co_return co_await db::subscriptionLastRun( m_db, *m_subscription );
+		ParserSubscription subscription { m_run->last_run, "{}" };
+		if ( m_run->incremental )
+			subscription.checkpoint = co_await db::subscriptionCheckpoint( m_db, *m_subscription );
+
+		co_return subscription;
 	}
 
-	folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string key ) override
+	folly::coro::Task<> setSubscriptionCheckpoint( std::string json ) override
 	{
-		co_return co_await db::subscriptionValue( m_db, *m_subscription, std::move( key ) );
-	}
+		if ( !m_run || !m_subscription ) throw std::logic_error { "Only a subscription root can save progress" };
 
-	folly::coro::Task<> storeSubscriptionValue(
-		std::string key,
-		std::string json,
-		const std::optional< std::chrono::seconds > lifetime ) override
-	{
-		co_await db::storeSubscriptionValue( m_db, *m_subscription, std::move( key ), std::move( json ), lifetime );
-	}
-
-	folly::coro::Task< bool > eraseSubscriptionValue( std::string key ) override
-	{
-		co_return co_await db::eraseSubscriptionValue( m_db, *m_subscription, std::move( key ) );
+		co_await db::setSubscriptionCheckpoint( m_db, *m_subscription, std::move( json ) );
 	}
 
 	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
@@ -665,7 +653,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	ServerParserFollow follow,
 	ServerParserImport queue_import,
 	Json::Value inherited_tags,
-	const bool is_subscription,
+	const std::optional< ParserSubscriptionRun > run,
 	const std::optional< SubscriptionID > subscription,
 	ServerParserRecordLinked record_linked,
 	ProgressObserver progress,
@@ -679,7 +667,7 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		std::move( follow ),
 		std::move( queue_import ),
 		std::move( inherited_tags ),
-		is_subscription,
+		run,
 		subscription,
 		std::move( record_linked ),
 		std::move( progress ),

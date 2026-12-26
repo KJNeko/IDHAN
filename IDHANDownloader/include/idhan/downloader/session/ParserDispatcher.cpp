@@ -16,16 +16,15 @@
 #include "JsonBridge.hpp"
 #include "ParserHost.hpp"
 #include "ParserKeyValueStore.hpp"
-#include "SubscriptionKeyValueStore.hpp"
 #include "ParserSession.hpp"
 #include "ParserSite.hpp"
 #include "SessionValues.hpp"
 #include "idhan/downloader/DeadSubscriptionError.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/OAuthAuthorizationRequired.hpp"
+#include "idhan/downloader/UnavailableError.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
-#include "idhan/downloader/bindings/reflect/invokeMethod.hpp"
 #include "idhan/downloader/handles/JSMethod.hpp"
 #include "idhan/downloader/handles/JSPromise.hpp"
 #include "idhan/millisecondsSince.hpp"
@@ -52,6 +51,9 @@ static js::JSValueHandle wrapNative( const std::shared_ptr< JSContext >& context
 	{
 		if ( const auto* signal { js::bindingHandle< DeadSubscriptionSignal >( error.value().get() ) } )
 			throw DeadSubscriptionError { signal->m_instance->reason };
+
+		if ( const auto* signal { js::bindingHandle< UnavailableSignal >( error.value().get() ) } )
+			throw UnavailableError { signal->m_instance->reason };
 
 		const auto name { js::JSObject::fromValue( error.value().duplicate() )
 		                      .and_then( []( js::JSObject value ) { return value.getProperty( "name" ); } ) };
@@ -111,11 +113,8 @@ static void defineParameter( const js::JSObject& result, const URLCaptures& capt
 {
 	const auto& context { result.context() };
 	const auto found { captures.find( parameter.m_key ) };
-	std::optional< std::string > value {};
+	std::optional< std::string > value { parameter.m_default };
 	if ( found != captures.end() ) value = found->second;
-
-	const bool defaulted { !value && !parameter.m_default.empty() };
-	if ( defaulted ) value = parameter.m_default;
 
 	if ( !value )
 	{
@@ -270,16 +269,7 @@ folly::coro::Task< ParserDispatcher::Sites::iterator > ParserDispatcher::prepare
 	co_return entry;
 }
 
-static DeadSubscriptionSignal deadSubscription( std::string reason )
-{
-	if ( reason.empty() ) throw std::invalid_argument { "A dead subscription requires a reason" };
-	return { std::move( reason ) };
-}
-
-js::JSValueHandle ParserDispatcher::sessionFor(
-	const ParserDispatchSite& site,
-	const ada::url_aggregator& url,
-	const std::optional< std::int64_t > last_run ) const
+js::JSValueHandle ParserDispatcher::sessionFor( const ParserDispatchSite& site, const ada::url_aggregator& url ) const
 {
 	const auto context { m_parser->runtime()->sharedContext() };
 	const auto session { objectOf( wrapNative( context, std::make_shared< ParserSession >( site.native, url ) ) ) };
@@ -288,21 +278,29 @@ js::JSValueHandle ParserDispatcher::sessionFor(
 		js::requireJS(
 			session.defineProperty( property, js::requireJS( source.getProperty( property ) ), read_only_flags ) );
 
-	if ( m_host->hasSubscriptionValues() )
-	{
-		const auto subscription { objectOf( js::JSValueHandle { context, JS_NewObject( context.get() ) } ) };
-		const js::JSValueHandle last_run_value {
-			context, last_run ? JS_NewInt64( context.get(), *last_run ) : JS_NULL
-		};
-		js::requireJS( subscription.defineProperty( "last_run", last_run_value, read_only_flags ) );
-		js::requireJS( subscription.defineMethod( "dead", js::invokeMethod< void, ^^deadSubscription >, 1 ) );
-		js::requireJS( session.defineProperty( "subscription", subscription.duplicate(), read_only_flags ) );
-
-		const auto values { std::make_shared< SubscriptionKeyValueStore >( m_host ) };
-		js::requireJS( session.defineProperty( "subscriptionKv", wrapNative( context, values ), read_only_flags ) );
-	}
-
 	return session.duplicate();
+}
+
+static void attachSubscription(
+	const js::JSObject& session,
+	const ParserSubscription& state,
+	const std::shared_ptr< ParserHost >& host )
+{
+	const auto& context { session.context() };
+	const auto subscription { objectOf( wrapNative( context, std::make_shared< SessionSubscription >( host ) ) ) };
+	const js::JSValueHandle last_run {
+		context, state.last_run ? JS_NewInt64( context.get(), *state.last_run ) : JS_NULL
+	};
+	js::requireJS( subscription.defineProperty( "last_run", last_run, read_only_flags ) );
+
+	const auto& json { state.checkpoint };
+	const js::JSValueHandle progress {
+		context, JS_ParseJSON( context.get(), json.c_str(), json.size(), "<checkpoint>" )
+	};
+	if ( progress.isException() ) throw std::runtime_error { js::JSException::take( context ).describe() };
+
+	js::requireJS( subscription.defineProperty( "checkpoint", progress, read_only_flags ) );
+	js::requireJS( session.defineProperty( "subscription", subscription.duplicate(), read_only_flags ) );
 }
 
 folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
@@ -316,8 +314,7 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 	{
 		const auto entry { co_await prepare( domain, std::move( options ) ) };
 		const auto& site { entry->second };
-		std::optional< std::int64_t > last_run;
-		if ( m_host->hasSubscriptionValues() ) last_run = co_await m_host->subscriptionLastRun();
+		const auto subscription { co_await m_host->loadSubscription() };
 
 		m_parser->runtime()->enter();
 
@@ -327,7 +324,9 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 
 		if ( extend_input ) extend_input( input );
 
-		const auto session { sessionFor( site, url ? *url : domain, last_run ) };
+		const auto session { objectOf( sessionFor( site, url ? *url : domain ) ) };
+		if ( subscription ) attachSubscription( session, *subscription, m_host );
+
 		const auto handler { findMethod( objectOf( site.parser.duplicate() ), method.c_str() ) };
 		if ( !handler ) throw std::runtime_error { "Parser method is missing" };
 
@@ -338,6 +337,7 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 		if ( !called ) throwParserError( called.error() );
 		auto result { co_await settle( m_parser->runtime(), std::move( *called ) ) };
 		spdlog::debug( "{}.{} settled in {} ms", m_manifest.m_id, method, millisecondsSince( started ) );
+
 		co_return result;
 	}
 	catch ( const folly::OperationCancelled& )
@@ -345,6 +345,10 @@ folly::coro::Task< js::JSValueHandle > ParserDispatcher::call(
 		throw;
 	}
 	catch ( const DeadSubscriptionError& )
+	{
+		throw;
+	}
+	catch ( const UnavailableError& )
 	{
 		throw;
 	}
@@ -372,12 +376,11 @@ folly::coro::Task< bool > ParserDispatcher::run(
 
 	if ( !handler )
 	{
-		spdlog::warn(
+		throw std::runtime_error { std::format(
 			"Parser {} does not provide generator {} for URL class {}",
 			m_manifest.m_id,
 			*match.generator,
-			match.url_class );
-		co_return false;
+			match.url_class ) };
 	}
 
 	const std::optional url { parseHttpUrl( match.identity.normalized ) };

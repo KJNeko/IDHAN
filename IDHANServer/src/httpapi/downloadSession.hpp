@@ -84,6 +84,7 @@ struct DownloaderSessionStatusResponse
 	std::int64_t failed;
 	std::int64_t canceled;
 	std::int64_t skipped;
+	std::int64_t unavailable;
 	std::int64_t unresolved;
 };
 
@@ -95,6 +96,7 @@ struct DownloaderSessionWorkResponse
 	std::int64_t created_at;
 	std::optional< std::int64_t > finished_at;
 	std::optional< std::string > error_message;
+	std::optional< std::string > unavailable_reason;
 	bool error_silenced;
 	std::optional< std::string > url;
 	std::optional< http::JsonDocument > tags;

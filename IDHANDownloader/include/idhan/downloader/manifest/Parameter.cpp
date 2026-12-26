@@ -8,7 +8,7 @@ using namespace idhan::downloader::manifest_json;
 
 StringParameter::StringParameter( std::string key, const element json ) :
   ParameterBase { std::move( key ), json },
-  m_default { idhan::downloader::manifest_json::optional< std::string >( json, "default" ).value_or( "" ) },
+  m_default { idhan::downloader::manifest_json::optional< std::string >( json, "default" ) },
   m_pattern { idhan::downloader::manifest_json::optional< std::string >( json, "pattern" ).value_or( "" ) }
 {
 	if ( read< std::string >( json, "type" ) != "string" ) invalid( m_key, "expected string parameter" );

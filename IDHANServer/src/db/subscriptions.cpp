@@ -43,7 +43,8 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 		)
 		SELECT s.subscription_id, g.generator, g.origin, s.values::text, s.session_id,
 		       s.initial_sync_complete AND NOT s.force_sync_requested,
-		       (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id)
+		       (SELECT count(DISTINCT record_id) FROM subscriptions_log WHERE subscription_id = s.subscription_id),
+		       floor(extract(epoch FROM s.last_successful_run_started_at))::bigint
 		FROM subscriptions AS s
 		JOIN subscription_groups AS g USING (subscription_group_id)
 		LEFT JOIN busy USING (subscription_group_id)
@@ -64,11 +65,14 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 				std::string,
 				std::optional< DownloadSessionID >,
 				bool,
-				std::int64_t >()
+				std::int64_t,
+				std::optional< std::int64_t > >()
 	};
 	if ( rows.empty() ) co_return std::nullopt;
 
-	auto [ id, generator, origin, parameters, session, initial_sync_complete, previous_downloads ] { rows.row( 0 ) };
+	auto [ id, generator, origin, parameters, session, initial_sync_complete, previous_downloads, last_run ] {
+		rows.row( 0 )
+	};
 	co_return DueSubscription {
 		.id = id,
 		.generator = std::move( generator ),
@@ -76,7 +80,8 @@ runtime::Task< std::optional< DueSubscription > > nextSubscription(
 		.parameters = std::move( parameters ),
 		.session_id = session,
 		.initial_sync_complete = initial_sync_complete,
-		.previous_download_count = previous_downloads
+		.previous_download_count = previous_downloads,
+		.last_run = last_run
 	};
 }
 
@@ -215,7 +220,8 @@ runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
 		           WHERE log.subscription_id = s.subscription_id
 		       ) END,
 		       CASE WHEN $2::boolean THEN g.generator ELSE '' END,
-		       CASE WHEN $2::boolean THEN s.values::text ELSE '' END
+		       CASE WHEN $2::boolean THEN s.values::text ELSE '' END,
+		       floor(extract(epoch FROM s.last_successful_run_started_at))::bigint
 		FROM session_urls_status AS root
 		JOIN subscriptions AS s ON s.session_id = root.session_id
 		JOIN subscription_groups AS g ON g.subscription_group_id = s.subscription_group_id
@@ -240,13 +246,21 @@ runtime::Task< std::vector< SubscriptionRunCounts > > subscriptionRunCounts(
 				std::int64_t,
 				std::optional< std::int64_t >,
 				std::string,
-				std::string >()
+				std::string,
+				std::optional< std::int64_t > >()
 	};
 	std::vector< SubscriptionRunCounts > result;
 	result.reserve( rows.size() );
-	for ( auto [ session, root, discovered, imported, previous, generator, parameters ] : rows )
+	for ( auto [ session, root, discovered, imported, previous, generator, parameters, last_run ] : rows )
 		result.push_back(
-			{ session, root, discovered, imported, previous, std::move( generator ), std::move( parameters ) } );
+			{ session,
+			  root,
+			  discovered,
+			  imported,
+			  previous,
+			  std::move( generator ),
+			  std::move( parameters ),
+			  last_run } );
 
 	co_return result;
 }
@@ -330,7 +344,7 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 		        SELECT count(*) FILTER (WHERE status IN ('pending', 'active')) AS remaining,
 			               count(*) FILTER (WHERE parent_id IS NOT NULL) AS discovered_count,
 		               min(COALESCE(error_message, 'Subscription download work failed'))
-		                   FILTER (WHERE status NOT IN ('completed', 'skipped')) AS error
+		                   FILTER (WHERE status NOT IN ('completed', 'skipped', 'skipped_unparsable', 'unavailable')) AS error
 		        FROM session_urls_status
 		        WHERE root_id = check_root.root_id
 		    ) AS summary
@@ -421,21 +435,29 @@ runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 	};
 }
 
-runtime::Task< std::optional< std::int64_t > > subscriptionLastRun( DBContext& db, const SubscriptionID id )
+runtime::Task< std::string > subscriptionCheckpoint( DBContext& db, const SubscriptionID subscription )
 {
 	DBBindings bindings;
-	bindings.bind( id );
+	bindings.bind( subscription );
 	const auto rows {
 		co_await db
-			.query(
-				"SELECT floor(extract(epoch FROM last_successful_run_started_at))::bigint "
-				"FROM subscriptions WHERE subscription_id = $1",
-				std::move( bindings ) )
-			.rows< std::optional< std::int64_t > >()
+			.query( "SELECT checkpoint::text FROM subscriptions WHERE subscription_id = $1", std::move( bindings ) )
+			.rows< std::string >()
 	};
-	if ( rows.empty() ) co_return std::nullopt;
-
 	co_return std::get< 0 >( rows.row( 0 ) );
+}
+
+runtime::Task<> setSubscriptionCheckpoint( DBContext& db, const SubscriptionID subscription, std::string json )
+{
+	DBBindings bindings;
+	bindings.bind( subscription );
+	bindings.bind( std::move( json ) );
+	// A failed follow must not make the next run ignore progress saved by the root.
+	co_await db
+		.query(
+			"UPDATE subscriptions SET checkpoint = $2::jsonb, initial_sync_complete = true WHERE subscription_id = $1",
+			std::move( bindings ) )
+		.result();
 }
 
 runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
@@ -956,6 +978,7 @@ runtime::Task< SubscriptionChange > updateSubscription(
 		UPDATE subscriptions
 		SET enabled = COALESCE($3::boolean, enabled),
 		    values = CASE WHEN $4::boolean THEN $2::json ELSE values END,
+		    checkpoint = CASE WHEN $4::boolean THEN '{}'::jsonb ELSE checkpoint END,
 		    initial_sync_complete = initial_sync_complete AND NOT $4::boolean,
 		    latest_post_at = CASE WHEN $4::boolean THEN NULL ELSE latest_post_at END,
 		    seconds_per_post = CASE WHEN $4::boolean THEN NULL ELSE seconds_per_post END,
@@ -969,14 +992,6 @@ runtime::Task< SubscriptionChange > updateSubscription(
 	)SQL",
 			std::move( bindings ) )
 		.result();
-
-	if ( query_changed )
-	{
-		DBBindings cleared;
-		cleared.bind( id );
-		co_await transaction.query( "DELETE FROM subscription_values WHERE subscription_id = $1", std::move( cleared ) )
-			.result();
-	}
 
 	co_await transaction.commit();
 	co_return SubscriptionChange::applied;

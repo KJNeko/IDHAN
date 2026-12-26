@@ -32,6 +32,7 @@ struct SessionCounts
 	std::int64_t failed {};
 	std::int64_t canceled {};
 	std::int64_t skipped {};
+	std::int64_t unavailable {};
 	std::int64_t unresolved {};
 
 	bool operator==( const SessionCounts& ) const = default;

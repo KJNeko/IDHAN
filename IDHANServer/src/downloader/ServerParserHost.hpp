@@ -2,6 +2,7 @@
 
 #include <json/json.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -34,6 +35,12 @@ using ServerParserFollow = std::function< runtime::Task<>( std::string, Json::Va
 using ServerParserImport =
 	std::function< runtime::Task< std::shared_ptr< QueuedImport > >( std::string, Json::Value, Json::Value ) >;
 
+struct ParserSubscriptionRun
+{
+	bool incremental;
+	std::optional< std::int64_t > last_run;
+};
+
 struct ParserAuthorization
 {
 	std::string parser;
@@ -52,8 +59,8 @@ struct ParserAuthorization
 	ServerParserFollow follow,
 	ServerParserImport queue_import,
 	Json::Value inherited_tags,
-	bool is_subscription,
-	//! The subscription that owns the session, whose stored values the parser may use.
+	std::optional< ParserSubscriptionRun > run,
+	//! The subscription that owns the session, including during initial and forced syncs.
 	std::optional< SubscriptionID > subscription,
 	ServerParserRecordLinked record_linked,
 	ProgressObserver progress,

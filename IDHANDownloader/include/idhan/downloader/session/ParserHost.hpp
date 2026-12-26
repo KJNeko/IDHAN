@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,6 +48,12 @@ struct ImportOutcome
 	std::string metadata_error {};
 };
 
+struct ParserSubscription
+{
+	std::optional< std::int64_t > last_run;
+	std::string checkpoint;
+};
+
 struct UrlImport;
 class QueuedImport;
 
@@ -77,14 +84,6 @@ class ParserHost : public BrowserCookieStore
 	[[nodiscard]] virtual Json::Value options( std::string_view parser ) = 0;
 	[[nodiscard]] virtual folly::coro::Task< js::UrlLookupState > lookupUrl( std::string url ) = 0;
 
-	[[nodiscard]] virtual bool isSubscription() const { return false; }
-
-	//! Start of the previous successful subscription run in Unix seconds.
-	[[nodiscard]] virtual folly::coro::Task< std::optional< std::int64_t > > subscriptionLastRun()
-	{
-		co_return std::nullopt;
-	}
-
 	[[nodiscard]] virtual ProgressObserver progressObserver() const { return {}; }
 
 	[[nodiscard]] virtual folly::coro::Task< std::vector< BrowserCookie > > browserCookies( std::string )
@@ -96,23 +95,16 @@ class ParserHost : public BrowserCookieStore
 
 	[[nodiscard]] virtual folly::coro::Task< bool > seenUrl( std::string ) { co_return false; }
 
-	//! The subscription value methods are only called when this is true.
-	[[nodiscard]] virtual bool hasSubscriptionValues() const { return false; }
-
-	[[nodiscard]] virtual folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string )
+	//! Only the active subscription's root generator receives progress.
+	[[nodiscard]] virtual folly::coro::Task< std::optional< ParserSubscription > > loadSubscription()
 	{
 		co_return std::nullopt;
 	}
 
-	[[nodiscard]] virtual folly::coro::Task<> storeSubscriptionValue(
-		std::string,
-		std::string,
-		std::optional< std::chrono::seconds > )
+	[[nodiscard]] virtual folly::coro::Task<> setSubscriptionCheckpoint( std::string )
 	{
-		co_return;
+		throw std::logic_error { "Subscription checkpoints require a root generator" };
 	}
-
-	[[nodiscard]] virtual folly::coro::Task< bool > eraseSubscriptionValue( std::string ) { co_return false; }
 
 	//! Null when the host does not queue imports and the session must download the file itself.
 	[[nodiscard]] virtual folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& )

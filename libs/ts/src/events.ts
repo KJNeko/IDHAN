@@ -33,9 +33,18 @@ export interface SessionCounts {
 	unresolved?: number;
 	canceled: number;
 	skipped: number;
+	unavailable?: number;
 }
 
-export type SessionItemStatus = "pending" | "active" | "completed" | "failed_error" | "canceled" | "skipped";
+export type SessionItemStatus =
+	"pending"
+	| "active"
+	| "completed"
+	| "failed_error"
+	| "canceled"
+	| "unavailable"
+	| "skipped"
+	| "skipped_unparsable";
 
 export interface SessionItemRecord {
 	imported_time: number | null;
@@ -89,6 +98,7 @@ export interface ItemStatusEvent extends IDHANEvent {
 	status: SessionItemStatus;
 	finished_at: number | null;
 	error_message: string | null;
+	unavailable_reason?: string | null;
 	error_silenced?: boolean;
 }
 

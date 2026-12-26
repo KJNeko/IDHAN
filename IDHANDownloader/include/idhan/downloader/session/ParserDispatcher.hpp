@@ -5,7 +5,6 @@
 #include <json/json.h>
 
 #include <ada.h>
-#include <cstdint>
 #include <exception>
 #include <functional>
 #include <map>
@@ -55,10 +54,7 @@ class ParserDispatcher
 		const Json::Value& secrets );
 	folly::coro::Task<> configure( ParserDispatchSite& site );
 	folly::coro::Task< Sites::iterator > prepare( ada::url_aggregator domain, Json::Value options );
-	[[nodiscard]] js::JSValueHandle sessionFor(
-		const ParserDispatchSite& site,
-		const ada::url_aggregator& url,
-		std::optional< std::int64_t > last_run ) const;
+	[[nodiscard]] js::JSValueHandle sessionFor( const ParserDispatchSite& site, const ada::url_aggregator& url ) const;
 	folly::coro::Task< js::JSValueHandle > call(
 		const ada::url_aggregator& domain,
 		Json::Value options,

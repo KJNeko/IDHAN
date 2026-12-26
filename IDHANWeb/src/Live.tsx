@@ -109,7 +109,9 @@ function SessionItems({session}: { session: DownloadSessionState }) {
 
 	function renderItem({item, children}: DownloadNode): React.ReactNode {
 		const failed = item.status === 'failed_error';
-		const status = failed ? (item.error_silenced ? 'Silenced' : 'Unresolved') : item.status;
+		const unavailable = item.status === 'unavailable';
+		const unparsable = item.status === 'skipped_unparsable';
+		const status = failed ? (item.error_silenced ? 'Silenced' : 'Unresolved') : unparsable ? 'skipped (no parser)' : item.status;
 		return (
 			<li key={item.id}>
 				<div className="download-item">
@@ -119,14 +121,15 @@ function SessionItems({session}: { session: DownloadSessionState }) {
 							<span
 								key={key}><small>{key} </small>{typeof value === 'object' ? JSON.stringify(value) : String(value)} </span>
 						)))}
+						{item.unavailable_reason && <div>{item.unavailable_reason}</div>}
 						{item.error_message &&
                             <div className={item.error_silenced ? undefined : 'failed'}>{item.error_message}</div>}
 					</div>
 					<div className="row">
 						<span className={failed && !item.error_silenced ? 'failed' : undefined}>{status}</span>
-						{failed && item.finished_at != null &&
+						{(failed || unavailable) && item.finished_at != null &&
                             <small>{new Date(item.finished_at * 1000).toLocaleString()}</small>}
-						{failed && (
+						{(failed || unparsable || unavailable) && (
 							<Action label={'Retry item #' + item.id} run={async () => {
 								await client.retryDownloadItem(id, item.id);
 								setNotice(`Retry requested for item #${item.id}`);
@@ -160,9 +163,9 @@ function SessionItems({session}: { session: DownloadSessionState }) {
 					<option value="">All items</option>
 					<option value="unresolved">Unresolved errors</option>
 					<option value="silenced">Silenced errors</option>
-					{['active', 'pending', 'completed', 'failed_error', 'skipped', 'canceled'].map((s) => (
+					{['active', 'pending', 'completed', 'unavailable', 'failed_error', 'skipped', 'skipped_unparsable', 'canceled'].map((s) => (
 						<option value={s} key={s}>
-							{s === 'failed_error' ? 'All failures' : s}
+							{s === 'failed_error' ? 'All failures' : s === 'skipped_unparsable' ? 'skipped (no parser)' : s}
 						</option>
 					))}
 				</select>
@@ -184,7 +187,7 @@ function SessionItems({session}: { session: DownloadSessionState }) {
 	);
 }
 
-const statuses = ['pending', 'running', 'completed', 'unresolved', 'silenced', 'canceled', 'skipped'] as const;
+const statuses = ['pending', 'running', 'completed', 'unresolved', 'silenced', 'canceled', 'skipped', 'unavailable'] as const;
 
 function Session({session, name}: { session: DownloadSessionState; name: string }) {
 	const {client, downloadSessionId} = useArchive();
@@ -193,8 +196,9 @@ function Session({session, name}: { session: DownloadSessionState; name: string 
 	const {id, counts, active, is_subscription} = session;
 	const canDelete = is_subscription === false && active === false && counts?.pending === 0 && counts.running === 0;
 	const unresolved = counts?.unresolved ?? counts?.failed ?? 0;
-	const totals = counts && {...counts, unresolved, silenced: counts.failed - unresolved};
-	const finished = counts ? counts.completed + counts.failed + counts.canceled + counts.skipped : 0;
+	const unavailable = counts?.unavailable ?? 0;
+	const totals = counts && {...counts, unavailable, unresolved, silenced: counts.failed - unresolved};
+	const finished = counts ? counts.completed + counts.failed + counts.canceled + counts.skipped + unavailable : 0;
 	const total = finished + (counts?.pending ?? 0) + (counts?.running ?? 0);
 	return (
 		<>

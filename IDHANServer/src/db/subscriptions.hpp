@@ -20,6 +20,7 @@ struct DueSubscription
 	std::optional< DownloadSessionID > session_id;
 	bool initial_sync_complete;
 	std::int64_t previous_download_count;
+	std::optional< std::int64_t > last_run {};
 };
 
 struct SubscriptionProgress
@@ -45,6 +46,7 @@ struct SubscriptionRunCounts
 	std::optional< std::int64_t > previous_download_count;
 	std::string generator;
 	std::string parameters;
+	std::optional< std::int64_t > last_run {};
 };
 
 struct SubscriptionAdmissionError
@@ -188,7 +190,10 @@ enum class SubscriptionRunRequest
 [[nodiscard]] runtime::Task< std::optional< FinishedSubscriptionRun > > finishSubscriptionRun(
 	DBContext& db,
 	SubscriptionID id );
-[[nodiscard]] runtime::Task< std::optional< std::int64_t > > subscriptionLastRun( DBContext& db, SubscriptionID id );
+[[nodiscard]] runtime::Task< std::string > subscriptionCheckpoint( DBContext& db, SubscriptionID subscription );
+
+[[nodiscard]] runtime::Task<> setSubscriptionCheckpoint( DBContext& db, SubscriptionID subscription, std::string json );
+
 [[nodiscard]] runtime::Task< SubscriptionRunRequest > requestSubscriptionRun(
 	DBContext& db,
 	SubscriptionID id,

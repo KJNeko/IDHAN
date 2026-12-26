@@ -1,33 +1,25 @@
 import * as z from "zod";
 
+export class PixivHttpError extends Error {
+	constructor(label: string, readonly status: number) {
+		super(`${label} returned HTTP ${status}`);
+	}
+}
+
+const decimalId = z.union([z.int().nonnegative().transform(String), z.string().regex(/^\d+$/)]);
+const timestamp = z.string().transform(Date.parse).pipe(z.number()).transform(ms => Math.floor(ms / 1000));
+
 const imageOrigin = "https://i.pximg.net";
 
 export interface Artwork {
 	id: string;
 	author: { id: string; name: string };
 	tags: string[];
-	uploadedAt: string | null;
+	uploadedAt?: number;
 	animated: boolean;
 	pageCount: number;
 	original: string | null;
 }
-
-export class PixivHttpError extends Error {
-	readonly status: number;
-
-	constructor(label: string, status: number) {
-		super(`${label} returned HTTP ${status}`);
-		this.status = status;
-	}
-}
-
-// Matches decimal IDs, e.g. 123 in https://www.pixiv.net/artworks/123.
-const decimalId = z.union([
-	z.int().nonnegative().transform(String),
-	z.string().regex(/^\d+$/)
-]);
-
-const dateString = z.string().refine(value => !Number.isNaN(Date.parse(value)), "Invalid date");
 
 const optionalNumber = z.coerce.number().nullable().default(null);
 
@@ -72,8 +64,8 @@ const webArtworkSchema = z.object({
 	userName: z.string(),
 	illustType: z.coerce.number().int().min(0).max(2),
 	pageCount: z.coerce.number().int().min(1),
-	uploadDate: dateString.nullish(),
-	createDate: dateString.nullish(),
+	uploadDate: timestamp.nullish(),
+	createDate: timestamp.nullish(),
 	urls: z.object({original: z.string().nullish()}).nullish(),
 	tags: z.union([webTags, z.object({tags: webTags}).transform(value => value.tags)]),
 });
@@ -84,14 +76,12 @@ const ugoiraSchema = z.object({originalSrc: z.string()});
 
 async function request(url: URL, referer: URL, label: string): Promise<unknown> {
 	const response = await fetch(url, {headers: {Referer: referer.href}});
-
-	// The downloader retries using Retry-After before the parser sees a final 429.
 	if (!response.ok) {
 		await response.body?.cancel();
 		throw new PixivHttpError(label, response.status);
 	}
-
-	const {error, message, body} = envelopeSchema.parse(await response.json());
+	const json = await response.json();
+	const {error, message, body} = envelopeSchema.parse(json);
 	if (error) throw new Error(`${label} rejected the request: ${message ?? "unknown error"}`);
 
 	return body;
@@ -99,7 +89,8 @@ async function request(url: URL, referer: URL, label: string): Promise<unknown> 
 
 export async function fetchArtistArtworkIds(artistId: string, referer: URL): Promise<string[]> {
 	const url = new URL(`/ajax/user/${artistId}/profile/all`, referer);
-	const {illusts, manga} = artistSchema.parse(await request(url, referer, "Pixiv artist API"));
+	const payload = await request(url, referer, "Pixiv artist API");
+	const {illusts, manga} = artistSchema.parse(payload);
 
 	return [...new Set([...illusts ?? [], ...manga ?? []])];
 }
@@ -115,7 +106,7 @@ function decodeDirectArtwork(value: unknown): Artwork {
 		original: details.url_big,
 		pageCount: details.page_count ?? 0,
 		tags: details.tags ?? [],
-		uploadedAt: details.upload_timestamp,
+		uploadedAt: details.upload_timestamp == null ? undefined : Number(details.upload_timestamp),
 	};
 }
 
@@ -130,7 +121,7 @@ function decodeWebArtwork(value: unknown): Artwork {
 		original: details.urls?.original ?? null,
 		pageCount: details.pageCount,
 		tags: details.tags,
-		uploadedAt: uploaded == null ? null : String(Math.floor(Date.parse(uploaded) / 1000)),
+		uploadedAt: uploaded ?? undefined,
 	};
 }
 
@@ -147,19 +138,23 @@ export async function fetchDirectArtwork(id: string, referer: URL): Promise<Artw
 	const url = new URL("/touch/ajax/illust/details", referer);
 	url.searchParams.set("illust_id", id);
 
-	const body = record.parse(await request(url, referer, "Pixiv artwork API"));
+	const payload = await request(url, referer, "Pixiv artwork API");
+	const body = record.parse(payload);
 	const details = record.parse(body.illust_details);
 	if (details.mask_reason === "login_only") throw new Error(`Pixiv artwork ${id} requires login`);
 
-	return checkArtworkId(decodeDirectArtwork(details), id);
+	const artwork = decodeDirectArtwork(details);
+	return checkArtworkId(artwork, id);
 }
 
 export async function fetchArtworkDetails(id: string, referer: URL): Promise<Artwork> {
 	const url = new URL(`/ajax/illust/${id}`, referer);
-	const details = record.parse(await request(url, referer, "Pixiv artwork API"));
+	const payload = await request(url, referer, "Pixiv artwork API");
+	const details = record.parse(payload);
 	if (isMasked(details)) throw new Error(`Pixiv artwork ${id} is restricted`);
 
-	return checkArtworkId(decodeWebArtwork(details), id);
+	const artwork = decodeWebArtwork(details);
+	return checkArtworkId(artwork, id);
 }
 
 function isPixivFile(url: URL, directory: string): boolean {
@@ -184,7 +179,8 @@ export function availableOriginal(value: string | null): URL | undefined {
 export async function fetchArtworkPages(artwork: Artwork, referer: URL): Promise<URL[]> {
 	const label = "Pixiv artwork pages API";
 	const url = new URL(`/ajax/illust/${artwork.id}/pages`, referer);
-	const pages = pagesSchema.parse(await request(url, referer, label));
+	const payload = await request(url, referer, label);
+	const pages = pagesSchema.parse(payload);
 	const files = pages.map(page => originalUrl(page.urls.original, label));
 
 	if (files.length === 0 || (artwork.pageCount > 0 && files.length !== artwork.pageCount)) {
@@ -197,7 +193,8 @@ export async function fetchArtworkPages(artwork: Artwork, referer: URL): Promise
 export async function fetchUgoiraFile(id: string, referer: URL): Promise<URL> {
 	const label = "Pixiv ugoira API";
 	const url = new URL(`/ajax/illust/${id}/ugoira_meta`, referer);
-	const {originalSrc} = ugoiraSchema.parse(await request(url, referer, label));
+	const payload = await request(url, referer, label);
+	const {originalSrc} = ugoiraSchema.parse(payload);
 	const file = new URL(originalSrc);
 
 	if (!isPixivFile(file, "/img-zip-ugoira/") || !file.pathname.endsWith(".zip")) {

@@ -19,12 +19,14 @@
 #include "db/bandwidth.hpp"
 #include "db/downloadSessions.hpp"
 #include "db/downloaderUserAgents.hpp"
-#include "httpapi/EventSessions.hpp"
 #include "httpapi/DownloaderStateFeed.hpp"
+#include "httpapi/EventSessions.hpp"
 #include "httpapi/downloadSession.hpp"
 #include "idhan/downloader/DeadSubscriptionError.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/OAuthAuthorizationRequired.hpp"
+#include "idhan/downloader/SensitiveQuery.hpp"
+#include "idhan/downloader/UnavailableError.hpp"
 #include "idhan/downloader/session/QueuedImport.hpp"
 #include "idhan/downloader/session/SessionRequests.hpp"
 #include "logging/log.hpp"
@@ -768,6 +770,13 @@ SessionEntry ServerDownloadSessions::makeEntry(
 	}
 
 	auto progress { downloadProgress( work.session, work.id ) };
+	std::optional< ParserSubscriptionRun > run;
+	if ( work.generator && !work.parent && active != m_active.end() && active->second.subscription_run )
+	{
+		const auto& current { *active->second.subscription_run };
+		if ( work.id == current.root_item ) run = ParserSubscriptionRun { subscription_check, current.last_run };
+	}
+
 	auto host { createServerParserHost(
 		m_db,
 		m_values,
@@ -780,7 +789,7 @@ SessionEntry ServerDownloadSessions::makeEntry(
 			std::string child, Json::Value tags, Json::Value url_import )
 		{ return queueImport( session, id, parent, std::move( child ), std::move( tags ), std::move( url_import ) ); },
 		std::move( work.tags ),
-		subscription_check,
+		run,
 		active == m_active.end() ? std::nullopt : active->second.subscription,
 		[ this ]( SubscriptionID id ) { return subscriptionRecordLinked( id ); },
 		[ stage, progress = std::move( progress ) ]( const std::string_view type, Json::Value data )
@@ -1002,16 +1011,32 @@ runtime::Task<> ServerDownloadSessions::finish(
 			co_return;
 		}
 
-		const bool skipped {
+		const bool previously_deleted {
 			result.hasException() && result.exception().is_compatible_with< PreviouslyDeletedFile >()
 		};
+		auto outcome { db::DownloadWorkOutcome::completed };
 		std::optional< std::string > error;
-		if ( skipped )
+		std::optional< std::string > unavailable_reason;
+		if ( previously_deleted )
+		{
+			outcome = db::DownloadWorkOutcome::skipped;
 			log::debug( "Skipping previously deleted file in session {} item {}", session, item );
+		}
 		else if ( result.hasException() )
-			error = result.exception().what().toStdString();
+		{
+			if ( const auto* unavailable { result.exception().get_exception< UnavailableError >() } )
+			{
+				outcome = db::DownloadWorkOutcome::unavailable;
+				unavailable_reason = redactUrls( unavailable->what() ).value_or( unavailable->what() );
+			}
+			else
+				error = result.exception().what().toStdString();
+		}
 		else if ( !result.value() )
-			error = "No parser handled this URL";
+		{
+			outcome = db::DownloadWorkOutcome::skipped_unparsable;
+			log::info( "Skipping session {} item {}: no parser handled the URL", session, item );
+		}
 
 		if ( error )
 		{
@@ -1023,14 +1048,18 @@ runtime::Task<> ServerDownloadSessions::finish(
 			result.hasException() && result.exception().is_compatible_with< DeadSubscriptionError >()
 		};
 		const auto saved { co_await db::finishDownloadWork(
-			m_db, session, item, std::move( error ), canonical_url, skipped, dead_subscription ) };
+			m_db, session, item, std::move( error ), canonical_url, outcome, dead_subscription, unavailable_reason ) };
 		if ( saved )
 		{
 			sessionChanged( session, item );
 			if ( queued )
+			{
+				const bool completed { outcome == db::DownloadWorkOutcome::completed };
 				queued->settle(
-					saved->error ? ImportStatus { .state = ImportState::failed, .error = saved->error } :
-								   ImportStatus { .state = skipped ? ImportState::skipped : ImportState::completed } );
+					saved->error ?
+						ImportStatus { .state = ImportState::failed, .error = saved->error } :
+						ImportStatus { .state = completed ? ImportState::completed : ImportState::skipped } );
+			}
 
 			const auto progress { downloadProgress( session, item ) };
 			if ( saved->error )
@@ -1041,7 +1070,8 @@ runtime::Task<> ServerDownloadSessions::finish(
 				notifyProgress( progress, "item.error", std::move( details ) );
 			}
 			Json::Value data;
-			data[ "status" ] = saved->error ? "failed_error" : skipped ? "skipped" : "completed";
+			if ( !saved->error && unavailable_reason ) data[ "unavailable_reason" ] = *unavailable_reason;
+			data[ "status" ] = saved->error ? "failed_error" : std::string { db::downloadWorkStatus( outcome ) };
 			notifyProgress( progress, "item.finished", std::move( data ) );
 		}
 	}

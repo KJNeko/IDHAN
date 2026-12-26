@@ -80,9 +80,15 @@ static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile
 
 ParserSession::ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url ) :
   m_site( std::move( site ) ),
-  m_url( std::move( url ) ),
-  m_is_subscription( m_site->host()->isSubscription() )
+  m_url( std::move( url ) )
 {}
+
+UnavailableSignal ParserSession::unavailable( std::string reason ) const
+{
+	if ( reason.empty() ) throw std::invalid_argument { "An unavailable item requires a reason" };
+
+	return { std::move( reason ) };
+}
 
 static std::string parserUrlSpelling(
 	const std::string_view url,
@@ -260,6 +266,24 @@ js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 	const auto& host { m_site->host() };
 	auto task { host->follow( std::move( target ), std::move( tags ) ) };
 	return js::startPromise( context, std::move( task ), host );
+}
+
+DeadSubscriptionSignal SessionSubscription::dead( std::string reason ) const
+{
+	if ( reason.empty() ) throw std::invalid_argument { "A dead subscription requires a reason" };
+	return { std::move( reason ) };
+}
+
+js::JSValueHandle SessionSubscription::setCheckpoint( const js::JSObject& receiver, js::JSValueHandle checkpoint ) const
+{
+	if ( !checkpoint.isObject() || js::requireJS( checkpoint.isArray() ) )
+		throw std::invalid_argument { "The checkpoint must be a JSON object" };
+
+	const auto json { js::requireJS( checkpoint.stringifyJson() ) };
+	if ( json.isUndefined() ) throw std::invalid_argument { "The checkpoint must be JSON serializable" };
+
+	auto task { m_host->setSubscriptionCheckpoint( js::requireJS( json.toString() ) ) };
+	return js::startPromise( receiver.context(), std::move( task ), m_host );
 }
 
 js::JSValueHandle ParserSession::seenUrl( const js::JSObject& receiver, std::string url ) const

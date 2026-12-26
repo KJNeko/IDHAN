@@ -35,6 +35,7 @@ export interface SessionItem {
 	status?: SessionItemStatus;
 	finished_at?: number | null;
 	error_message?: string | null;
+	unavailable_reason?: string | null;
 	error_silenced?: boolean;
 	records?: Keyed<SessionItemRecord>;
 }
@@ -207,6 +208,7 @@ export class DownloadSessions extends EventStore<DownloadSessionEventName> {
 				item.status = event.status;
 				item.finished_at = event.finished_at;
 				item.error_message = event.error_message;
+				item.unavailable_reason = event.unavailable_reason;
 				item.error_silenced = event.error_silenced;
 				break;
 			}

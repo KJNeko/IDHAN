@@ -1,93 +1,13 @@
-import * as z from "zod";
-import {applyOptions, discovery, generator, parser} from "../packages/sdk/decorators.js";
+import {fetchGallery, fetchPost} from "./api.js";
+import {discovery, generator, parser} from "../packages/sdk/decorators.js";
 import type {DiscoveryInput, DiscoveryResult, GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
-import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
+import type {Session} from "../packages/sdk/session.js";
+import {GalleryParams, PostParams} from "./routes.js";
 import {collectHttpUrls} from "../packages/sdk/urls.js";
 
-export const parameters = {
-	gallery: {
-		id: {
-			name: "Gallery ID",
-			type: "string"
-		}
-	},
-	post: {
-		// SHA-256 in https://share.example/view/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.
-		hash: {
-			name: "File hash",
-			type: "string",
-			pattern: "^[0-9a-f]{64}$"
-		},
-	},
-} as const satisfies Record<string, ParameterDefinitions>;
+export {urlClasses} from "./routes.js";
 
 const parserId = "hyshare";
-
-export const urlClasses = [
-	{
-		id: "hyshare",
-		version: 1,
-		hosts: [],
-		sortQueryParameters: true,
-		requestRate: false,
-		parser: parserId,
-		url_patterns: [
-			{
-				name: "Gallery",
-				type: "gallery",
-				generator: "gallery",
-				patterns: [
-					{
-						pathname: "/gallery/:id"
-					}
-				]
-			},
-			{
-				name: "Post",
-				type: "post",
-				generator: "post",
-				patterns: [
-					{
-						pathname: "/view/:hash"
-					}
-				]
-			},
-			{
-				name: "File",
-				type: "file",
-				keepQuery: true,
-				patterns: [
-					{pathname: "/file/:hash([0-9a-f]{64})"}
-				]
-			},
-		],
-	}
-] as const satisfies readonly BoundURLClass<typeof parameters>[];
-
-// Matches a lowercase SHA-256, e.g. e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.
-const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
-
-const gallerySchema = z.object({hashes: z.array(sha256)});
-
-const postSchema = z.object({
-	hash: sha256,
-	ext: z.string(),
-	detailed_known_urls: z.array(z.object({normalised_url: z.string()})).nullish(),
-	tag_services_to_tags: z.record(z.string(), z.array(z.string())).nullish(),
-});
-
-async function fetchOk(url: URL, description: string): Promise<Response> {
-	const response = await fetch(url);
-
-	if (!response.ok) {
-		// An unread body holds its host's connection slot.
-		await response.body?.cancel();
-		throw new Error(`${description} returned HTTP ${response.status}`);
-	}
-
-	return response;
-}
 
 @parser(
 	{
@@ -98,31 +18,17 @@ async function fetchOk(url: URL, description: string): Promise<Response> {
 export default class HyShare {
 	declare static readonly metadata: ParserMetadata;
 
-	constructor(site: DomainContext) {
-		applyOptions(this, site.options);
-	}
-
-	@generator("gallery", parameters.gallery)
+	@generator("gallery", GalleryParams)
 	async gallery(
-		input: GeneratorInput<ParameterValues<typeof parameters.gallery>>,
+		input: GeneratorInput<GalleryParams>,
 		session: Session
 	): Promise<void> {
 		const {id} = input.params;
 		if (id === "") throw new Error("Gallery ID must not be empty");
 
-		const response = await fetchOk(
-			new URL(`/gallery/${encodeURIComponent(id)}/data.json`, input.domain),
-			"HyShare gallery API"
-		);
-		const {hashes} = gallerySchema.parse(await response.json());
-		console.log(`Gallery ${id} has ${hashes.length} files`);
-
+		const {hashes, base} = await fetchGallery(input.domain, id);
 		for (const hash of hashes) {
-			await session.queueFollow(
-				{
-					url: new URL(`/view/${hash}`, response.url)
-				}
-			);
+			await session.queueFollow(new URL(`/view/${hash}`, base));
 		}
 	}
 
@@ -136,32 +42,33 @@ export default class HyShare {
 
 		const response = await fetch(new URL("/", candidate));
 
-		// Footer contains the project github link
+		if (!response.ok) {
+			await response.body?.cancel();
+			return null;
+		}
+
 		const footerLinkPattern = /href\s*=\s*["']https:\/\/github\.com\/floogulinc\/hyshare\/?["']/i;
 
-		if (!footerLinkPattern.test(await response.text())) {
+		const html = await response.text();
+		if (!footerLinkPattern.test(html)) {
 			return null;
 		}
 
 		return {origin: candidate.origin};
 	}
 
-	@generator("post", parameters.post)
+	@generator("post", PostParams)
 	async post(
-		input: GeneratorInput<ParameterValues<typeof parameters.post>>,
+		input: GeneratorInput<PostParams>,
 		session: Session
 	): Promise<void> {
-		const expected = sha256.parse(input.params.hash);
-		const response = await fetchOk(new URL(`/view/${expected}/data.json`, input.domain), "HyShare post API");
-		const found = postSchema.parse(await response.json());
-
-		if (found.hash !== expected) {
-			throw new Error(`HyShare returned hash ${found.hash} instead of ${expected}`);
-		}
-
-		const source = new URL(`/view/${found.hash}`, response.url);
-		const file = new URL(`/file/${found.hash}`, response.url);
+		const {found, base} = await fetchPost(input.domain, input.params.hash);
+		const source = new URL(`/view/${found.hash}`, base);
+		const file = new URL(`/file/${found.hash}`, base);
 		const knownUrls = (found.detailed_known_urls ?? []).map(entry => entry.normalised_url);
+		const tagsByService = found.tag_services_to_tags ?? {};
+		const tags = Object.values(tagsByService).flat();
+
 		console.log(`Importing file ${found.hash}`);
 		await session.import(
 			{url: file, referer: source},
@@ -169,9 +76,7 @@ export default class HyShare {
 				filename: `${found.hash}${found.ext}`,
 				postUrl: source,
 				urls: collectHttpUrls(knownUrls),
-				tags: {
-					[source.hostname]: [...new Set(Object.values(found.tag_services_to_tags ?? {}).flat())]
-				},
+				tags: {[source.hostname]: tags},
 			}
 		);
 	}

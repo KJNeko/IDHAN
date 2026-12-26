@@ -561,6 +561,7 @@ static DownloaderSessionStatusResponse sessionStatus( db::DownloadSessionStatus 
 		.failed = session.failed,
 		.canceled = session.canceled,
 		.skipped = session.skipped,
+		.unavailable = session.unavailable,
 		.unresolved = session.unresolved
 	};
 }
@@ -675,6 +676,7 @@ static DownloaderSessionWorkResponse sessionWork( db::DownloadSessionWorkStatus 
 		.created_at = work.created_at,
 		.finished_at = work.finished_at,
 		.error_message = std::move( work.error_message ),
+		.unavailable_reason = std::move( work.unavailable_reason ),
 		.error_silenced = work.error_silenced,
 		.url = std::move( work.url ),
 		.tags = jsonDocument( std::move( work.tags_json ) ),
@@ -759,7 +761,7 @@ http::HTTPTask< http::JsonResult< DownloaderSessionWorkResponse > > getDownloade
 static DownloaderGeneratorParameter parameterSchema( const StringParameter& parameter )
 {
 	DownloaderGeneratorParameter schema { parameter.m_key, parameter.m_name, "string", parameter.optional };
-	if ( !parameter.m_default.empty() ) schema.default_value = parameter.m_default;
+	if ( parameter.m_default ) schema.default_value = *parameter.m_default;
 	if ( !parameter.m_pattern.empty() ) schema.pattern = parameter.m_pattern;
 
 	return schema;
