@@ -30,6 +30,15 @@ void setDownloadSessionService( downloader::ServerDownloadSessions* service ) no
 	download_service = service;
 }
 
+static runtime::Task< std::vector< DownloadSessionID > > activeSessionIds()
+{
+	const auto* service { download_service.load() };
+	if ( !service ) co_return std::vector< DownloadSessionID > {};
+
+
+	co_return co_await service->activeSessions();
+}
+
 static runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionGroups(
 	db::DBContext& db,
 	const bool include_records,
@@ -95,8 +104,8 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 	db::DBContext& db,
 	const http::Query< ListSubscriptionsQuery > query )
 {
-	std::vector< DownloadSessionID > active;
-	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+	const auto active { co_await activeSessionIds() };
+
 
 	auto groups { co_await subscriptionGroups( db, query.value.include_records, active ) };
 	if ( const auto limit { query.value.record_limit } )
@@ -114,8 +123,8 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 
 runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionSnapshot( db::DBContext& db )
 {
-	std::vector< DownloadSessionID > active;
-	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+	const auto active { co_await activeSessionIds() };
+
 
 	co_return co_await subscriptionGroups( db, false, active );
 }
@@ -566,6 +575,24 @@ static DownloaderSessionStatusResponse sessionStatus( db::DownloadSessionStatus 
 	};
 }
 
+static std::vector< DownloaderSessionStatusResponse > sessionStatuses(
+	std::vector< db::DownloadSessionStatus > rows,
+	const std::vector< DownloadSessionID >& active )
+{
+	std::vector< DownloaderSessionStatusResponse > sessions;
+	sessions.reserve( rows.size() );
+
+
+	for ( auto& row : rows )
+	{
+		const bool running { std::ranges::binary_search( active, row.id ) };
+		sessions.push_back( sessionStatus( std::move( row ), running ) );
+	}
+
+
+	return sessions;
+}
+
 struct DownloadListsUpdate
 {
 	std::string type { "download-list.changed" };
@@ -584,37 +611,44 @@ runtime::Task< http::SSEInitialEvent > downloadListsEvent(
 	std::vector< SubscriptionID > subscriptions )
 {
 	DownloadListsUpdate update { .replace_sessions = replace_sessions, .replace_groups = replace_groups };
-	std::vector< DownloadSessionID > active;
-	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+	const auto active { co_await activeSessionIds() };
+
 
 	if ( replace_sessions || !sessions.empty() )
 	{
-		auto rows { replace_sessions ? co_await db::downloadSessionStatus( db, true ) :
-		                               co_await db::downloadSessionStatuses( db, sessions ) };
-		if ( !replace_sessions )
+		std::vector< db::DownloadSessionStatus > rows;
+		if ( replace_sessions )
 		{
+			rows = co_await db::downloadSessionStatus( db, true );
+		}
+		else
+		{
+			rows = co_await db::downloadSessionStatuses( db, sessions );
+
+
 			for ( const auto id : sessions )
+			{
 				if ( !std::ranges::binary_search( rows, id, {}, &db::DownloadSessionStatus::id ) )
 					update.removed_sessions.push_back( id );
+			}
 		}
 
-		update.sessions.reserve( rows.size() );
-		for ( auto& row : rows )
-		{
-			const bool running { std::ranges::binary_search( active, row.id ) };
-			update.sessions.push_back( sessionStatus( std::move( row ), running ) );
-		}
+
+		update.sessions = sessionStatuses( std::move( rows ), active );
 	}
+
 
 	if ( replace_groups )
 		update.groups = co_await subscriptionGroups( db, false, active );
 	else if ( !subscriptions.empty() )
 		update.groups = co_await subscriptionGroups( db, false, active, std::move( subscriptions ) );
 
+
 	auto json { http::serializeJson( update ) };
 	if ( !json ) throw std::runtime_error { "Could not serialize download list event" };
 	auto payload { http::ValidatedJson::parse( std::move( *json ) ) };
 	if ( !payload ) throw std::runtime_error { "Invalid download list event" };
+
 
 	co_return http::SSEInitialEvent { std::move( update.type ), {}, std::move( *payload ) };
 }
@@ -623,21 +657,17 @@ runtime::Task< std::vector< DownloaderSessionStatusResponse > > sessionSnapshot(
 	db::DBContext& db,
 	std::optional< std::vector< DownloadSessionID > > ids )
 {
-	std::vector< DownloadSessionID > active;
-	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+	const auto active { co_await activeSessionIds() };
 
-	auto rows { ids ? co_await db::downloadSessionStatuses( db, std::move( *ids ) ) :
-	                  co_await db::downloadSessionStatus( db, true ) };
 
-	std::vector< DownloaderSessionStatusResponse > sessions;
-	sessions.reserve( rows.size() );
-	for ( auto& row : rows )
-	{
-		const bool running { std::ranges::binary_search( active, row.id ) };
-		sessions.push_back( sessionStatus( std::move( row ), running ) );
-	}
+	std::vector< db::DownloadSessionStatus > rows;
+	if ( ids )
+		rows = co_await db::downloadSessionStatuses( db, std::move( *ids ) );
+	else
+		rows = co_await db::downloadSessionStatus( db, true );
 
-	co_return sessions;
+
+	co_return sessionStatuses( std::move( rows ), active );
 }
 
 http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionStatusResponse > > > listDownloaderSessions(
@@ -647,17 +677,14 @@ http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionStatusResponse >
 	const auto* service { download_service.load() };
 	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
 
+
 	auto sessions { co_await db::downloadSessionStatus( db, query.value.show_subs.value_or( false ) ) };
 	const auto active { co_await service->activeSessions() };
-	std::vector< DownloaderSessionStatusResponse > result;
-	result.reserve( sessions.size() );
-	for ( auto& session : sessions )
-	{
-		const bool running { std::ranges::binary_search( active, session.id ) };
-		result.push_back( sessionStatus( std::move( session ), running ) );
-	}
 
-	co_return http::JsonResponse< std::vector< DownloaderSessionStatusResponse > > { std::move( result ) };
+
+	co_return http::JsonResponse< std::vector< DownloaderSessionStatusResponse > > {
+		sessionStatuses( std::move( sessions ), active )
+	};
 }
 
 static std::optional< http::JsonDocument > jsonDocument( std::optional< std::string > json )

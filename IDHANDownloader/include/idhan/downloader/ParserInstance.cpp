@@ -22,37 +22,47 @@ std::expected< JSModule, JSException > JSModule::load( JSValueHandle module )
 {
 	const auto& context { module.context() };
 
+
 	if ( !context ) return std::unexpected { JSException { "Module requires a context" } };
+
 
 	if ( JS_VALUE_GET_TAG( module.get() ) != JS_TAG_MODULE )
 	{
 		return std::unexpected { JSException::typeError( context, "Expected a compiled JavaScript module" ) };
 	}
 
+
 	auto* ctx { context.get() };
+
 
 	if ( JS_ResolveModule( ctx, module.get() ) < 0 )
 	{
 		return std::unexpected { JSException::take( context, "Failed to resolve module" ) };
 	}
 
+
 	JSValueHandle evaluation { context, JS_EvalFunction( ctx, module.dupValue() ) };
+
 
 	if ( evaluation.isException() )
 	{
 		return std::unexpected { JSException::take( context, "Failed to evaluate module" ) };
 	}
 
+
 	auto promise { JSPromise::tryFromValue( std::move( evaluation ) ) };
+
 
 	if ( promise )
 	{
 		const auto state { promise->state() };
 
+
 		if ( state == JS_PROMISE_PENDING )
 		{
 			return std::unexpected { JSException { "Asynchronous module initialization is unsupported" } };
 		}
+
 
 		if ( state == JS_PROMISE_REJECTED )
 		{
@@ -61,10 +71,13 @@ std::expected< JSModule, JSException > JSModule::load( JSValueHandle module )
 		}
 	}
 
+
 	auto* definition { static_cast< JSModuleDef* >( JS_VALUE_GET_PTR( module.get() ) ) };
 	auto namespace_e { JSObject::fromValue( JSValueHandle { context, JS_GetModuleNamespace( ctx, definition ) } ) };
 
+
 	if ( !namespace_e.has_value() ) return std::unexpected { std::move( namespace_e.error() ) };
+
 
 	return JSModule { std::move( module ), std::move( *namespace_e ) };
 }
@@ -73,11 +86,15 @@ std::expected< JSValueHandle, JSException > JSModule::getExport( const char* nam
 {
 	auto value_e { findExport( name ) };
 
+
 	if ( !value_e.has_value() ) return std::unexpected { std::move( value_e.error() ) };
+
 
 	auto& value { *value_e };
 
+
 	if ( value.isUndefined() ) return std::unexpected { JSException { "Missing module export" } };
+
 
 	return std::move( value );
 }
@@ -97,10 +114,12 @@ static simdjson::dom::element parseExport(
 	const auto json { idhan::js::requireJS( value.stringifyJson() ) };
 	if ( !json.isString() ) throw std::runtime_error( std::string { "Failed to serialize " } + description );
 
+
 	const auto text { idhan::js::requireJS( json.toString() ) };
 	simdjson::dom::element root {};
 	const auto error { parser.parse( text ).get( root ) };
 	if ( error ) throw std::runtime_error( simdjson::error_message( error ) );
+
 
 	return root;
 }
@@ -112,12 +131,15 @@ std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance
 	auto console_e { idhan::js::installConsole( m_runtime, parser_name ) };
 	if ( !console_e ) return std::unexpected { std::move( console_e.error() ) };
 
+
 	spdlog::trace( "Loading parser bytecode for {}", script.filename() );
 	const auto bytecode { script.bytecode() };
+
 
 	idhan::js::JSValueHandle ret {
 		m_runtime, JS_ReadObject( m_runtime->context(), bytecode.data(), bytecode.size(), JS_READ_OBJ_BYTECODE )
 	};
+
 
 	if ( ret.isException() )
 	{
@@ -125,6 +147,7 @@ std::expected< idhan::js::JSValueHandle, idhan::js::JSException > ParserInstance
 			idhan::js::JSException::take( m_runtime->sharedContext(), "Failed to load compiled parser bytecode" )
 		};
 	}
+
 
 	return ret;
 }
@@ -137,39 +160,44 @@ ParserInstance::ParserInstance(
   m_module( idhan::js::requireJS( loadBytecode( script ).and_then( idhan::js::JSModule::load ) ) )
 {}
 
-ParserManifest ParserInstance::manifest()
+std::optional< ParserManifest > ParserInstance::manifest() const
 {
-	auto parser_class_value { idhan::js::requireJS( m_module.getExport( "default" ) ) };
+	auto exported { idhan::js::requireJS( m_module.findExport( "default" ) ) };
+	if ( exported.isNullish() ) return std::nullopt;
 
-	if ( !parser_class_value.isFunction() )
+
+	const auto parser_class { idhan::js::requireJS( idhan::js::JSObject::fromValue( std::move( exported ) ) ) };
+	const auto metadata { idhan::js::requireJS( parser_class.getProperty( "metadata" ) ) };
+	if ( metadata.isNullish() ) return std::nullopt;
+
+
+	if ( !parser_class.isFunction() )
 	{
 		throw std::runtime_error( "Expected a default-exported parser class" );
 	}
 
-	const auto parser_class { idhan::js::requireJS( idhan::js::JSFunc::fromValue( std::move( parser_class_value ) ) ) };
-	const auto metadata { idhan::js::requireJS( parser_class.getProperty( "metadata" ) ) };
-
-	if ( metadata.isNullish() )
-	{
-		throw std::runtime_error( "Parser manifest is missing: expected default.metadata" );
-	}
 
 	if ( !metadata.isObject() || idhan::js::requireJS( metadata.isArray() ) )
 	{
 		throw std::runtime_error( "Parser manifest must be an object" );
 	}
 
+
 	simdjson::dom::parser parser {};
 	return ParserManifest { parseExport( metadata, parser, "parser manifest" ) };
 }
 
-std::vector< URLClass > ParserInstance::urlClasses() const
+std::optional< std::vector< URLClass > > ParserInstance::urlClasses() const
 {
-	const auto classes { idhan::js::requireJS( m_module.getExport( "urlClasses" ) ) };
+	const auto classes { idhan::js::requireJS( m_module.findExport( "urlClasses" ) ) };
+	if ( classes.isNullish() ) return std::nullopt;
+
+
 	if ( !idhan::js::requireJS( classes.isArray() ) )
 	{
 		throw std::runtime_error( "urlClasses export must be an array" );
 	}
+
 
 	simdjson::dom::parser parser {};
 	const auto root { parseExport( classes, parser, "URL classes" ) };
@@ -179,31 +207,15 @@ std::vector< URLClass > ParserInstance::urlClasses() const
 		throw std::runtime_error( "URL classes must be an array" );
 	}
 
+
 	std::vector< URLClass > result {};
 	for ( const auto value : values )
 	{
 		result.emplace_back( value );
 	}
 
+
 	return result;
-}
-
-bool ParserInstance::hasManifest() const
-{
-	auto parser_class_value { idhan::js::requireJS( m_module.findExport( "default" ) ) };
-	if ( parser_class_value.isNullish() ) return false;
-
-	const auto parser_class {
-		idhan::js::requireJS( idhan::js::JSObject::fromValue( std::move( parser_class_value ) ) )
-	};
-	const auto metadata { idhan::js::requireJS( parser_class.getProperty( "metadata" ) ) };
-	return !metadata.isNullish();
-}
-
-bool ParserInstance::hasUrlClass() const
-{
-	const auto urlClasses { idhan::js::requireJS( m_module.findExport( "urlClasses" ) ) };
-	return !urlClasses.isNullish();
 }
 
 std::expected< idhan::js::JSFunc, idhan::js::JSException > ParserInstance::parserClass() const

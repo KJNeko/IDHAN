@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -164,6 +163,32 @@ struct NetworkContext::Transfer
 	  hostname( std::move( host ) ),
 	  response { .url = std::move( url ) }
 	{}
+
+	[[nodiscard]] bool prepareHeaders( const Request& request )
+	{
+		for ( const auto& [ name, value ] : request.headers )
+		{
+			if ( equalsIgnoreCase( name, "User-Agent" ) )
+			{
+				user_agent = value;
+				continue;
+			}
+
+
+			// A semicolon tells curl to send an empty field instead of suppressing it.
+			const auto line { value.empty() ? name + ";" : name + ": " + value };
+			if ( !appendHeaderLine( headers, line ) ) return false;
+		}
+
+
+		if ( !sendsBody( method ) ) return true;
+
+		// Suppress curl's default headers unless the caller supplied them.
+		if ( !request.hasHeader( "Content-Type" ) && !appendHeaderLine( headers, "Content-Type:" ) ) return false;
+		if ( !request.hasHeader( "Expect" ) && !appendHeaderLine( headers, "Expect:" ) ) return false;
+
+		return true;
+	}
 
 	// Decide before publishing headers. A retry must never expose its intermediate body.
 	[[nodiscard]] std::optional< std::chrono::milliseconds > retryDelay()
@@ -1249,11 +1274,6 @@ void NetworkContext::shutdown()
 	runOnLoop( [ this ] { close( CURLE_ABORTED_BY_CALLBACK ); } );
 }
 
-folly::coro::Task< std::expected< NetworkContext::Response, std::string > > NetworkContext::get( std::string url )
-{
-	return request( Request { .url = std::move( url ) } );
-}
-
 static std::int64_t unixSeconds()
 {
 	return std::chrono::floor< std::chrono::seconds >( std::chrono::system_clock::now() ).time_since_epoch().count();
@@ -1321,6 +1341,7 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto& token { co_await folly::coro::co_current_cancellation_token };
 	if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
 
+
 	const auto parsed_e { ada::parse< ada::url_aggregator >( request.url ) };
 	if ( !parsed_e.has_value() ) co_return std::unexpected { std::string { "Invalid request URL" } };
 
@@ -1328,11 +1349,14 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto hostname { downloader::normalizeHostname( parsed.get_hostname() ) };
 	if ( hostname.empty() ) co_return std::unexpected { std::string { "Request URL has no hostname" } };
 
+
 	const auto referer_count { std::ranges::count_if(
 		request.headers, []( const auto& header ) { return equalsIgnoreCase( header.first, "Referer" ); } ) };
 	if ( referer_count > 1 ) co_return std::unexpected { std::string { "Multiple Referer headers" } };
 
+
 	appendBrowserCookies( request, parsed );
+
 
 	const auto transfer {
 		std::make_shared< Transfer >( m_bandwidth, std::string { parsed.get_href() }, std::string { hostname } )
@@ -1340,28 +1364,12 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	transfer->method = std::move( request.method );
 	transfer->body = std::move( request.body );
 	transfer->preserve_user_agent = request.preserve_user_agent;
-	std::vector< std::string > header_lines {};
-	for ( const auto& [ name, value ] : request.headers )
-	{
-		if ( equalsIgnoreCase( name, "User-Agent" ) )
-		{
-			transfer->user_agent = value;
-			continue;
-		}
 
-		header_lines.push_back( name + ( value.empty() ? ";" : ": " + value ) );
+	if ( !transfer->prepareHeaders( request ) )
+	{
+		co_return std::unexpected { std::string { "Cannot allocate request headers" } };
 	}
 
-	if ( sendsBody( transfer->method ) && !request.hasHeader( "Content-Type" ) )
-		header_lines.emplace_back( "Content-Type:" );
-
-	if ( sendsBody( transfer->method ) && !request.hasHeader( "Expect" ) ) header_lines.emplace_back( "Expect:" );
-
-	for ( const auto& line : header_lines )
-	{
-		if ( !appendHeaderLine( transfer->headers, line ) )
-			co_return std::unexpected { std::string { "Cannot allocate request headers" } };
-	}
 
 	const auto context { shared_from_this() };
 	const std::weak_ptr< NetworkContext > weak_context { context };
@@ -1376,6 +1384,7 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 		owner->loop()->runInEventBaseThreadAlwaysEnqueue( [ self = owner.get(), active ] { self->cancel( active ); } );
 	};
 
+
 	static std::atomic_uint64_t next_request_id {};
 	transfer->request_id = std::to_string( ++next_request_id );
 	if ( request.progress )
@@ -1386,9 +1395,11 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 		transfer->report( "item.request.started" );
 	}
 
+
 	loop()->runInEventBaseThreadAlwaysEnqueue( [ this, transfer ] { enqueue( transfer ); } );
 	const folly::CancellationCallback cancellation { token, [ body = transfer->response.body ] { body->cancel(); } };
 	co_await transfer->headers_ready;
+
 
 	if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
 
@@ -1397,8 +1408,10 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	if ( transfer->header_result != CURLE_OK )
 		co_return std::unexpected { std::string { curl_easy_strerror( transfer->header_result ) } };
 
+
 	auto& response { transfer->response };
 	co_await keepResponseCookies( request, parsed, response.headers );
+
 
 	co_return Response {
 		.status = response.status,
@@ -1414,26 +1427,10 @@ NetworkContext::~NetworkContext()
 	shutdown();
 }
 
-static std::mutex global_ctx_mutex;
-static std::shared_ptr< NetworkContext > global_ctx;
-
-void deinit()
-{
-	std::shared_ptr< NetworkContext > context;
-	{
-		const std::lock_guard lock { global_ctx_mutex };
-		context = std::exchange( global_ctx, nullptr );
-	}
-
-	if ( context ) context->shutdown();
-}
-
 std::shared_ptr< NetworkContext > ctx()
 {
-	const std::lock_guard lock { global_ctx_mutex };
-	if ( !global_ctx ) global_ctx = std::make_shared< NetworkContext >();
-
-	return global_ctx;
+	static const auto context { std::make_shared< NetworkContext >() };
+	return context;
 }
 
 } // namespace idhan::network

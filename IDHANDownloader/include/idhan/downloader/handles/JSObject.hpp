@@ -45,7 +45,6 @@ class JSObject : public JSValueHandle
 	[[nodiscard]] std::expected< JSValueHandle, JSException > getPrototype() const;
 	[[nodiscard]] std::expected< JSMethod, JSException > getMethod( JSAtom atom ) const;
 	[[nodiscard]] std::expected< JSMethod, JSException > getMethod( const char* name ) const;
-	std::expected< void, JSException > setProperty( const char* name, const JSValueHandle& value ) const;
 	std::expected< void, JSException > defineProperty(
 		JSAtom atom,
 		const JSValueHandle& value,

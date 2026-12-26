@@ -419,15 +419,18 @@ class ServerParserHost final : public ParserHost
 		co_return ( co_await inspectUrlImport( m_db, url ) ).lookup;
 	}
 
-	folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& job ) override
+	folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( UrlImport job ) override
 	{
 		if ( job.required_referer ) co_await rememberReferer( job.request.url, *job.required_referer );
 
+
 		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( job.request.url ) ) )
 		{
-			if ( co_await reuseUrlImport( job.request.url, job.metadata, importPostTime( job.metadata ) ) )
+			const auto posted_at { importPostTime( job.metadata ) };
+			if ( co_await reuseUrlImport( job.request.url, job.metadata, posted_at ) )
 				co_return QueuedImport::settled( { .state = ImportState::completed } );
 		}
+
 
 		Json::Value headers { Json::arrayValue };
 		for ( const auto& [ name, value ] : job.request.headers )
@@ -438,11 +441,14 @@ class ServerParserHost final : public ParserHost
 			headers.append( std::move( header ) );
 		}
 
+
 		Json::Value stored { Json::objectValue };
 		stored[ "headers" ] = std::move( headers );
-		stored[ "filename" ] = job.filename;
-		stored[ "metadata" ] = job.metadata;
-		co_return co_await m_queue_import( job.request.url, m_inherited_tags, std::move( stored ) );
+		stored[ "filename" ] = std::move( job.filename );
+		stored[ "metadata" ] = std::move( job.metadata );
+
+
+		co_return co_await m_queue_import( std::move( job.request.url ), m_inherited_tags, std::move( stored ) );
 	}
 
 	folly::coro::Task< bool > reuseUrlImport(

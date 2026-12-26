@@ -158,7 +158,6 @@ RUN --mount=type=cache,target=/root/.ccache,id=idhan-ccache-v1 \
     -DBUILD_HYDRUS_IMPORTER=OFF \
     -DBUILD_IDHAN_DOCS=OFF \
     -DBUILD_IDHAN_DOWNLOADER=ON \
-    -DBUILD_IDHAN_DOWNLOADER_TESTER=OFF \
     -DIDHAN_DOWNLOADER_PREBUILT_DIR=/build/parser-bundles \
     -DBUILD_IDHAN_CLIENT=OFF \
     -DBUILD_IDHAN_TOOLS=OFF \

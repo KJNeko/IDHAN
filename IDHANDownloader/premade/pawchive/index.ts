@@ -6,13 +6,22 @@ import {CreatorParams, PostParams} from "./routes.js";
 
 export {urlClasses} from "./routes.js";
 
+function creatorPath({service, creator}: CreatorParams): string {
+	if (service === "" || creator === "") throw new Error("Service and creator ID must not be empty");
+
+
+	return `/${encodeURIComponent(service)}/user/${encodeURIComponent(creator)}`;
+}
+
 function mediaLocation(source: URL, configuredOrigin: string): URL {
 	const defaultOrigin = source.hostname === "pawchive.pw" ? "https://file.pawchive.pw" : source.origin;
 	const mediaOrigin = new URL(configuredOrigin === "" ? defaultOrigin : configuredOrigin);
 
+
 	if (mediaOrigin.protocol !== "https:" && mediaOrigin.protocol !== "http:") {
 		throw new Error("Media origin must use HTTP(S)");
 	}
+
 
 	return mediaOrigin;
 }
@@ -54,11 +63,10 @@ export default class Pawchive {
 		session: Session
 	): Promise<void> {
 		const site = new URL(input.domain);
-		const {service, creator} = input.params;
-		if (service === "" || creator === "") throw new Error("Service and creator ID must not be empty");
-
-		const path = `/${encodeURIComponent(service)}/user/${encodeURIComponent(creator)}`;
+		const path = creatorPath(input.params);
 		const source = new URL(path, site);
+
+
 		const pages = new Set<string>();
 		for (let offset = 0; ; offset += PAGE_SIZE) {
 			const posts = await fetchCreatorPage(source, offset);
@@ -66,6 +74,7 @@ export default class Pawchive {
 			const signature = JSON.stringify(postIds);
 			if (pages.has(signature)) throw new Error(`Pawchive repeated a page at offset ${offset}`);
 			pages.add(signature);
+
 
 			for (const id of postIds) {
 				const postUrl = new URL(`${path}/post/${encodeURIComponent(id)}`, site);
@@ -81,17 +90,16 @@ export default class Pawchive {
 		session: Session
 	): Promise<void> {
 		const {service, creator, id} = input.params;
-		if (service === "" || creator === "") throw new Error("Service and creator ID must not be empty");
+		const path = creatorPath(input.params);
 		if (id === "") throw new Error("Post ID must not be empty");
 
-		const source = new URL(
-			`/${encodeURIComponent(service)}/user/${encodeURIComponent(creator)}/post/${encodeURIComponent(id)}`,
-			input.domain
-		);
+
+		const source = new URL(`${path}/post/${encodeURIComponent(id)}`, input.domain);
 		const found = await fetchPost(source);
 		const files = found.file ? [found.file] : [];
 		if (this.importAttachments) files.push(...found.attachments ?? []);
 		if (!files.length) return;
+
 
 		const origin = mediaLocation(source, this.mediaOrigin);
 		const metadata = {
@@ -100,6 +108,7 @@ export default class Pawchive {
 			tags: {pawchive: [`service:${service}`, `creator:${creator}`]},
 			recommendedSubscriptions: [{generator: "creator", params: {service, creator}}],
 		};
+
 
 		const failures: unknown[] = [];
 		for (const file of files) {
@@ -111,6 +120,8 @@ export default class Pawchive {
 				failures.push(error);
 			}
 		}
+
+
 		if (failures.length > 0) {
 			throw new AggregateError(failures, `Pawchive post ${id} failed to queue ${failures.length} imports. ${String(failures[0])}`);
 		}

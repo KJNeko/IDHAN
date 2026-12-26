@@ -621,7 +621,6 @@ void ServerDownloadSessions::schedule(
 	{
 		auto session { std::make_shared< Session >(
 			m_downloader,
-			UnmatchedURL::return_unhandled,
 			[ stats = m_stats, id ]( std::string_view, Json::Value data )
 			{ stats->updateSession( id, std::move( data ) ); } ) };
 		ActiveSession started { std::move( session ), subscription, subscription_check, std::move( subscription_run ) };

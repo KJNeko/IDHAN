@@ -7,11 +7,9 @@ import {collectHttpUrls} from "../packages/sdk/urls.js";
 
 export {urlClasses} from "./routes.js";
 
-const parserId = "hyshare";
-
 @parser(
 	{
-		id: parserId,
+		id: "hyshare",
 		version: 1,
 	}
 )
@@ -26,6 +24,7 @@ export default class HyShare {
 		const {id} = input.params;
 		if (id === "") throw new Error("Gallery ID must not be empty");
 
+
 		const {hashes, base} = await fetchGallery(input.domain, id);
 		for (const hash of hashes) {
 			await session.queueFollow(new URL(`/view/${hash}`, base));
@@ -36,23 +35,29 @@ export default class HyShare {
 	async discover(input: DiscoveryInput): Promise<DiscoveryResult | null> {
 		const candidate = new URL(input.url);
 
+
 		if (candidate.protocol !== "http:" && candidate.protocol !== "https:") {
 			return null;
 		}
 
+
 		const response = await fetch(new URL("/", candidate));
+
 
 		if (!response.ok) {
 			await response.body?.cancel();
 			return null;
 		}
 
+
 		const footerLinkPattern = /href\s*=\s*["']https:\/\/github\.com\/floogulinc\/hyshare\/?["']/i;
+
 
 		const html = await response.text();
 		if (!footerLinkPattern.test(html)) {
 			return null;
 		}
+
 
 		return {origin: candidate.origin};
 	}
@@ -68,6 +73,7 @@ export default class HyShare {
 		const knownUrls = (found.detailed_known_urls ?? []).map(entry => entry.normalised_url);
 		const tagsByService = found.tag_services_to_tags ?? {};
 		const tags = Object.values(tagsByService).flat();
+
 
 		console.log(`Importing file ${found.hash}`);
 		await session.import(

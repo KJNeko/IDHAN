@@ -58,14 +58,22 @@ try
 	     || url.get_pathname() != expected.get_pathname() )
 		return std::nullopt;
 
-	ada::url_search_params params { url.get_search() };
-	const auto codes { params.get_all( "code" ) };
-	const auto states { params.get_all( "state" ) };
-	if ( codes.size() != 1 || codes.front().empty() || params.has( "error" )
-	     || ( !state.empty() && ( states.size() != 1 || states.front() != state ) ) )
-		return std::nullopt;
 
-	if ( !isVisibleAscii( codes.front() ) ) return std::nullopt;
+	ada::url_search_params params { url.get_search() };
+	if ( params.has( "error" ) ) return std::nullopt;
+
+
+	if ( !state.empty() )
+	{
+		const auto states { params.get_all( "state" ) };
+		if ( states.size() != 1 || states.front() != state ) return std::nullopt;
+	}
+
+
+	const auto codes { params.get_all( "code" ) };
+	if ( codes.size() != 1 || codes.front().empty() || !isVisibleAscii( codes.front() ) ) return std::nullopt;
+
+
 	return std::string { codes.front() };
 }
 catch ( const std::invalid_argument& )

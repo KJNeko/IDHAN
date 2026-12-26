@@ -23,6 +23,15 @@ BrowserCookies::BrowserCookies(
   origin( std::move( origin ) )
 {}
 
+static bool matchesCookiePath( const std::string_view path, const std::string_view cookie_path )
+{
+	if ( !cookie_path.starts_with( '/' ) || !path.starts_with( cookie_path ) ) return false;
+	if ( path == cookie_path || cookie_path.ends_with( '/' ) ) return true;
+
+
+	return path[ cookie_path.size() ] == '/';
+}
+
 std::string BrowserCookies::header( const std::string_view path, const std::int64_t now ) const
 {
 	const std::lock_guard lock { m_mutex };
@@ -32,13 +41,9 @@ std::string BrowserCookies::header( const std::string_view path, const std::int6
 		if ( cookie.expires && *cookie.expires <= now ) continue;
 		if ( !network::isHeaderToken( cookie.name ) || !network::isCookieValue( cookie.value ) ) continue;
 
-		const bool path_prefix { cookie.path.starts_with( '/' ) && path.starts_with( cookie.path ) };
-		const bool path_matches {
-			path_prefix
-			&& ( path.size() == cookie.path.size() || cookie.path.ends_with( '/' )
-			     || path[ cookie.path.size() ] == '/' )
-		};
-		if ( !path_matches ) continue;
+
+		if ( !matchesCookiePath( path, cookie.path ) ) continue;
+
 
 		if ( !value.empty() ) value += "; ";
 		value += cookie.name + "=" + cookie.value;
@@ -58,6 +63,7 @@ std::vector< BrowserCookieUpdate > BrowserCookies::apply( std::vector< BrowserCo
 			{ return cookie.name == update.name && cookie.domain == update.domain && cookie.path == update.path; } ) };
 		const bool found { existing != m_entries.end() };
 
+
 		if ( !update.value )
 		{
 			if ( found ) m_entries.erase( existing );
@@ -65,9 +71,11 @@ std::vector< BrowserCookieUpdate > BrowserCookies::apply( std::vector< BrowserCo
 			continue;
 		}
 
+
 		const bool unchanged { found && existing->value == *update.value && existing->host_only == update.host_only
 			                   && existing->expires == update.expires };
 		if ( unchanged ) continue;
+
 
 		BrowserCookie cookie {
 			update.name, *update.value, update.domain, update.path, update.host_only, update.expires
@@ -76,6 +84,7 @@ std::vector< BrowserCookieUpdate > BrowserCookies::apply( std::vector< BrowserCo
 			*existing = std::move( cookie );
 		else
 			m_entries.push_back( std::move( cookie ) );
+
 
 		changed.push_back( std::move( update ) );
 	}
@@ -86,6 +95,7 @@ static std::string defaultCookiePath( const std::string_view request_path )
 {
 	const auto last_slash { request_path.rfind( '/' ) };
 	if ( !request_path.starts_with( '/' ) || last_slash == 0 ) return "/";
+
 
 	return std::string { request_path.substr( 0, last_slash ) };
 }
@@ -103,23 +113,27 @@ std::optional< std::string > normalizeCookieDomain( const std::string_view domai
 	const bool unbracketed_port { domain.contains( ':' ) && !bracketed_address };
 	if ( malformed_dots || forbidden_characters || unbracketed_port ) return std::nullopt;
 
+
 	const auto parsed { tryParseHttpUrl( "https://" + std::string { domain } ) };
 	if ( !parsed || parsed->get_hostname().empty() ) return std::nullopt;
+
 
 	return std::string { normalizeHostname( parsed->get_hostname() ) };
 }
 
 static std::optional< std::int64_t > parseMaxAge( const std::string_view text, const std::int64_t now )
 {
-	const bool numeric { !text.empty() && ( text.front() == '-' || ( text.front() >= '0' && text.front() <= '9' ) ) };
-	if ( !numeric ) return std::nullopt;
+	if ( text.empty() ) return std::nullopt;
+
 
 	std::int64_t seconds {};
 	const auto [ end, error ] { std::from_chars( text.data(), text.data() + text.size(), seconds ) };
 	if ( error == std::errc::result_out_of_range ) return text.front() == '-' ? now : latest_cookie_expiry;
 	if ( error != std::errc {} || end != text.data() + text.size() ) return std::nullopt;
 
+
 	if ( seconds <= 0 ) return now;
+
 
 	return seconds >= latest_cookie_expiry - now ? latest_cookie_expiry : now + seconds;
 }
@@ -134,9 +148,11 @@ std::optional< BrowserCookieUpdate > parseSetCookie(
 	const auto separator { pair.find( '=' ) };
 	if ( separator == std::string_view::npos ) return std::nullopt;
 
+
 	const auto name { network::trimHttpWhitespace( pair.substr( 0, separator ) ) };
 	const auto value { network::trimHttpWhitespace( pair.substr( separator + 1 ) ) };
 	if ( !network::isHeaderToken( name ) || !network::isCookieValue( value ) ) return std::nullopt;
+
 
 	const std::string request_host { normalizeHostname( url.get_hostname() ) };
 	BrowserCookieUpdate update {
@@ -147,6 +163,7 @@ std::optional< BrowserCookieUpdate > parseSetCookie(
 		.host_only = true,
 		.expires = std::nullopt
 	};
+
 
 	std::optional< std::int64_t > max_age;
 	std::optional< std::int64_t > expires;
@@ -161,6 +178,7 @@ std::optional< BrowserCookieUpdate > parseSetCookie(
 				std::string_view {} :
 				network::trimHttpWhitespace( attribute.substr( equals + 1 ) )
 		};
+
 
 		if ( network::equalsIgnoreCase( key, "Max-Age" ) )
 		{
@@ -179,8 +197,10 @@ std::optional< BrowserCookieUpdate > parseSetCookie(
 			if ( domain.ends_with( '.' ) ) domain.remove_suffix( 1 );
 			if ( domain.empty() ) continue;
 
+
 			auto normalized { normalizeCookieDomain( domain ) };
 			if ( !normalized ) return std::nullopt;
+
 
 			update.domain = std::move( *normalized );
 			update.host_only = false;
@@ -190,6 +210,7 @@ std::optional< BrowserCookieUpdate > parseSetCookie(
 			if ( network::isCookiePath( argument ) ) update.path = std::string { argument };
 		}
 	}
+
 
 	if ( !update.host_only )
 	{
@@ -201,8 +222,10 @@ std::optional< BrowserCookieUpdate > parseSetCookie(
 		if ( !same_host && !parent_domain ) return std::nullopt;
 	}
 
+
 	update.expires = max_age ? max_age : expires;
 	if ( update.expires && *update.expires <= now ) update.value.reset();
+
 
 	return update;
 }

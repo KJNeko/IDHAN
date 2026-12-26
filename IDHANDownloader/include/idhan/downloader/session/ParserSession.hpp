@@ -1,6 +1,7 @@
 #pragma once
 
 #include <folly/coro/Task.h>
+#include <json/json.h>
 
 #include <ada.h>
 #include <cstdint>
@@ -14,16 +15,12 @@
 #include "idhan/downloader/bindings/reflect/Method.hpp"
 #include "idhan/downloader/handles/JSObject.hpp"
 
-namespace idhan::js
-{
-class ImportableFile;
-}
-
 namespace idhan::downloader
 {
 
 class ParserHost;
 class ParserSite;
+struct UrlImport;
 
 struct DeadSubscriptionSignal
 {
@@ -58,9 +55,7 @@ class ParserSession
 		std::string_view url,
 		std::optional< std::string > referer,
 		const js::JSValueHandle& headers = {} ) const;
-	[[nodiscard]] network::NetworkContext::Request requestFor(
-		const js::JSObject& options,
-		std::optional< std::string > referer ) const;
+	[[nodiscard]] UrlImport urlImport( js::JSValueHandle file, std::string name, Json::Value metadata ) const;
 
   public:
 

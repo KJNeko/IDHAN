@@ -879,7 +879,7 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 	}
 
 	const bool can_parse { match && match->match.generator.has_value() };
-	const std::string_view match_name { match ? std::string_view { match->match.url_class } : "unknown url" };
+	const std::string_view match_name { match ? std::string_view { match->match.identity.url_class } : "unknown url" };
 
 	simdjson::builder::string_builder builder;
 	builder.start_object();

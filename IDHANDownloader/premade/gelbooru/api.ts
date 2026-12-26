@@ -17,6 +17,7 @@ function credentials(context: DomainContext): Credentials {
 		throw "Gelbooru requires the apiKey and userID secrets.";
 	}
 
+
 	return {apiKey, userId: userID};
 }
 
@@ -50,14 +51,17 @@ async function fetchJson(url: URL, description: string) {
 		throw new Error(`${description} returned an empty body. Check the API key and user ID.`);
 	}
 
+
 	const body: unknown = JSON.parse(text);
 	if (body === null) return [];
 	if (Array.isArray(body)) return body;
+
 
 	const envelope = envelopeSchema.parse(body);
 	if (envelope.success === false || envelope.error != null) {
 		throw new Error(`${description} reported an API error`);
 	}
+
 
 	return envelope;
 }
@@ -85,15 +89,10 @@ export class GelbooruApi {
 
 	async fetchAnnotations(postId: string) {
 		// Notes are only available as XML.
-		const url = new URL("/index.php", this.site);
-		url.search = new URLSearchParams({
-			page: "dapi",
-			s: "note",
-			q: "index",
+		const url = this.apiUrl("note", {
 			post_id: postId,
-			api_key: this.auth.apiKey,
-			user_id: this.auth.userId,
-		}).toString();
+		});
+
 
 		const response = await fetch(url);
 		if (!response.ok) {
@@ -111,57 +110,59 @@ export class GelbooruApi {
 			query = `${tags} id:<${before}`.trim();
 		}
 
-		const url = new URL("/index.php", this.site);
-		url.search = new URLSearchParams({
-			page: "dapi",
-			s: "post",
-			q: "index",
+
+		const url = this.apiUrl("post", {
 			json: "1",
 			tags: query,
 			limit: String(POST_PAGE_SIZE),
 			pid: "0",
-			api_key: this.auth.apiKey,
-			user_id: this.auth.userId,
-		}).toString();
+		});
+
 
 		return fetchPosts(url);
 	}
 
 	async fetchPost(id: string): Promise<Post> {
-		const url = new URL("/index.php", this.site);
-		url.search = new URLSearchParams({
-			page: "dapi",
-			s: "post",
-			q: "index",
+		const url = this.apiUrl("post", {
 			json: "1",
 			id,
-			api_key: this.auth.apiKey,
-			user_id: this.auth.userId,
-		}).toString();
+		});
+
 
 		const [post] = await fetchPosts(url);
 		if (!post) throw new Error(`Gelbooru has no post ${id}`);
 		if (post.id !== id) throw new Error(`Gelbooru returned an unexpected post for ${id}`);
 
+
 		return post;
 	}
 
 	async fetchTags(names: readonly string[]): Promise<Tag[]> {
-		const url = new URL("/index.php", this.site);
-		url.search = new URLSearchParams({
-			page: "dapi",
-			s: "tag",
-			q: "index",
+		const url = this.apiUrl("tag", {
 			json: "1",
 			names: names.join(" "),
 			limit: String(TAG_BATCH_SIZE),
-			api_key: this.auth.apiKey,
-			user_id: this.auth.userId,
-		}).toString();
+		});
+
 
 		const body = await fetchJson(url, "Gelbooru tag API");
 		const tags = Array.isArray(body) ? body : asList(body.tag);
 		return z.array(tagSchema).parse(tags);
+	}
+
+	private apiUrl(section: "note" | "post" | "tag", parameters: Record<string, string>): URL {
+		const url = new URL("/index.php", this.site);
+		url.search = new URLSearchParams({
+			page: "dapi",
+			s: section,
+			q: "index",
+			...parameters,
+			api_key: this.auth.apiKey,
+			user_id: this.auth.userId,
+		}).toString();
+
+
+		return url;
 	}
 }
 
@@ -173,16 +174,19 @@ export function postTimestamp(post: Post): number | undefined {
 	const match = rubyDate.exec(post.created_at);
 	let date = post.created_at;
 
+
 	if (match !== null) {
 		const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 		const [, monthName, day, time, hours, minutes, year] = match;
 		const month = months.indexOf(monthName!);
 		if (month === -1) throw new Error("Invalid month in post.created_at");
 
+
 		const monthNumber = String(month + 1).padStart(2, "0");
 		const dayNumber = day!.padStart(2, "0");
 		date = `${year}-${monthNumber}-${dayNumber}T${time}${hours}:${minutes}`;
 	}
+
 
 	const milliseconds = Date.parse(date);
 	if (!Number.isFinite(milliseconds)) throw new Error("Invalid publication date");

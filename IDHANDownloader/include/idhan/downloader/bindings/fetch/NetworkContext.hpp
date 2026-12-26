@@ -87,7 +87,6 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	NetworkContext( const NetworkContext& ) = delete;
 	NetworkContext& operator=( const NetworkContext& ) = delete;
 
-	folly::coro::Task< std::expected< Response, std::string > > get( std::string url );
 	folly::coro::Task< std::expected< Response, std::string > > request( Request request );
 
 	void setBandwidthObserver( BandwidthObserver observer );
@@ -149,7 +148,6 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	folly::ScopedEventBaseThread m_event_base { "DownloaderCurl" };
 };
 
-void deinit();
 std::shared_ptr< NetworkContext > ctx();
 
 } // namespace idhan::network

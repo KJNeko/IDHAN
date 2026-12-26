@@ -74,9 +74,6 @@ jobs:
             -DBUILD_IDHAN_TOOLS=OFF \
             -DBUILD_IDHAN_CLIENT=ON \
             -DBUILD_HYDRUS_IMPORTER=ON \
-            -DBUILD_IDHAN_DOWNLOADER_TESTER=OFF \
-            -DBUILD_IDHAN_QUICKJS_TESTER=OFF \
-            -DBUILD_IDHAN_DOWNLOADER_SPECS=OFF \
             -DBUILD_PTR_CORE_TESTS=ON \
             -DIDHAN_PACKAGE_HYDRUS_IMPORTER=ON \
             -DQT_DEPLOY_USE_PATCHELF=ON \
@@ -184,9 +181,6 @@ jobs:
             -DBUILD_IDHAN_TOOLS=OFF \
             -DBUILD_IDHAN_CLIENT=ON \
             -DBUILD_HYDRUS_IMPORTER=ON \
-            -DBUILD_IDHAN_DOWNLOADER_TESTER=OFF \
-            -DBUILD_IDHAN_QUICKJS_TESTER=OFF \
-            -DBUILD_IDHAN_DOWNLOADER_SPECS=OFF \
             -DBUILD_PTR_CORE_TESTS=ON \
             -DIDHAN_PACKAGE_HYDRUS_IMPORTER=ON
           cmake --build build/importer-windows --target HydrusImporter PTRCoreTests --parallel "$(nproc)"

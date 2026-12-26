@@ -96,7 +96,7 @@ TabWidth: 4
 UseTab: AlignWithSpaces
 IndentWrappedFunctionNames: true
 InsertBraces: false
-MaxEmptyLinesToKeep: 1
+MaxEmptyLinesToKeep: 2
 NamespaceIndentation: None
 PPIndentWidth: 2
 PackConstructorInitializers: CurrentLine

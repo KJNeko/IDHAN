@@ -20,19 +20,15 @@
 class ParserScript;
 struct RegisteredParser;
 
-class ParserInfo
+struct ParserInfo
 {
-  public:
-
 	std::shared_ptr< const RegisteredParser > registered;
 	URLMatch match;
 };
 
 struct RegisteredParser
 {
-	std::string id;
 	std::shared_ptr< ParserScript > script;
-	bool supports_discovery {};
 	ParserManifest manifest;
 };
 
@@ -60,6 +56,7 @@ class ParserRegistry
 	std::map< std::string, std::set< std::string > > m_learned_hosts;
 	mutable std::mutex m_url_mutex;
 
+	void loadBundle( const std::filesystem::path& path );
 	void addParser( RegisteredParser parser );
 	void addUrlClass( URLClass url_class );
 	[[nodiscard]] std::vector< URLClass >::iterator findUrlClass( std::string_view id );
@@ -83,7 +80,6 @@ class ParserRegistry
 		std::string_view url_class );
 	[[nodiscard]] std::vector< std::shared_ptr< const RegisteredParser > > discoveryParsers() const;
 	[[nodiscard]] idhan::network::HostLanes hostLanes() const;
-	std::optional< ParserInfo > tryParseUrl( const std::string& url );
 	std::optional< ParserInfo > tryParseUrl( const ada::url_aggregator& url );
 	std::optional< URLMatch > matchClass( const ada::url_aggregator& url, std::string_view class_id );
 	[[nodiscard]] idhan::downloader::URLIdentity identify( const ada::url_aggregator& url );

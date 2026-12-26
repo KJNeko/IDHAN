@@ -43,6 +43,7 @@ export function parameter<const Options extends ParameterOptions>(options: Optio
 			throw new Error('@parameter requires a public instance field with a string name');
 		}
 
+
 		const name = context.name;
 		context.addInitializer(function () {
 			let fields = parameterFields.get(this);
@@ -61,9 +62,11 @@ function describeParameters(Params: new () => object): ParameterDefinitions {
 	const fields = parameterFields.get(instance);
 	const definitions: Record<string, ParameterDefinition> = Object.create(null);
 
+
 	for (const name of Object.keys(instance)) {
 		if (!fields?.has(name)) throw new Error(`Missing @parameter on ${Params.name}.${name}`);
 	}
+
 
 	for (const [name, field] of fields ?? []) {
 		const value: unknown = Reflect.get(instance, name);
@@ -78,6 +81,7 @@ function describeParameters(Params: new () => object): ParameterDefinitions {
 		}
 	}
 
+
 	return definitions;
 }
 
@@ -89,39 +93,49 @@ function validateOption(value: unknown, definition: OptionDefinition, name: stri
 				throw new Error(`Option '${name}' must be a boolean`);
 			}
 
+
 			return value;
+
 
 		case 'number':
 			if (typeof value !== 'number' || !Number.isFinite(value)) {
 				throw new Error(`Option '${name}' must be a finite number`);
 			}
 
+
 			if (definition.integer && !Number.isSafeInteger(value)) {
 				throw new Error(`Option '${name}' must be a safe integer`);
 			}
+
 
 			if (definition.minimum !== undefined && value < definition.minimum) {
 				throw new Error(`Option '${name}' is below its minimum`);
 			}
 
+
 			return value;
+
 
 		case 'string':
 			if (typeof value !== 'string') {
 				throw new Error(`Option '${name}' must be a string`);
 			}
 
+
 			return value;
+
 
 		case 'string[]':
 			if (!Array.isArray(value)) {
 				throw new Error(`Option '${name}' must be a string array`);
 			}
 
+
 			return Object.freeze(value.map((entry: unknown) => {
 				if (typeof entry !== 'string') {
 					throw new Error(`Option '${name}' must contain only strings`);
 				}
+
 
 				return entry;
 			}));
@@ -129,17 +143,13 @@ function validateOption(value: unknown, definition: OptionDefinition, name: stri
 }
 
 type OptionAccessorValue<Definition extends OptionDefinition> =
-	Definition extends { readonly type: 'boolean' } ?
-		boolean :
-		Definition extends { readonly type: 'number' } ?
-			number :
-			Definition extends { readonly type: 'string' } ? string :
-				readonly string[];
+	Extract<OptionDefinition, { type: Definition['type'] }>['default'];
 
 export function option<Definition extends OptionDefinition>(definition: Definition) {
 	if (definition.type !== 'number' && ('minimum' in definition || 'integer' in definition)) {
 		throw new Error('@option minimum and integer constraints require a number accessor');
 	}
+
 
 	return function decorateOption<This, Value extends OptionAccessorValue<Definition>>(
 		target: ClassAccessorDecoratorTarget<This, Value>,
@@ -149,14 +159,16 @@ export function option<Definition extends OptionDefinition>(definition: Definiti
 			throw new Error('@option must decorate a public instance auto-accessor with a string name');
 		}
 
+
 		if (optionRegistrations.has(target.get)) {
 			throw new Error(`Option '${context.name}' is decorated more than once`);
 		}
 
-		validateOption(definition.default, definition, context.name);
-		optionRegistrations.set(target.get, {...definition, name: context.name});
 
 		const name = context.name;
+		validateOption(definition.default, definition, name);
+		optionRegistrations.set(target.get, {...definition, name});
+
 
 		return {
 			init(): Value {
@@ -170,61 +182,59 @@ function* prototypeProperties(prototype: object): Generator<[string, PropertyDes
 	const seenNames = new Set<string>();
 	let current: object | null = prototype;
 
+
 	while (current !== null && current !== Object.prototype) {
 		for (const name of Object.getOwnPropertyNames(current)) {
 			if (seenNames.has(name)) {
 				continue;
 			}
 
+
 			seenNames.add(name);
 
+
 			const descriptor = Object.getOwnPropertyDescriptor(current, name);
+
 
 			if (descriptor !== undefined) {
 				yield [name, descriptor];
 			}
 		}
 
+
 		current = Object.getPrototypeOf(current) as object | null;
 	}
-}
-
-function collectOptions(prototype: object): OptionMetadata[] {
-	const options: OptionMetadata[] = [];
-
-	for (const [, descriptor] of prototypeProperties(prototype)) {
-		const definition = descriptor.get === undefined ? undefined : optionRegistrations.get(descriptor.get);
-
-		if (definition !== undefined) {
-			options.push(definition);
-		}
-	}
-
-	return options;
 }
 
 /** Call once in the concrete constructor after all accessors initialize. */
 export function applyOptions(instance: object, overrides: Readonly<Record<string, unknown>>): void {
 	const constructor: unknown = Reflect.get(instance, 'constructor');
 
+
 	if (typeof constructor !== 'function') {
 		throw new Error('Options require a parser instance');
 	}
 
+
 	const definitions = classOptions.get(constructor);
+
 
 	if (definitions === undefined) {
 		throw new Error('Options require a class decorated with @parser');
 	}
 
+
 	for (const name of Object.keys(overrides)) {
 		const definition = definitions.find((entry) => entry.name === name);
+
 
 		if (definition === undefined) {
 			continue;
 		}
 
+
 		const value = validateOption(overrides[name], definition, name);
+
 
 		if (!Reflect.set(instance, name, value)) {
 			throw new Error(`Cannot assign parser option: ${name}`);
@@ -237,6 +247,7 @@ export function generator<Params extends object>(
 ) {
 	const parameters = describeParameters(Parameters);
 
+
 	return function decorateGenerator<This>(
 		method: GeneratorMethod<This, Params>,
 		context: ClassMethodDecoratorContext<This, GeneratorMethod<This, Params>>,
@@ -245,17 +256,21 @@ export function generator<Params extends object>(
 			throw new Error('Generator ID must not be empty');
 		}
 
+
 		if (context.static || context.private || typeof context.name !== 'string') {
 			throw new Error(`Generator '${id}' must decorate a public instance method with a string name`);
 		}
+
 
 		if (registrations.has(method)) {
 			throw new Error(`Method '${context.name}' has multiple @generator decorators`);
 		}
 
+
 		if (discoveryRegistrations.has(method)) {
 			throw new Error(`Method '${context.name}' cannot be both a generator and a discovery hook`);
 		}
+
 
 		registrations.set(method, {...options, id, parameters});
 	};
@@ -274,71 +289,69 @@ export function discovery(urlClass: string) {
 			throw new Error('Discovery URL-class ID must not be empty');
 		}
 
+
 		if (context.static || context.private || typeof context.name !== 'string') {
 			throw new Error('@discovery must decorate a public instance method with a string name');
 		}
+
 
 		if (discoveryRegistrations.has(method) || registrations.has(method)) {
 			throw new Error(`Method '${context.name}' already declares a generator or discovery hook`);
 		}
 
+
 		discoveryRegistrations.set(method, urlClass);
 	};
 }
 
-function collectDiscoveries(prototype: object): DiscoveryMetadata[] {
+function collectMembers(prototype: object) {
+	const options: OptionMetadata[] = [];
 	const discoveries: DiscoveryMetadata[] = [];
-
-	for (const [name, descriptor] of prototypeProperties(prototype)) {
-		const method: unknown = descriptor.value;
-
-		if (typeof method !== 'function') {
-			continue;
-		}
-
-		const urlClass = discoveryRegistrations.get(method);
-
-		if (urlClass !== undefined) {
-			discoveries.push({urlClass, method: name});
-		}
-	}
-
-	return discoveries;
-}
-
-function collectHandlers(prototype: object): GeneratorMetadata[] {
 	const handlers: GeneratorMetadata[] = [];
 	const seenIds = new Set<string>();
 
-	for (const [name, descriptor] of prototypeProperties(prototype)) {
-		const method: unknown = descriptor.value;
 
-		if (typeof method !== 'function') {
+	for (const [name, descriptor] of prototypeProperties(prototype)) {
+		if (descriptor.get !== undefined) {
+			const option = optionRegistrations.get(descriptor.get);
+			if (option !== undefined) options.push(option);
 			continue;
 		}
+
+
+		const method: unknown = descriptor.value;
+		if (typeof method !== 'function') continue;
+
+
+		const urlClass = discoveryRegistrations.get(method);
+		if (urlClass !== undefined) {
+			discoveries.push({urlClass, method: name});
+			continue;
+		}
+
 
 		const registration = registrations.get(method);
+		if (registration === undefined) continue;
 
-		if (registration === undefined) {
-			continue;
-		}
 
 		if (seenIds.has(registration.id)) {
 			throw new Error(`Duplicate generator ID: ${registration.id}`);
 		}
 
+
 		seenIds.add(registration.id);
 		handlers.push({...registration, method: name});
 	}
 
-	return handlers;
+
+	return {options, handlers, discoveries};
 }
 
 export interface ParserDefinition {
 	readonly id: string;
 	readonly version: number;
-	readonly cookies?: ParserMetadata[ 'cookies' ];
-	readonly sensitiveQuery?: ParserMetadata[ 'sensitiveQuery' ];
+	readonly cookies?: ParserMetadata['cookies'];
+	readonly sensitiveQuery?: ParserMetadata['sensitiveQuery'];
 	readonly oauth?: ParserMetadata['oauth'];
 }
 
@@ -346,27 +359,27 @@ export function parser(definition: ParserDefinition) {
 	return function decorateParser<Class extends new (site: DomainContext) => object>(
 		constructor: Class,
 		_context: ClassDecoratorContext<Class>,
-	): Class &
-		{
-			readonly metadata: ParserMetadata
-		} {
+	): Class & { readonly metadata: ParserMetadata } {
 		if (definition.id.trim() === '') {
 			throw new Error('Parser ID must not be empty');
 		}
+
 
 		if (!Number.isSafeInteger(definition.version) || definition.version < 1) {
 			throw new Error(`Invalid version for parser '${definition.id}'`);
 		}
 
+
 		const prototype: unknown = Reflect.get(constructor, 'prototype');
+
 
 		if (typeof prototype !== 'object' || prototype === null) {
 			throw new Error('Parser has no prototype');
 		}
 
-		const handlers = collectHandlers(prototype);
-		const options = collectOptions(prototype);
-		const discoveries = collectDiscoveries(prototype);
+
+		const {options, handlers, discoveries} = collectMembers(prototype);
+
 
 		const metadata: ParserMetadata = {
 			formatVersion: 1,
@@ -380,8 +393,11 @@ export function parser(definition: ParserDefinition) {
 			...(definition.sensitiveQuery === undefined ? {} : {sensitiveQuery: definition.sensitiveQuery}),
 			...(definition.oauth === undefined ? {} : {oauth: definition.oauth}),
 		};
+
+
 		Object.defineProperty(constructor, 'metadata', {value: Object.freeze(metadata), enumerable: true});
 		classOptions.set(constructor, options);
+
 
 		return constructor as Class & { readonly metadata: ParserMetadata };
 	};

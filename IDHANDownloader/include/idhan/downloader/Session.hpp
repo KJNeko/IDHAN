@@ -59,7 +59,6 @@ class Session
   private:
 
 	Downloader m_downloader;
-	UnmatchedURL m_unmatched;
 	std::deque< SessionEntry > m_incoming;
 	Queues* m_queues {};
 	ProgressObserver m_stats {};
@@ -77,21 +76,8 @@ class Session
 
   public:
 
-	explicit Session(
-		Downloader downloader,
-		UnmatchedURL unmatched = UnmatchedURL::return_unhandled,
-		ProgressObserver stats = {} );
+	explicit Session( Downloader downloader, ProgressObserver stats = {} );
 
-	[[nodiscard]] folly::coro::Task<> enqueue(
-		std::string url,
-		std::shared_ptr< ParserHost > host,
-		Completion complete,
-		Source source = Source::root );
-	[[nodiscard]] folly::coro::Task<> enqueue(
-		GeneratorInvocation generator,
-		std::shared_ptr< ParserHost > host,
-		Completion complete,
-		Source source = Source::root );
 	[[nodiscard]] folly::coro::Task<> enqueue( SessionEntry entry );
 	void pushOnExecutor( SessionEntry entry );
 

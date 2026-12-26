@@ -84,6 +84,7 @@ async function request(url: URL, referer: URL, label: string): Promise<unknown> 
 	const {error, message, body} = envelopeSchema.parse(json);
 	if (error) throw new Error(`${label} rejected the request: ${message ?? "unknown error"}`);
 
+
 	return body;
 }
 
@@ -92,12 +93,15 @@ export async function fetchArtistArtworkIds(artistId: string, referer: URL): Pro
 	const payload = await request(url, referer, "Pixiv artist API");
 	const {illusts, manga} = artistSchema.parse(payload);
 
-	return [...new Set([...illusts ?? [], ...manga ?? []])];
+
+	const ids = [...(illusts ?? []), ...(manga ?? [])];
+	return [...new Set(ids)];
 }
 
 function decodeDirectArtwork(value: unknown): Artwork {
 	const details = directArtworkSchema.parse(value);
 	const author = details.author_details;
+
 
 	return {
 		id: details.id,
@@ -114,6 +118,7 @@ function decodeWebArtwork(value: unknown): Artwork {
 	const details = webArtworkSchema.parse(value);
 	const uploaded = details.uploadDate ?? details.createDate;
 
+
 	return {
 		id: details.id,
 		author: {id: details.userId, name: details.userName},
@@ -129,7 +134,7 @@ function isMasked(details: Record<string, unknown>): boolean {
 	return details.isMasked === true || Boolean(details.maskReason);
 }
 
-export function checkArtworkId(artwork: Artwork, id: string): Artwork {
+function checkArtworkId(artwork: Artwork, id: string): Artwork {
 	if (artwork.id !== id) throw new Error(`Pixiv returned artwork ${artwork.id} instead of ${id}`);
 	return artwork;
 }
@@ -138,10 +143,12 @@ export async function fetchDirectArtwork(id: string, referer: URL): Promise<Artw
 	const url = new URL("/touch/ajax/illust/details", referer);
 	url.searchParams.set("illust_id", id);
 
+
 	const payload = await request(url, referer, "Pixiv artwork API");
 	const body = record.parse(payload);
 	const details = record.parse(body.illust_details);
 	if (details.mask_reason === "login_only") throw new Error(`Pixiv artwork ${id} requires login`);
+
 
 	const artwork = decodeDirectArtwork(details);
 	return checkArtworkId(artwork, id);
@@ -153,6 +160,7 @@ export async function fetchArtworkDetails(id: string, referer: URL): Promise<Art
 	const details = record.parse(payload);
 	if (isMasked(details)) throw new Error(`Pixiv artwork ${id} is restricted`);
 
+
 	const artwork = decodeWebArtwork(details);
 	return checkArtworkId(artwork, id);
 }
@@ -161,7 +169,7 @@ function isPixivFile(url: URL, directory: string): boolean {
 	return url.origin === imageOrigin && !url.username && !url.password && url.pathname.startsWith(directory);
 }
 
-export function originalUrl(value: string, label: string): URL {
+function originalUrl(value: string, label: string): URL {
 	const url = new URL(value);
 	if (!isPixivFile(url, "/img-original/")) throw new Error(`${label} returned an invalid Pixiv original URL`);
 	return url;
@@ -183,9 +191,11 @@ export async function fetchArtworkPages(artwork: Artwork, referer: URL): Promise
 	const pages = pagesSchema.parse(payload);
 	const files = pages.map(page => originalUrl(page.urls.original, label));
 
+
 	if (files.length === 0 || (artwork.pageCount > 0 && files.length !== artwork.pageCount)) {
 		throw new Error(`Pixiv artwork ${artwork.id} returned ${files.length} of ${artwork.pageCount} pages`);
 	}
+
 
 	return files;
 }
@@ -197,9 +207,11 @@ export async function fetchUgoiraFile(id: string, referer: URL): Promise<URL> {
 	const {originalSrc} = ugoiraSchema.parse(payload);
 	const file = new URL(originalSrc);
 
+
 	if (!isPixivFile(file, "/img-zip-ugoira/") || !file.pathname.endsWith(".zip")) {
 		throw new Error(`${label} returned an invalid Pixiv frame ZIP URL`);
 	}
+
 
 	return file;
 }
