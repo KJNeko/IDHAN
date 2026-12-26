@@ -2,6 +2,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <limits>
+
 #include "idhan/IDHANClient.hpp"
 #include "logging/logger.hpp"
 #include "splitTag.hpp"
@@ -26,7 +28,20 @@ QFuture< std::vector< TagID > > IDHANClient::createTags( const std::vector< std:
 QFuture< std::vector< TagID > > IDHANClient::createTags(
 	const std::vector< std::pair< std::string, std::string > >& tags )
 {
-	if ( tags.empty() ) throw std::runtime_error( "IDHANClient::createTags Needs more then 1 tag to make" );
+	return requestTagIds( tags, false );
+}
+
+QFuture< std::vector< TagID > > IDHANClient::lookupTags(
+	const std::vector< std::pair< std::string, std::string > >& tags )
+{
+	return requestTagIds( tags, true );
+}
+
+QFuture< std::vector< TagID > > IDHANClient::requestTagIds(
+	const std::vector< std::pair< std::string, std::string > >& tags,
+	bool lookup_only )
+{
+	if ( tags.empty() ) throw std::runtime_error( "Expected at least one tag" );
 
 	auto promise { std::make_shared< QPromise< std::vector< TagID > > >() };
 	promise->start();
@@ -42,7 +57,7 @@ QFuture< std::vector< TagID > > IDHANClient::createTags(
 
 	const auto expected_count { tags.size() };
 
-	auto handleResponse = [ promise, expected_count ]( auto* response )
+	auto handleResponse = [ promise, expected_count, lookup_only ]( auto* response )
 	{
 		const auto data { response->readAll() };
 		if ( !response->isFinished() ) throw std::runtime_error( "Failed to read response" );
@@ -54,14 +69,9 @@ QFuture< std::vector< TagID > > IDHANClient::createTags(
 
 		for ( const auto& obj : document.array() )
 		{
-			const auto& tag_obj = obj.toObject();
-			const auto tag_id = tag_obj[ "tag_id" ].toInteger();
-			FGL_ASSERT(
-				tag_id > 0,
-				format_ns::format(
-					"Tag ID was invalid being returned from IDHAN Got {} from {}",
-					tag_id,
-					document.toJson().toStdString() ) );
+			const auto tag_id = lookup_only ? obj.toInteger( -1 ) : obj.toObject()[ "tag_id" ].toInteger( -1 );
+			if ( tag_id < ( lookup_only ? 0 : 1 ) || tag_id > std::numeric_limits< TagID >::max() )
+				throw std::runtime_error( "Invalid tag ID" );
 			tag_ids.emplace_back( static_cast< TagID >( tag_id ) );
 		}
 
@@ -79,7 +89,11 @@ QFuture< std::vector< TagID > > IDHANClient::createTags(
 
 	QJsonDocument doc { array };
 
-	sendClientPost( std::move( doc ), "/tags/create", handleResponse, defaultErrorHandler( promise ) );
+	sendClientPost(
+		std::move( doc ),
+		lookup_only ? "/tags/lookup" : "/tags/create",
+		handleResponse,
+		defaultErrorHandler( promise ) );
 
 	return promise->future();
 }

@@ -44,6 +44,7 @@ class WorkerRunner
 	{
 		std::uint64_t call_id { 0 };
 		std::size_t module_index { 0 };
+		std::size_t generation_limit { 0 };
 		ipc::CallOp op { ipc::CallOp::METADATA };
 		MimeID mime_id { 0 };
 		Json::Value extra {};
@@ -68,6 +69,7 @@ class WorkerRunner
 	{
 		std::mutex mutex {};
 		std::condition_variable ready {};
+		bool generated_file { false };
 		bool answered { false };
 		bool ok { false };
 		std::string error {};
@@ -126,6 +128,7 @@ class WorkerRunner
 
 	[[nodiscard]] std::expected< CallbackInput, std::string > describeInput( const ModuleFile& file );
 
+	void sendResult( const Json::Value& body, std::span< const int > fds = {} );
 	void sendHeartbeat();
 
 	void failAllCallbacks( const std::string& reason );

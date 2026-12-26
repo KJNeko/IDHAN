@@ -16,14 +16,8 @@ declare module "megajs/dist/main.browser-es.mjs" {
 		downloadId: string | [string, string];
 		name: string | null;
 		key?: Uint8Array;
-		size: number;
 		children?: File[];
-		api: {
-			/** Sends one command to the MEGA API, retrying its EAGAIN (-3) responses. */
-			request(command: Record<string, unknown>): Promise<unknown>;
-			/** The fetch MEGAJS uses for transfers, with its user agent applied. */
-			fetch(url: string): Promise<Response>;
-		};
+		api: API;
 
 		static fromURL(url: string, options?: { api?: API }): File;
 

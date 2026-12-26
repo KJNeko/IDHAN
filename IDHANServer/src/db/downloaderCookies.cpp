@@ -63,7 +63,7 @@ runtime::Task< std::vector< downloader::BrowserCookie > > downloaderCookies( DBC
 		co_await db
 			.query(
 				R"SQL(
-					SELECT name, value, path,
+					SELECT name, value, domain, path, host_only,
 					       CASE WHEN isfinite(expires) THEN floor(extract(epoch FROM expires))::bigint END
 					FROM downloader_cookies
 					WHERE expires > now()
@@ -71,11 +71,12 @@ runtime::Task< std::vector< downloader::BrowserCookie > > downloaderCookies( DBC
 					ORDER BY length(path) DESC, host_only DESC, length(domain) DESC, name
 				)SQL",
 				std::move( bindings ) )
-			.rows< std::string, std::string, std::string, std::optional< std::int64_t > >()
+			.rows< std::string, std::string, std::string, std::string, bool, std::optional< std::int64_t > >()
 	};
 	std::vector< downloader::BrowserCookie > cookies;
 	cookies.reserve( rows.size() );
-	for ( const auto& [ name, value, path, expires ] : rows ) cookies.push_back( { name, value, path, expires } );
+	for ( const auto& [ name, value, domain, path, host_only, expires ] : rows )
+		cookies.push_back( { name, value, domain, path, host_only, expires } );
 
 	co_return cookies;
 }

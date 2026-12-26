@@ -184,13 +184,17 @@ runtime::Task< void > registerEmbeddingModels( db::DBContext& db )
 					.query(
 						//language=postgresql
 						R"SQL(
-							INSERT INTO embedding_models (model_name, model_dimensions)
-							    VALUES ($1, $2)
-							ON CONFLICT (model_name)
-							    DO SELECT
-							RETURNING
-							    model_id,
-							    model_dimensions
+							WITH existing AS (
+							    SELECT model_id, model_dimensions FROM embedding_models WHERE model_name = $1
+							), saved AS (
+							    INSERT INTO embedding_models (model_name, model_dimensions)
+							    SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM existing)
+							    ON CONFLICT (model_name) DO UPDATE SET model_id = embedding_models.model_id
+							    RETURNING model_id, model_dimensions
+							)
+							SELECT model_id, model_dimensions FROM existing
+							UNION ALL
+							SELECT model_id, model_dimensions FROM saved
 						)SQL",
 						std::move( bindings ) )
 					.rows< std::int32_t, std::int32_t >()
@@ -282,7 +286,7 @@ JobTask backfillJob( const std::int32_t model_id, std::string model_name, db::DB
 		R"SQL(
 			INSERT INTO {} (record_id, embedding)
 			SELECT record_id, embedding
-			FROM UNNEST($1::integer[], $2::text[]::halfvec[]) AS input (record_id, embedding)
+			FROM UNNEST($1::bigint[], $2::text[]::halfvec[]) AS input (record_id, embedding)
 			ON CONFLICT (record_id) DO UPDATE
 			    SET embedding = EXCLUDED.embedding
 		)SQL",

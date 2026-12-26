@@ -26,14 +26,12 @@ consteval void openAPIQueryParameters(
 {
 	template for ( constexpr auto member : reflectedFields< T >() )
 	{
-		using Field = [:std::meta::type_of( member ):];
+		using Field = ReflectedField< member >;
 		const std::string name { requestFieldName< member >() };
 		const auto schema { openAPIFieldSchema< member, SchemaDirection::input >( components ) };
 
-		constexpr bool required { !OptionalTraits< Field >::value && !VectorTraits< Field >::value
-			                      && !std::meta::has_default_member_initializer( member ) };
-		std::string json { "{\"name\":" + openAPIQuote( name ) + ",\"in\":\"query\""
-			               + ",\"required\":" + ( required ? "true" : "false" ) + ",\"schema\":" + schema };
+		std::string json { "{\"name\":" + openAPIQuote( name ) + ",\"in\":\"query\"" + ",\"required\":"
+			               + ( Field::required_query ? "true" : "false" ) + ",\"schema\":" + schema };
 		parameters[ "query:" + name ] = json + ",\"style\":\"form\",\"explode\":true}";
 	}
 }

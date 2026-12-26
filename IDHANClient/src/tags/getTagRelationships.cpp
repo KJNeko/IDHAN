@@ -27,37 +27,37 @@ QFuture< IDHANClient::TagRelationshipInfo > IDHANClient::getTagRelationships(
 
 		for ( const auto& aliased_id : object[ "aliased" ].toArray() )
 		{
-			const auto aliased_id_int = aliased_id.toInt();
+			const auto aliased_id_int = aliased_id.toInteger();
 			results.m_aliased.emplace_back( aliased_id_int );
 		}
 
 		for ( const auto& alias : object[ "aliases" ].toArray() )
 		{
-			const auto implied_by_id_int = alias.toInt();
+			const auto implied_by_id_int = alias.toInteger();
 			results.m_aliases.emplace_back( implied_by_id_int );
 		}
 
 		for ( const auto& parent_id : object[ "parents" ].toArray() )
 		{
-			const auto parent_id_int = parent_id.toInt();
+			const auto parent_id_int = parent_id.toInteger();
 			results.m_parents.emplace_back( parent_id_int );
 		}
 
 		for ( const auto& child_id : object[ "children" ].toArray() )
 		{
-			const auto child_id_int = child_id.toInt();
+			const auto child_id_int = child_id.toInteger();
 			results.m_children.emplace_back( child_id_int );
 		}
 
 		for ( const auto& older_id : object[ "older_siblings" ].toArray() )
 		{
-			const auto older_id_int = older_id.toInt();
+			const auto older_id_int = older_id.toInteger();
 			results.m_older_siblings.emplace_back( older_id_int );
 		}
 
 		for ( const auto& younger_id : object[ "younger_siblings" ].toArray() )
 		{
-			const auto younger_id_int = younger_id.toInt();
+			const auto younger_id_int = younger_id.toInteger();
 			results.m_younger_siblings.emplace_back( younger_id_int );
 		}
 
@@ -72,6 +72,50 @@ QFuture< IDHANClient::TagRelationshipInfo > IDHANClient::getTagRelationships(
 
 	sendClientGet( url, handleResponse, defaultErrorHandler( promise ) );
 
+	return promise->future();
+}
+
+QFuture< void > IDHANClient::postRelationshipPairs(
+	const TagDomainID tag_domain_id,
+	const std::vector< std::pair< TagID, TagID > >& pairs,
+	const QString& path,
+	const QString& first_key,
+	const QString& second_key,
+	void ( *logFailure )( const std::string& ) )
+{
+	if ( pairs.empty() )
+	{
+#if QT_VERSION >= QT_VERSION_CHECK( 6, 6, 0 )
+		return QtFuture::makeReadyVoidFuture();
+#else
+		return QFuture< void > {};
+#endif
+	}
+
+	QJsonArray array;
+	for ( const auto& [ first, second ] : pairs )
+	{
+		array.append(
+			QJsonObject {
+				{ first_key, static_cast< qint64 >( first ) }, { second_key, static_cast< qint64 >( second ) } } );
+	}
+
+	QUrl url;
+	url.setPath( path );
+	QUrlQuery query;
+	query.addQueryItem( "tag_domain_id", QString::number( tag_domain_id ) );
+	url.setQuery( query );
+
+	auto promise { std::make_shared< QPromise< void > >() };
+	promise->start();
+	auto handleResponse = [ promise ]( QNetworkReply* reply )
+	{
+		promise->finish();
+		reply->deleteLater();
+	};
+
+	auto handleError { logFailure ? defaultErrorHandler( promise, logFailure ) : defaultErrorHandler( promise ) };
+	sendClientPost( QJsonDocument { array }, url, handleResponse, handleError );
 	return promise->future();
 }
 

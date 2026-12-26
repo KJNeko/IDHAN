@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <optional>
 #include <string>
@@ -31,6 +32,16 @@ namespace idhan::httpapi
 struct RecordNoteResponse
 {
 	NoteID note_id;
+	std::string text;
+};
+
+struct RecordAnnotationResponse
+{
+	std::optional< std::string > post_url;
+	std::int32_t top_left_x;
+	std::int32_t top_left_y;
+	std::int32_t width;
+	std::int32_t height;
 	std::string text;
 };
 
@@ -93,11 +104,17 @@ struct[ [= http::SchemaName { "RecordTagInput" }] ] RecordTagObject
 
 using RecordTagInput = std::variant< TagID, std::string, RecordTagObject >;
 
+// The reflected decoder tries alternatives in order. Keep numeric batches free of per-tag variants.
+using RecordTagList = std::variant< std::vector< TagID >, std::vector< RecordTagInput > >;
+using NumericTagSets = std::vector< std::vector< TagID > >;
+using MixedTagSets = std::vector< std::vector< RecordTagInput > >;
+using RecordTagSets = std::variant< NumericTagSets, MixedTagSets >;
+
 struct[ [= http::SchemaName { "AddRecordTagsInput" }] ] AddRecordTagsBody
 {
 	[[= http::Minimum { 1 }]] std::vector< RecordID > records;
-	std::optional< std::vector< RecordTagInput > > tags;
-	std::optional< std::vector< std::vector< RecordTagInput > > > sets;
+	std::optional< RecordTagList > tags;
+	std::optional< RecordTagSets > sets;
 };
 
 struct RecordTagDomainQuery
@@ -119,6 +136,11 @@ struct[ [= http::SchemaName { "RemoveRecordTagsInput" }] ] RemoveMultipleTagsBod
 struct CreateRecordBody
 {
 	http::JsonDocument sha256;
+};
+
+struct StoredRecordsBody
+{
+	std::vector< std::string > sha256;
 };
 
 struct SearchHashQuery
@@ -152,12 +174,26 @@ http::HTTPTask< http::JsonResult< std::vector< RecordNoteResponse > > > removeNo
 // clang-format on
 
 // clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::GET, "/records/{record_id}/annotations"}]]
+[[= http::Group{"Annotations"}]]
+[[= http::Description{"List text boxes over the image, in pixels of the original file. Text may contain the source site's markup. post_url is null when the source URL was removed."}]]
+[[= http::Validation< http::validation::PositiveInteger< RecordID > >{"record_id"}]]
+[[= http::Before{&recordExistsValidation}]]
+http::HTTPTask< http::JsonResult< std::vector< RecordAnnotationResponse > > > getAnnotations( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::GET, "/records/{record_id}/urls"}]]
 [[= http::Group{"URLs"}]]
 [[= http::Validation< http::validation::PositiveInteger< RecordID > >{"record_id"}]]
 [[= http::Before{&recordExistsValidation}]]
 http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls( db::DBContext& db, http::RequestContext context );
 // clang-format on
+
+[[nodiscard]] runtime::Task<> mapRecordUrls(
+	db::DBContext& db,
+	const std::vector< RecordID >& record_ids,
+	const std::vector< helpers::CanonicalUrl >& urls );
 
 [[nodiscard]] runtime::Task<> mapRecordUrls(
 	db::DBContext& db,
@@ -209,10 +245,9 @@ http::HTTPTask< http::JsonResult< std::vector< RecordTagProvenanceResponse > > >
 // clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/{record_id}/tags/add"}]]
 [[= http::Group{"Tags"}]]
-[[= http::Input< std::vector< RecordTagInput > > {}]]
 [[= http::Validation< http::validation::PositiveInteger< RecordID > >{"record_id"}]]
 [[= http::Before{&recordExistsValidation}]]
-http::HTTPTask< http::JsonResult< TagUpdateResponse > > addTags( db::DBContext& db, http::RequestContext context, http::Query< AddTagsQuery > query );
+http::HTTPTask< http::JsonResult< TagUpdateResponse > > addTags( db::DBContext& db, http::RequestContext context, http::Query< AddTagsQuery > query, http::JsonBody< std::vector< RecordTagInput > > body );
 // clang-format on
 
 // clang-format off
@@ -238,10 +273,27 @@ http::HTTPTask< http::JsonResult< TagUpdateStatusResponse > > removeMultipleTags
 // clang-format on
 
 // clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/lookup"}]]
+[[= http::Group{"Records"}]]
+[[= http::Description{"Look up SHA-256 hashes, including metadata-only records in input order. Return zero for missing IDs without creating anything."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > lookupRecords( db::DBContext& db, http::JsonBody< StoredRecordsBody > body );
+// clang-format on
+
+// clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/create"}]]
 [[= http::Group{"Records"}]]
 [[= http::Input< CreateRecordBody > {}]]
 http::HTTPTask< http::JsonResult< CreatedRecordResponse > > createRecord( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/records/stored"}]]
+[[= http::Group{"Records"}]]
+[[= http::Description{"Return record IDs in SHA-256 input order, with zero for unknown hashes or files absent from disk. No records are created."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{503}]]
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > storedRecords( db::DBContext& db, http::JsonBody< StoredRecordsBody > body );
 // clang-format on
 
 // clang-format off

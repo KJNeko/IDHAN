@@ -1,13 +1,17 @@
 #include "ptr/flatten/DefinitionStore.hpp"
 
 #include <fcntl.h>
+
+#include "ptr/PTRFileParser.hpp"
 #ifdef _WIN32
-#include <io.h>
 #include <sys/stat.h>
+
+#include <io.h>
 #include <windows.h>
 #include <winioctl.h>
 #else
 #include <sys/mman.h>
+
 #include <unistd.h>
 #endif
 
@@ -108,7 +112,6 @@ std::optional< unsigned > hexNibble( const char c )
 	return std::nullopt;
 }
 
-
 std::optional< std::array< std::byte, SHA256_BYTES > > decodeSha256Hex( const std::string_view hex )
 {
 	if ( hex.size() != SHA256_BYTES * 2 ) return std::nullopt;
@@ -147,6 +150,80 @@ DefinitionWriter::~DefinitionWriter()
 	closeDefinitionFile( m_hashes_fd );
 	closeDefinitionFile( m_tag_index_fd );
 	closeDefinitionFile( m_tag_blob_fd );
+}
+
+//! Coalesce consecutive IDs without filling gaps in sparse definition files.
+void DefinitionWriter::writeUpdate( const DefinitionsUpdate& update )
+{
+	const auto sorted = []( const auto& entries )
+	{
+		std::vector< std::pair< std::uint32_t, std::string_view > > values;
+		values.reserve( entries.size() );
+		for ( const auto& [ id, text ] : entries )
+		{
+			if ( id < 0 ) throw std::runtime_error( "Negative PTR definition ID" );
+			values.emplace_back( id, text );
+		}
+		std::ranges::sort( values );
+		return values;
+	};
+	std::vector< std::array< std::byte, SHA256_BYTES > > hashes;
+	std::uint64_t first {};
+	const auto flush = [ & ]
+	{
+		if ( hashes.empty() ) return;
+		writeAt( m_hashes_fd, hashes.data(), hashes.size() * SHA256_BYTES, first * SHA256_BYTES );
+		hashes.clear();
+	};
+	for ( const auto& [ id, hex ] : sorted( update.hash_ids_to_hashes ) )
+	{
+		const auto decoded = decodeSha256Hex( hex );
+		if ( !decoded )
+		{
+			++m_rejected_hashes;
+			continue;
+		}
+		if ( id != first + hashes.size() || hashes.size() == 4096 ) flush();
+		if ( hashes.empty() ) first = id;
+		hashes.push_back( *decoded );
+	}
+	flush();
+
+	writeTags( sorted( update.tag_ids_to_tags ) );
+}
+
+void DefinitionWriter::writeTags( std::span< const std::pair< std::uint32_t, std::string_view > > tags )
+{
+	std::uint64_t first {};
+	std::string blob;
+	for ( const auto& [ id, text ] : tags ) blob.append( text );
+	if ( blob.empty() ) return;
+	std::uint64_t offset;
+	{
+		std::lock_guard lock { m_blob_mutex };
+		if ( m_blob_offset + blob.size() > std::numeric_limits< std::uint32_t >::max() )
+			throw std::runtime_error( "tags.blob exceeded 4 GB" );
+		offset = m_blob_offset;
+		m_blob_offset += blob.size();
+	}
+	writeAt( m_tag_blob_fd, blob.data(), blob.size(), offset );
+	std::vector< TagIndexEntry > index;
+	const auto flushIndex = [ & ]
+	{
+		if ( index.empty() ) return;
+		writeAt(
+			m_tag_index_fd, index.data(), index.size() * sizeof( TagIndexEntry ), first * sizeof( TagIndexEntry ) );
+		index.clear();
+	};
+	for ( const auto& [ id, text ] : tags )
+	{
+		if ( text.empty() ) continue;
+		if ( id != first + index.size() ) flushIndex();
+		if ( index.empty() ) first = id;
+		index.push_back( { static_cast< std::uint32_t >( offset ), static_cast< std::uint32_t >( text.size() ) } );
+		offset += text.size();
+	}
+	flushIndex();
 }
 
 bool DefinitionWriter::writeHash( const std::uint32_t hash_id, const std::string_view sha256_hex )

@@ -44,7 +44,8 @@ void setUrlClassRegistry( std::shared_ptr< ParserRegistry > registry );
 
 //! URLs stored in the urls table must come from here, and their types applied with db::applyUrlTypes.
 [[nodiscard]] runtime::Task< std::expected< std::vector< CanonicalUrl >, UrlNormalizationError > > identifyUrls(
-	std::vector< std::string > urls );
+	std::vector< std::string > urls,
+	bool normalize = true );
 
 //! Include the submitted, canonical, and legacy normalized forms for pre-existing rows.
 [[nodiscard]] std::vector< std::string > urlSpellings( std::string_view url );

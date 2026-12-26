@@ -11,7 +11,7 @@
 namespace idhan::ipc
 {
 
-class BlobFile final : public ModuleFile
+class BlobFile : public ModuleFile
 {
 	Blob m_blob;
 

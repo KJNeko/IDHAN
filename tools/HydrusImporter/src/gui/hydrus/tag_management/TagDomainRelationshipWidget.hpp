@@ -1,7 +1,7 @@
 #pragma once
 
 #include <QFutureWatcher>
-#include <QListWidgetItem>
+#include <QListWidget>
 #include <QWidget>
 
 #include <idhan/IDHANClient.hpp>
@@ -40,11 +40,23 @@ class TagDomainRelationshipWidget : public QWidget
 
   private:
 
+	using RelationshipWrite =
+		QFuture< void > ( idhan::IDHANClient::* )( idhan::TagDomainID, idhan::TagID, idhan::TagID );
+	enum class CurrentTag
+	{
+		First,
+		Second
+	};
+
+	void promptAndAdd( const QString& title, const QString& label, RelationshipWrite write, CurrentTag position );
+	void removeSelected( QListWidget* list, RelationshipWrite write, CurrentTag position );
+	void writeRelationship( idhan::TagID current, idhan::TagID other, RelationshipWrite write, CurrentTag position );
+
 	void updateRelationships();
 	void updateAliasTargetDisplay();
 	void clearLists();
 	void enterAliasSearchMode();
-	void exitAliasSearchMode();
+	void exitAliasSearchMode( bool restoreTarget = true );
 
 	Ui::TagDomainRelationshipWidget* ui;
 	idhan::TagID m_tagID { 0 };

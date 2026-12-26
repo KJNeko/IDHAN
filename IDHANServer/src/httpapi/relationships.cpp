@@ -31,67 +31,34 @@ http::HTTPTask< http::JsonResult< RecordRelationshipsResponse > > getRelationshi
 	if ( !record_id_e ) co_return http::Response::error( 400, record_id_e.error().message );
 	const auto record_id { *record_id_e };
 
-	db::DBBindings a {};
-	a.bind( record_id );
-	const auto inferior {
+	db::DBBindings bindings {};
+	bindings.bind( record_id );
+	const auto rows {
 		co_await db
 			.query(
 				//language=postgresql
 				R"SQL(
-					SELECT
-					    record_id
-					FROM duplicate_members
-					WHERE king_id = $1
-					    AND record_id <> king_id
-					ORDER BY
-					    record_id
+					SELECT ARRAY(
+					    SELECT record_id FROM duplicate_members
+					    WHERE king_id = $1 AND record_id <> king_id
+					    ORDER BY record_id
+					), ARRAY(
+					    SELECT king_id FROM duplicate_members
+					    WHERE record_id = $1 AND record_id <> king_id
+					), ARRAY(
+					    SELECT greater_record_id AS record_id FROM alternative_records
+					    WHERE lesser_record_id = duplicate_king($1)
+					    UNION ALL
+					    SELECT lesser_record_id FROM alternative_records
+					    WHERE greater_record_id = duplicate_king($1)
+					    ORDER BY record_id
+					)
 				)SQL",
-				std::move( a ) )
-			.rows< RecordID >()
+				std::move( bindings ) )
+			.rows< std::vector< RecordID >, std::vector< RecordID >, std::vector< RecordID > >()
 	};
 
-	db::DBBindings b {};
-	b.bind( record_id );
-	const auto superior {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT
-					    king_id
-					FROM duplicate_members
-					WHERE record_id = $1
-					    AND record_id <> king_id
-				)SQL",
-				std::move( b ) )
-			.rows< RecordID >()
-	};
-
-	db::DBBindings c {};
-	c.bind( record_id );
-	const auto alternatives {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT greater_record_id AS record_id
-					FROM alternative_records
-					WHERE lesser_record_id = duplicate_king($1)
-					UNION ALL
-					SELECT lesser_record_id
-					FROM alternative_records
-					WHERE greater_record_id = duplicate_king($1)
-					ORDER BY record_id
-				)SQL",
-				std::move( c ) )
-			.rows< RecordID >()
-	};
-
-	std::vector< RecordID > inferior_ids {}, superior_ids {}, alternative_ids {};
-	for ( const auto& [ id ] : inferior ) inferior_ids.push_back( id );
-	for ( const auto& [ id ] : superior ) superior_ids.push_back( id );
-	for ( const auto& [ id ] : alternatives ) alternative_ids.push_back( id );
-
+	auto [ inferior_ids, superior_ids, alternative_ids ] { rows.row( 0 ) };
 	co_return http::JsonResponse< RecordRelationshipsResponse > {
 		{ std::move( inferior_ids ), std::move( superior_ids ), std::move( alternative_ids ) }
 	};
@@ -322,7 +289,7 @@ http::HTTPTask< http::JsonResult< RelationshipUpdatedResponse > > setBetterDupli
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    insert_duplicate_pair ($1::INTEGER[], $2::INTEGER[])
+					    insert_duplicate_pair ($1::BIGINT[], $2::BIGINT[])
 				)SQL",
 				std::move( bindings ) )
 			.result();

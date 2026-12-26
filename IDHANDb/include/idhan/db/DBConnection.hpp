@@ -58,27 +58,30 @@ class DBConnection : public std::enable_shared_from_this< DBConnection >
 	std::deque< std::shared_ptr< DBOperation > > queued {};
 	std::deque< std::shared_ptr< DBOperation > > inflight {};
 
-	std::size_t sent { 0 };
+	bool draining { false };
 	bool input_paused { false };
 	folly::coro::Baton drained { true };
 
 	[[nodiscard]] static runtime::Task<> connectImpl( std::shared_ptr< DBConnection > );
 	[[nodiscard]] static runtime::Task<> drainImpl( std::shared_ptr< DBConnection > );
 
+	friend class DBPool;
+	friend class DBReactor;
+	void closeSession() noexcept;
+	void stopAccepting();
 	void processConnectedWork();
 	void processHandshake( ConnectionState );
 
-	[[nodiscard]] std::shared_ptr< DBOperation > popDispatchable( bool use_pipeline );
+	[[nodiscard]] std::shared_ptr< DBOperation > beginDispatch( bool use_pipeline );
 
 	[[nodiscard]] std::shared_ptr< DBOperation > getHead() const;
 
-	void pushInflight( std::shared_ptr< DBOperation > operation );
+	void failPending( std::exception_ptr );
 
 	void retireHead();
 
 	void postDrainedIfIdle();
-	void logFirstResult( const DBOperation& ) const;
-	void logCompletion( const DBOperation& ) const;
+	void logQueryTiming( const DBOperation& ) const;
 
 	[[nodiscard]] bool hasWork() const;
 
@@ -93,6 +96,9 @@ class DBConnection : public std::enable_shared_from_this< DBConnection >
 	void wake();
 
 	void processWork();
+
+	[[nodiscard]] bool failed() const noexcept { return state.load() == ConnectionState::failed; }
+
 	[[nodiscard]] ConnectionStats stats() const;
 	[[nodiscard]] runtime::Task<> drain();
 };

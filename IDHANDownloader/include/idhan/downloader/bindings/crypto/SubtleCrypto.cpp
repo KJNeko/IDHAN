@@ -330,9 +330,7 @@ static std::expected< void, JSException > requireRawFormat( const JSValueHandle&
 	return {};
 }
 
-static std::expected< JSValueHandle, JSException > startDigest(
-	const JSValueHandle& algorithm,
-	const JSValueHandle& data )
+std::expected< JSValueHandle, JSException > SubtleCrypto::digest( JSValueHandle algorithm, JSValueHandle data ) const
 {
 	auto hash_e { algorithmOf( algorithm ) };
 	if ( !hash_e.has_value() ) return std::unexpected { std::move( hash_e.error() ) };
@@ -349,12 +347,12 @@ static std::expected< JSValueHandle, JSException > startDigest(
 		algorithm.context(), [ hash, bytes = std::move( *bytes_e ) ] { return crypto::digest( hash, bytes ); } );
 }
 
-static std::expected< JSValueHandle, JSException > startImportKey(
-	const JSValueHandle& format,
-	const JSValueHandle& key_data,
-	const JSValueHandle& algorithm,
-	const JSValueHandle& extractable,
-	const JSValueHandle& usages )
+std::expected< JSValueHandle, JSException > SubtleCrypto::importKey(
+	JSValueHandle format,
+	JSValueHandle key_data,
+	JSValueHandle algorithm,
+	JSValueHandle extractable,
+	JSValueHandle usages ) const
 {
 	const auto& context { algorithm.context() };
 	auto format_e { requireRawFormat( format ) };
@@ -389,9 +387,8 @@ static std::expected< JSValueHandle, JSException > startImportKey(
 	return wrapped;
 }
 
-static std::expected< JSValueHandle, JSException > startExportKey(
-	const JSValueHandle& format,
-	const JSValueHandle& key_value )
+std::expected< JSValueHandle, JSException > SubtleCrypto::exportKey( JSValueHandle format, JSValueHandle key_value )
+	const
 {
 	const auto& context { key_value.context() };
 	auto format_e { requireRawFormat( format ) };
@@ -545,10 +542,10 @@ static std::expected< std::shared_ptr< CryptoKey >, JSException > hmacKey(
 	return usableKey( key_value, CryptoAlgorithm::hmac, usage );
 }
 
-static std::expected< JSValueHandle, JSException > startSign(
-	const JSValueHandle& algorithm,
-	const JSValueHandle& key_value,
-	const JSValueHandle& data )
+std::expected< JSValueHandle, JSException > SubtleCrypto::sign(
+	JSValueHandle algorithm,
+	JSValueHandle key_value,
+	JSValueHandle data ) const
 {
 	auto key_e { hmacKey( algorithm, key_value, "sign" ) };
 	if ( !key_e.has_value() ) return std::unexpected { std::move( key_e.error() ) };
@@ -563,11 +560,11 @@ static std::expected< JSValueHandle, JSException > startSign(
 		{ return hmac( hash, material, bytes ); } );
 }
 
-static std::expected< JSValueHandle, JSException > startVerify(
-	const JSValueHandle& algorithm,
-	const JSValueHandle& key_value,
-	const JSValueHandle& signature,
-	const JSValueHandle& data )
+std::expected< JSValueHandle, JSException > SubtleCrypto::verify(
+	JSValueHandle algorithm,
+	JSValueHandle key_value,
+	JSValueHandle signature,
+	JSValueHandle data ) const
 {
 	auto key_e { hmacKey( algorithm, key_value, "verify" ) };
 	if ( !key_e.has_value() ) return std::unexpected { std::move( key_e.error() ) };
@@ -587,10 +584,10 @@ static std::expected< JSValueHandle, JSException > startVerify(
 		  bytes = std::move( *bytes_e ) ] { return verifyHmac( hash, material, expected, bytes ); } );
 }
 
-static std::expected< JSValueHandle, JSException > startDeriveBits(
-	const JSValueHandle& algorithm,
-	const JSValueHandle& key_value,
-	const std::optional< JSValueHandle >& length_value )
+std::expected< JSValueHandle, JSException > SubtleCrypto::deriveBits(
+	JSValueHandle algorithm,
+	JSValueHandle key_value,
+	std::optional< JSValueHandle > length_value ) const
 {
 	const auto& context { algorithm.context() };
 	auto kind_e { algorithmOf( algorithm ) };
@@ -634,26 +631,6 @@ static std::expected< JSValueHandle, JSException > startDeriveBits(
 		  bytes = *length_e / 8 ] { return pbkdf2( hash, password, salt, iterations, bytes ); } );
 }
 
-std::expected< JSValueHandle, JSException > SubtleCrypto::digest( JSValueHandle algorithm, JSValueHandle data ) const
-{
-	return startDigest( algorithm, data );
-}
-
-std::expected< JSValueHandle, JSException > SubtleCrypto::importKey(
-	JSValueHandle format,
-	JSValueHandle key_data,
-	JSValueHandle algorithm,
-	JSValueHandle extractable,
-	JSValueHandle usages ) const
-{
-	return startImportKey( format, key_data, algorithm, extractable, usages );
-}
-
-std::expected< JSValueHandle, JSException > SubtleCrypto::exportKey( JSValueHandle format, JSValueHandle key ) const
-{
-	return startExportKey( format, key );
-}
-
 std::expected< JSValueHandle, JSException > SubtleCrypto::encrypt(
 	JSValueHandle algorithm,
 	JSValueHandle key,
@@ -668,31 +645,6 @@ std::expected< JSValueHandle, JSException > SubtleCrypto::decrypt(
 	JSValueHandle data ) const
 {
 	return startCipher( CipherDirection::decrypt, algorithm, key, data );
-}
-
-std::expected< JSValueHandle, JSException > SubtleCrypto::sign(
-	JSValueHandle algorithm,
-	JSValueHandle key,
-	JSValueHandle data ) const
-{
-	return startSign( algorithm, key, data );
-}
-
-std::expected< JSValueHandle, JSException > SubtleCrypto::verify(
-	JSValueHandle algorithm,
-	JSValueHandle key,
-	JSValueHandle signature,
-	JSValueHandle data ) const
-{
-	return startVerify( algorithm, key, signature, data );
-}
-
-std::expected< JSValueHandle, JSException > SubtleCrypto::deriveBits(
-	JSValueHandle algorithm,
-	JSValueHandle key,
-	std::optional< JSValueHandle > length ) const
-{
-	return startDeriveBits( algorithm, key, length );
 }
 
 } // namespace idhan::js::crypto

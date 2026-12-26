@@ -28,11 +28,29 @@ path = "./log"
 #buffer_size = 1000000
 #enable_perf_warnings = false
 
+[cache]
+# Estimated memory limits in KB (1024 bytes). Set a limit to 0 to disable that cache.
+# Valid API keys are cached for 5 seconds. Set to 0 for immediate revocation on new requests.
+#auth_keys_kb = 64
+#tag_ids_kb = 65536
+#record_ids_kb = 131072
+#record_hashes_kb = 65536
+#mime_kb = 64
+#record_exists_kb = 65536
+#tag_exists_kb = 16384
+#tag_metadata_kb = 8192
+#namespaces_kb = 4096
+#namespace_names_kb = 1024
+#tag_names_kb = 65536
+#tag_domains_kb = 1024
+
 [thumbnails]
 #path = "./thumbnails"
 #cache = true
 #purge_on_boot = false
 #cacheable_sizes = [128, 256, 512]
+# Maximum records in flight during background thumbnail generation.
+#generation_concurrency = 64
 
 [modules]
 #runner_path = "/usr/bin/IDHANModuleRunner"
@@ -40,16 +58,23 @@ path = "./log"
 pool_threads = 4
 render_threads = 2
 
+# Generated files above 16 MiB use anonymous temporary files on this filesystem.
+# Choose a disk-backed directory writable by the server. The limit is per extracted file.
+#generation_directory = "/var/tmp"
+#generation_limit_mb = 8192
 #rss_limit_mb = 2048
 #idle_timeout_sec = 300
 #heartbeat_interval_ms = 1000
 #liveness_grace_ms = 5000
+#startup_timeout_sec = 120
+#call_timeout_sec = 300
 #max_call_depth = 4
 #describe_timeout_sec = 10
 
-#[modules.IDHANVips]
-#pool_threads = 8
-#render_threads = 2
+# Process one image at a time per worker, using the render threads for that image.
+[modules.libIDHANVips]
+pool_threads = 8
+render_threads = 1
 
 #[modules.IDHANFFmpeg]
 #pool_threads = 2
@@ -83,10 +108,6 @@ scan_concurrency = 12
 #max_response_bytes = 33554432
 #user_agent = ""
 #tag_domain = "default"
-
-[subscriptions]
-# Days since the newest post before a fully synced subscription is marked dead and no longer scheduled.
-dead_after_days = 365
 
 [parser.cbz]
 #guess_with_extension = true

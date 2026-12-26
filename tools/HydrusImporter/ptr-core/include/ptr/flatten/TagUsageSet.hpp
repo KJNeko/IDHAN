@@ -26,6 +26,8 @@ class TagUsageSet
 	//! Ids at or past the capacity are ignored.
 	void mark( std::uint32_t tag_id ) noexcept;
 
+	bool contains( std::uint32_t tag_id ) const noexcept;
+
 	//! \pre Every marking thread has joined.
 	std::uint64_t count() const noexcept;
 

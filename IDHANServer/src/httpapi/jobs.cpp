@@ -13,6 +13,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <ranges>
 #include <simdjson.h>
 #include <span>
@@ -230,6 +231,64 @@ http::HTTPTask< http::JsonResult< QueuedJobResponse > > rescanMetadata(
 
 	const auto job { queueJob( rescanMetadataJob( std::move( record_ids ), db ), "Rescanning record metadata" ) };
 
+	co_return http::JsonResponse< QueuedJobResponse > { { job->id() } };
+}
+
+class VacuumJobProgress final : public JobProgress
+{
+	mutable std::mutex m_mutex {};
+	db::VacuumProgress m_progress {};
+
+  public:
+
+	void update( const db::VacuumProgress& progress )
+	{
+		{
+			std::lock_guard lock { m_mutex };
+			m_progress = progress;
+		}
+		changed();
+	}
+
+	[[nodiscard]] Json::Value snapshot() const override
+	{
+		std::lock_guard lock { m_mutex };
+		Json::Value result;
+		result[ "kind" ] = "database_vacuum";
+		result[ "total_count" ] = static_cast< Json::UInt64 >( m_progress.total );
+		result[ "completed_count" ] = static_cast< Json::UInt64 >( m_progress.completed );
+		result[ "failed_count" ] = static_cast< Json::UInt64 >( m_progress.failures.size() );
+		if ( !m_progress.current_table.empty() ) result[ "phase" ] = m_progress.current_table;
+		for ( const auto& failure : m_progress.failures ) result[ "failures" ].append( failure );
+		return result;
+	}
+};
+
+static JobTask databaseVacuumJob( db::DBContext& db )
+{
+	const auto progress = std::make_shared< VacuumJobProgress >();
+	co_await setJobProgress( progress );
+	co_await folly::coro::co_withExecutor(
+		getJobRuntime().executor(),
+		db.vacuumAnalyze( [ &progress ]( const db::VacuumProgress& state ) { progress->update( state ); } ) );
+	auto result = progress->snapshot();
+	const bool failed = result.isMember( "failures" );
+	co_await setJobResponse( std::move( result ) );
+	if ( failed ) throw std::runtime_error( "Some tables could not be vacuumed. See job details." );
+}
+
+http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueDatabaseVacuum(
+	db::DBContext& db,
+	[[maybe_unused]] http::RequestContext context )
+{
+	static std::mutex mutex;
+	static std::weak_ptr< JobContext > active;
+	std::lock_guard lock { mutex };
+	if ( const auto current = active.lock(); current && !current->done() )
+		co_return http::Response::error( 409, "Database vacuum is already running" );
+
+	const auto job = queueJob( databaseVacuumJob( db ), "Vacuum and analyze database" );
+	active = job;
 	co_return http::JsonResponse< QueuedJobResponse > { { job->id() } };
 }
 
@@ -468,6 +527,27 @@ static runtime::Task<> mergeUrlInChunks(
 					std::move( post_bindings ) )
 				.result();
 
+			db::DBBindings referer_bindings {};
+			referer_bindings.bind( survivor );
+			referer_bindings.bind( loser );
+			co_await transaction
+				.query(
+					R"SQL(
+						WITH removed AS (
+						    DELETE FROM url_referers
+						    WHERE target_url_id = $2 OR referer_url_id = $2
+						    RETURNING target_url_id, referer_url_id
+						)
+						INSERT INTO url_referers (target_url_id, referer_url_id)
+						SELECT CASE WHEN target_url_id = $2 THEN $1 ELSE target_url_id END,
+						       CASE WHEN referer_url_id = $2 THEN $1 ELSE referer_url_id END
+						FROM removed
+						WHERE target_url_id <> $1 AND referer_url_id <> $1
+						ON CONFLICT (target_url_id) DO NOTHING
+					)SQL",
+					std::move( referer_bindings ) )
+				.result();
+
 			db::DBBindings delete_url {};
 			delete_url.bind( loser );
 			co_await transaction
@@ -531,14 +611,20 @@ static runtime::Task< std::optional< UrlID > > saveCanonicalUrl(
 	update.bind( url );
 	update.bind( helpers::extractDomain( url ) );
 	co_await transaction
-			 .query(
-				 //language=postgresql
-				 R"SQL(
-				WITH domain AS (
+		.query(
+			//language=postgresql
+			R"SQL(
+				WITH existing AS (
+				    SELECT url_domain_id FROM url_domains WHERE url_domain = $3
+				), saved AS (
 				    INSERT INTO url_domains (url_domain)
-				    VALUES ($3)
-				    ON CONFLICT (url_domain) DO SELECT
+				    SELECT $3 WHERE NOT EXISTS (SELECT 1 FROM existing)
+				    ON CONFLICT (url_domain) DO UPDATE SET url_domain_id = url_domains.url_domain_id
 				    RETURNING url_domain_id
+				), domain AS (
+				    SELECT url_domain_id FROM existing
+				    UNION ALL
+				    SELECT url_domain_id FROM saved
 				)
 				UPDATE
 				    urls
@@ -547,8 +633,8 @@ static runtime::Task< std::optional< UrlID > > saveCanonicalUrl(
 				WHERE url_id = $1
 				    AND (url <> $2 OR urls.url_domain_id <> domain.url_domain_id)
 			)SQL",
-				 std::move( update ) )
-			 .result();
+			std::move( update ) )
+		.result();
 	co_await transaction.commit();
 	co_return std::nullopt;
 }

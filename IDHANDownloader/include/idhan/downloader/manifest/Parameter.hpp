@@ -26,8 +26,7 @@ struct StringParameter : ParameterBase
 {
 	StringParameter( std::string key, simdjson::dom::element json );
 
-	//! An empty string means no default.
-	std::string m_default {};
+	std::optional< std::string > m_default;
 	//! empty if no pattern specified
 	std::string m_pattern;
 };

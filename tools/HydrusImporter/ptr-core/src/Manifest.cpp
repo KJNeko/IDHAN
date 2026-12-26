@@ -1,7 +1,6 @@
 #include "ptr/flatten/Manifest.hpp"
 
 #include <json/json.h>
-
 #include <spdlog/spdlog.h>
 
 #include <format>
@@ -53,7 +52,6 @@ FlattenStats statsFromJson( const Json::Value& json )
 	return stats;
 }
 
-
 void writeManifest( const std::filesystem::path& dir, const CompactManifest& manifest )
 {
 	Json::Value root { Json::objectValue };
@@ -62,6 +60,7 @@ void writeManifest( const std::filesystem::path& dir, const CompactManifest& man
 	root[ "last_update_index" ] = manifest.last_update_index;
 	root[ "max_records_per_chunk" ] = static_cast< Json::UInt64 >( manifest.max_records_per_chunk );
 	root[ "discard_terminal_deletes" ] = manifest.discard_terminal_deletes;
+	root[ "tags_file" ] = manifest.tags_file;
 	root[ "relations_file" ] = manifest.relations_file;
 	root[ "stats" ] = statsToJson( manifest.stats );
 
@@ -84,9 +83,10 @@ void writeManifest( const std::filesystem::path& dir, const CompactManifest& man
 	if ( !file ) throw std::runtime_error( std::format( "Failed to open manifest {} for writing", path.string() ) );
 
 	Json::StreamWriterBuilder builder;
-	builder[ "indentation" ] = "\t";
+	builder[ "indentation" ] = "";
 	file << Json::writeString( builder, root );
 
+	file.close();
 	if ( !file ) throw std::runtime_error( std::format( "Failed to write manifest {}", path.string() ) );
 }
 
@@ -97,6 +97,11 @@ CompactManifest readManifest( const std::filesystem::path& dir )
 	std::ifstream file { path };
 	if ( !file ) throw std::runtime_error( std::format( "No manifest at {}", path.string() ) );
 
+	return parseManifest( file, path );
+}
+
+CompactManifest parseManifest( std::istream& file, const std::filesystem::path& path )
+{
 	Json::Value root;
 	Json::CharReaderBuilder builder;
 	std::string errors;
@@ -118,6 +123,7 @@ CompactManifest readManifest( const std::filesystem::path& dir )
 	manifest.last_update_index = require( root, "last_update_index" ).asInt();
 	manifest.max_records_per_chunk = require( root, "max_records_per_chunk" ).asUInt64();
 	manifest.discard_terminal_deletes = require( root, "discard_terminal_deletes" ).asBool();
+	manifest.tags_file = require( root, "tags_file" ).asString();
 	manifest.relations_file = require( root, "relations_file" ).asString();
 	manifest.stats = statsFromJson( require( root, "stats" ) );
 
@@ -127,9 +133,10 @@ CompactManifest readManifest( const std::filesystem::path& dir )
 		for ( const auto& entry : chunks )
 		{
 			if ( !entry.isObject() ) continue;
-			manifest.chunks.push_back( ChunkEntry { entry.get( "file", "" ).asString(),
-				                                    entry.get( "records", Json::UInt64( 0 ) ).asUInt64(),
-				                                    entry.get( "mappings", Json::UInt64( 0 ) ).asUInt64() } );
+			manifest.chunks.push_back(
+				ChunkEntry { entry.get( "file", "" ).asString(),
+				             entry.get( "records", Json::UInt64( 0 ) ).asUInt64(),
+				             entry.get( "mappings", Json::UInt64( 0 ) ).asUInt64() } );
 		}
 	}
 

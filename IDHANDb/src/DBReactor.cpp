@@ -1,16 +1,19 @@
 #include "idhan/db/DBReactor.hpp"
 
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
+#include <spdlog/spdlog.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <stdexcept>
 #include <system_error>
 #include <unistd.h>
 
 #include "idhan/db/DBConnection.hpp"
+#include "idhan/db/DBOperation.hpp"
 
 namespace idhan::db
 {
@@ -77,8 +80,20 @@ void DBReactor::request( const std::shared_ptr< Watch >& watch )
 	if ( watch->scheduled.exchange( true, std::memory_order_acq_rel ) ) return;
 
 	m_workers->add(
-		[ watch ]
+		[ watch, scheduled_at = std::chrono::steady_clock::now() ]
 		{
+			const auto delay { std::chrono::steady_clock::now() - scheduled_at };
+			const auto& connection { *watch->connection };
+			if ( delay >= connection.config.slow_query_threshold )
+			{
+				const auto head { connection.getHead() };
+				spdlog::warn(
+					"PostgreSQL reactor worker waited {} ms to run on connection {}, pipeline head {}",
+					std::chrono::duration_cast< std::chrono::milliseconds >( delay ).count(),
+					connection.id,
+					head ? head->id() : 0 );
+			}
+
 			while ( true )
 			{
 				watch->pending.store( false, std::memory_order_release );
@@ -102,12 +117,13 @@ std::shared_ptr< DBReactor::Watch > DBReactor::findWatch( DBConnection* connecti
 	return found->second;
 }
 
-std::shared_ptr< DBReactor::Watch > DBReactor::findOrCreateWatch( std::shared_ptr< DBConnection > connection )
+std::shared_ptr< DBReactor::Watch > DBReactor::findOrCreateWatchLocked( std::shared_ptr< DBConnection > connection )
 {
-	std::lock_guard lock( m_mutex );
-	auto [ found, inserted ] { m_watches.try_emplace( connection.get(), std::make_shared< Watch >() ) };
-	if ( inserted ) found->second->connection = std::move( connection );
-	return found->second;
+	if ( auto found = m_watches.find( connection.get() ); found != m_watches.end() ) return found->second;
+
+	auto watch = std::make_shared< Watch >();
+	watch->connection = std::move( connection );
+	return m_watches.emplace( watch->connection.get(), watch ).first->second;
 }
 
 std::shared_ptr< DBReactor::Watch > DBReactor::removeWatch( DBConnection& connection )
@@ -124,9 +140,7 @@ void DBReactor::registerWatch(
 	const SocketInterest interest )
 {
 	std::lock_guard lock( m_mutex );
-	auto [ found, inserted ] { m_watches.try_emplace( connection.get(), std::make_shared< Watch >() ) };
-	auto& watch { *found->second };
-	if ( inserted ) watch.connection = std::move( connection );
+	auto& watch = *findOrCreateWatchLocked( std::move( connection ) );
 	if ( watch.socket >= 0 && watch.socket != socket ) throw std::logic_error( "Database connection socket changed" );
 	const bool unregistered { watch.socket < 0 };
 	watch.socket = socket;
@@ -134,7 +148,7 @@ void DBReactor::registerWatch(
 	epoll_event event {};
 	event.events = epollEvents( interest );
 	event.data.ptr = watch.connection.get();
-	epollControl( m_epoll_fd, inserted || unregistered ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, socket, &event );
+	epollControl( m_epoll_fd, unregistered ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, socket, &event );
 }
 
 void DBReactor::updateWatch( DBConnection& connection, const SocketInterest interest )
@@ -209,7 +223,11 @@ void DBReactor::unwatch( DBConnection& connection )
 void DBReactor::schedule( std::shared_ptr< DBConnection > connection )
 {
 	if ( !connection ) throw std::invalid_argument( "Cannot schedule a null database connection" );
-	std::shared_ptr< Watch > watch { findOrCreateWatch( std::move( connection ) ) };
+	std::shared_ptr< Watch > watch;
+	{
+		std::lock_guard lock( m_mutex );
+		watch = findOrCreateWatchLocked( std::move( connection ) );
+	}
 	request( watch );
 }
 
@@ -219,5 +237,13 @@ void DBReactor::stop()
 	notify();
 	if ( m_poller.joinable() ) m_poller.join();
 	m_workers->stop();
+
+	// A lease may outlive shutdown. Close its session now to release any transaction locks.
+	std::lock_guard lock( m_mutex );
+	for ( const auto& [ _, watch ] : m_watches )
+	{
+		watch->connection->stopAccepting();
+		watch->connection->closeSession();
+	}
 }
 } // namespace idhan::db

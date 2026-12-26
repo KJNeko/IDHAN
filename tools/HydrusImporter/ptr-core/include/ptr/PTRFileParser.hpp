@@ -58,10 +58,6 @@ ParsedUpdate parseUpdateFile( const std::filesystem::path& path );
 
 ParsedUpdate parseUpdateBytes( const std::vector< char >& compressed_data );
 
-ParsedUpdate parseUpdateJson( const Json::Value& root );
-
-DefinitionsUpdate parseDefinitionsUpdate( const Json::Value& serialisable_info );
-ContentUpdate parseContentUpdate( const Json::Value& serialisable_info );
 MetadataUpdate parseMetadataUpdate( const Json::Value& serialisable_info );
 
 MetadataUpdate parseMetadataCacheJson( const Json::Value& root );

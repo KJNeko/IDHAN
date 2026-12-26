@@ -7,6 +7,7 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "IDHANTypes.hpp"
@@ -64,6 +65,8 @@ struct DownloadSessionStatus
 	std::int64_t failed;
 	std::int64_t canceled;
 	std::int64_t skipped;
+	std::int64_t unavailable;
+	std::int64_t unresolved;
 };
 
 struct DownloadSessionRecord
@@ -81,9 +84,11 @@ struct DownloadSessionWorkStatus
 	std::int64_t created_at;
 	std::optional< std::int64_t > finished_at;
 	std::optional< std::string > error_message;
+	std::optional< std::string > unavailable_reason;
 	std::optional< std::string > url;
 	std::optional< std::string > tags_json;
 	std::optional< std::string > generator_json;
+	bool error_silenced {};
 	std::vector< DownloadSessionRecord > record_ids {};
 };
 
@@ -104,7 +109,14 @@ struct DownloadSessionError
 	SessionUrlID id;
 	std::optional< std::string > url;
 	std::optional< std::string > error_message;
+	bool error_silenced {};
 };
+
+[[nodiscard]] runtime::Task< bool > setDownloadErrorSilenced(
+	DBContext& db,
+	DownloadSessionID session,
+	SessionUrlID item,
+	bool silenced );
 
 struct LearnedDownloadHost
 {
@@ -155,7 +167,7 @@ struct LearnedDownloadHost
 [[nodiscard]] runtime::Task< std::vector< DownloadSessionWorkStatus > > downloadSessionItems(
 	DBContext& db,
 	DownloadSessionID session,
-	std::vector< SessionUrlID > ids );
+	std::optional< std::vector< SessionUrlID > > ids );
 [[nodiscard]] runtime::Task< std::optional< DownloadSessionWorkStatus > > downloadSessionItem(
 	DBContext& db,
 	DownloadSessionID session,
@@ -164,6 +176,7 @@ struct LearnedDownloadHost
 enum class DownloadWorkStart
 {
 	started,
+	resume_metadata,
 	skipped,
 	unavailable
 };
@@ -204,11 +217,30 @@ struct FollowedUrlImport
 [[nodiscard]] runtime::Task< std::optional< std::vector< PendingDownloadWork > > > retryFailedDownloadWork(
 	DBContext& db,
 	DownloadSessionID session );
-[[nodiscard]] runtime::Task< bool > addDownloadSessionRecord(
+
+struct ImportMetadata
+{
+	std::int64_t id;
+	RecordID record;
+	Json::Value metadata;
+	std::string source_url;
+	std::optional< std::int64_t > posted_us;
+	std::optional< std::int64_t > source_us;
+};
+
+struct SavedImport
+{
+	std::int64_t id;
+	bool linked;
+};
+
+[[nodiscard]] runtime::Task< SavedImport > addDownloadSessionRecord(
 	DBContext& db,
 	SessionUrlID item,
-	RecordID record,
+	const ImportMetadata& data,
 	bool existing );
+[[nodiscard]] runtime::Task< std::vector< ImportMetadata > > pendingImportMetadata( DBContext& db, SessionUrlID item );
+[[nodiscard]] runtime::Task<> completeImportMetadata( DBContext& db, std::int64_t id );
 [[nodiscard]] runtime::Task< std::optional< RecordID > > findDownloadSessionRecordByHash(
 	DBContext& db,
 	SessionUrlID item,
@@ -222,6 +254,16 @@ struct FollowedUrlImport
 	SessionUrlID item,
 	std::vector< std::string > spellings );
 
+enum class DownloadWorkOutcome
+{
+	completed,
+	skipped,
+	skipped_unparsable,
+	unavailable
+};
+
+[[nodiscard]] std::string_view downloadWorkStatus( DownloadWorkOutcome outcome );
+
 struct FinishedDownloadWork
 {
 	std::optional< std::string > error;
@@ -232,7 +274,10 @@ struct FinishedDownloadWork
 	DownloadSessionID session,
 	SessionUrlID id,
 	std::optional< std::string > error,
-	std::optional< std::string > canonical_url );
+	std::optional< std::string > canonical_url,
+	DownloadWorkOutcome outcome,
+	bool dead_subscription,
+	std::optional< std::string > unavailable_reason );
 [[nodiscard]] runtime::Task<> requeueDownloadWork( DBContext& db, DownloadSessionID session, SessionUrlID id );
 
 } // namespace idhan::db

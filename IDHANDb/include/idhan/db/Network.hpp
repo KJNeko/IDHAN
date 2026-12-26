@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <meta>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -21,32 +23,40 @@ constexpr T networkOrder( T value )
 	return value;
 }
 
+namespace detail
+{
+consteval std::meta::info networkBits( std::meta::info scalar )
+{
+	if ( !std::meta::is_arithmetic_type( scalar ) || scalar == ^^bool ) throw "Expected a non-boolean arithmetic type";
+
+	for ( const auto bits : { ^^typename std::uint16_t, ^^typename std::uint32_t, ^^typename std::uint64_t } )
+		if ( std::meta::size_of( bits ) == std::meta::size_of( scalar ) ) return bits;
+
+	throw "Unsupported network scalar size";
+}
+} // namespace detail
+
+template < typename T >
+constexpr auto networkBytes( T value )
+{
+	using Bits = [:detail::networkBits( ^^T ):];
+	const auto bits { networkOrder< std::endian::native >( std::bit_cast< Bits >( value ) ) };
+	return std::bit_cast< std::array< std::byte, sizeof( T ) > >( bits );
+}
+
 template < typename T >
 std::vector< std::byte > encodeNetwork( T value )
 {
-	static_assert( std::is_arithmetic_v< T > && !std::is_same_v< T, bool > );
-	static_assert( sizeof( T ) == 2 || sizeof( T ) == 4 || sizeof( T ) == 8 );
-	using Bits = std::conditional_t<
-		sizeof( T ) == 2,
-		std::uint16_t,
-		std::conditional_t< sizeof( T ) == 4, std::uint32_t, std::uint64_t > >;
-	const auto bits { networkOrder< std::endian::native >( std::bit_cast< Bits >( value ) ) };
-	std::vector< std::byte > result( sizeof( T ) );
-	std::memcpy( result.data(), &bits, sizeof( bits ) );
-	return result;
+	const auto bytes = networkBytes( value );
+	return { bytes.begin(), bytes.end() };
 }
 
 template < typename T >
 T decodeNetwork( std::span< const std::byte > bytes )
 {
-	static_assert( std::is_arithmetic_v< T > && !std::is_same_v< T, bool > );
-	static_assert( sizeof( T ) == 2 || sizeof( T ) == 4 || sizeof( T ) == 8 );
 	if ( bytes.size() != sizeof( T ) ) throw std::invalid_argument( "Invalid network scalar length" );
 
-	using Bits = std::conditional_t<
-		sizeof( T ) == 2,
-		std::uint16_t,
-		std::conditional_t< sizeof( T ) == 4, std::uint32_t, std::uint64_t > >;
+	using Bits = [:detail::networkBits( ^^T ):];
 	Bits bits;
 	std::memcpy( &bits, bytes.data(), sizeof( bits ) );
 	return std::bit_cast< T >( networkOrder< std::endian::native >( bits ) );

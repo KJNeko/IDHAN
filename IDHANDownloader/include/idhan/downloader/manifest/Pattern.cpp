@@ -23,20 +23,23 @@ static std::optional< std::string > percentDecode( const std::string_view text )
 			continue;
 		}
 
+
 		if ( index + 2 >= text.size() ) return std::nullopt;
+
 
 		unsigned value {};
 		const auto* first { text.data() + index + 1 };
 		const auto [ end, error ] { std::from_chars( first, first + 2, value, 16 ) };
-		if ( error != std::errc {} ) return std::nullopt;
+		if ( error != std::errc {} || end != first + 2 ) return std::nullopt;
 
-		if ( end != first + 2 ) return std::nullopt;
 
 		decoded += static_cast< char >( value );
 		index += 2;
 	}
 
+
 	if ( !simdjson::validate_utf8( decoded.data(), decoded.size() ) ) return std::nullopt;
+
 
 	return decoded;
 }
@@ -52,12 +55,14 @@ static bool addCapture( URLCaptures& captures, const std::string& name, std::str
 	const auto [ existing, inserted ] { captures.try_emplace( name, value ) };
 	if ( inserted ) return true;
 
+
 	return existing->second == value;
 }
 
 static AdaPattern initAdaPattern( const element json )
 {
 	ada::url_pattern_init init {};
+
 
 	init.protocol = optional< std::string >( json, "protocol" );
 	init.username = std::string {};
@@ -69,21 +74,26 @@ static AdaPattern initAdaPattern( const element json )
 	init.hash = optional< std::string >( json, "hash" );
 	init.base_url = optional< std::string >( json, "baseURL" );
 
+
 	auto pattern_e { ada::parse_url_pattern< ada::url_pattern_regex::std_regex_provider >(
 		std::variant< std::string_view, ada::url_pattern_init > { std::move( init ) } ) };
+
 
 	if ( !pattern_e.has_value() )
 	{
 		throw std::runtime_error( "Invalid URL pattern in manifest" );
 	}
 
+
 	const auto& pattern { pattern_e.value() };
+
 
 	spdlog::trace(
 		"URL pattern: hostname='{}', pathname='{}', search='{}'",
 		pattern.get_hostname(),
 		pattern.get_pathname(),
 		pattern.get_search() );
+
 
 	return std::move( pattern_e.value() );
 }
@@ -94,10 +104,12 @@ static SearchPattern initSearchPattern( const element json )
 	SearchPattern pattern {};
 	if ( !search_params ) return pattern;
 
+
 	for ( const auto entry : object( search_params.value() ) )
 	{
 		pattern.m_queries.emplace_back( std::string { entry.key }, entry.value );
 	}
+
 
 	return pattern;
 }
@@ -117,16 +129,20 @@ std::optional< URLCaptures > SearchPattern::tryMatch( const std::string_view sea
 		const auto values { params.get_all( query.m_key ) };
 		if ( values.size() != 1 ) return std::nullopt;
 
+
 		const auto& value { values.front() };
 		if ( query.m_capture )
 		{
 			if ( !addCapture( captures, query.m_value, std::string { value } ) ) return std::nullopt;
 
+
 			continue;
 		}
 
+
 		if ( value != query.m_value ) return std::nullopt;
 	}
+
 
 	return captures;
 }
@@ -143,46 +159,32 @@ std::optional< URLCaptures > Pattern::tryMatch( const ada::url_aggregator& url )
 		href = sanitized.get_href();
 	}
 
-	auto match_e { m_ada_pattern.exec( href ) };
-	if ( !match_e.has_value() )
-	{
-		return std::nullopt;
-	}
 
-	const auto& match { match_e.value() };
-	if ( !match.has_value() )
-	{
-		return std::nullopt;
-	}
+	const auto match { m_ada_pattern.exec( href ) };
+	if ( !match || !*match ) return std::nullopt;
+
 
 	auto captures { m_search_pattern.tryMatch( url.get_search() ) };
-	if ( !captures.has_value() )
-	{
-		return std::nullopt;
-	}
+	if ( !captures ) return std::nullopt;
 
-	auto& found { *captures };
-	const auto& result { match.value() };
+
+	const auto& result { **match };
 	for ( const auto* component :
-	      { &result.protocol,
-	        &result.hostname,
-	        &result.port,
-	        &result.pathname,
-	        &result.search,
-	        &result.hash } )
+	      { &result.protocol, &result.hostname, &result.port, &result.pathname, &result.search, &result.hash } )
 	{
 		for ( const auto& [ name, value ] : component->groups )
 		{
-			if ( !value.has_value() ) continue;
+			if ( !value || isPositional( name ) ) continue;
 
-			if ( isPositional( name ) ) continue;
 
 			auto decoded { percentDecode( *value ) };
 			if ( !decoded ) return std::nullopt;
 
-			if ( !addCapture( found, name, std::move( *decoded ) ) ) return std::nullopt;
+
+			if ( !addCapture( *captures, name, std::move( *decoded ) ) ) return std::nullopt;
 		}
 	}
 
-	return std::move( found );
+
+	return captures;
 }

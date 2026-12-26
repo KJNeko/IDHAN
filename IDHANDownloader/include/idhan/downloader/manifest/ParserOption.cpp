@@ -1,44 +1,49 @@
 #include "ParserOption.hpp"
 
-#include "JsonDecoding.hpp"
-#include <spdlog/spdlog.h>
+#include <cmath>
+
+#include "JsonDecodingValues.hpp"
 
 using namespace idhan::downloader::manifest_json;
 
-ParserOption::ParserOption( element json ) :
-  m_name { read< std::string >( json, "name" ) }, m_description { read< std::string >( json, "description" ) }
+static void validateNumber( const element json, const std::string_view name, const double number )
 {
+	const auto minimum { optional< double >( json, "minimum" ) };
+	if ( minimum && number < *minimum ) invalid( name, "default is below minimum" );
+
+
+	if ( !optional< bool >( json, "integer" ).value_or( false ) ) return;
+
+
+	if ( std::trunc( number ) != number || std::abs( number ) > static_cast< double >( js_max_safe_integer ) )
+	{
+		invalid( name, "default must be a safe integer" );
+	}
+}
+
+ParserOption::ParserOption( const element json ) : m_name { read< std::string >( json, "name" ) }
+{
+	// The SDK applies defaults. The host only needs the OAuth switch after validation.
+	(void)read< std::string >( json, "description" );
 	const auto type { read< std::string >( json, "type" ) };
 	const auto value { required( json, "default" ) };
+
+
 	if ( type == "boolean" )
 	{
-		m_type = Type::BOOLEAN;
-		m_default = decode< bool >( value );
+		m_boolean_default = decode< bool >( value );
 	}
 	else if ( type == "number" )
 	{
-		m_type = Type::NUMBER;
-		const auto number { decode< double >( value ) };
-		m_minimum = optional< double >( json, "minimum" );
-		m_integer = optional< bool >( json, "integer" ).value_or( false );
-		if ( m_minimum && number < m_minimum.value() ) invalid( m_name, "default is below minimum" );
-
-		if ( m_integer && ( std::trunc( number ) != number || std::abs( number ) > static_cast< double >( js_max_safe_integer ) ) )
-		{
-			invalid( m_name, "default must be a safe integer" );
-		}
-
-		m_default = number;
+		validateNumber( json, m_name, decode< double >( value ) );
 	}
 	else if ( type == "string" )
 	{
-		m_type = Type::STRING;
-		m_default = decode< std::string >( value );
+		(void)decode< std::string >( value );
 	}
 	else if ( type == "string[]" )
 	{
-		m_type = Type::STRING_ARRAY;
-		m_default = array< std::string >( value );
+		(void)array< std::string >( value );
 	}
 	else
 	{

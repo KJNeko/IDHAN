@@ -1,13 +1,14 @@
 #include "SearchQuery.hpp"
 
-#include <folly/coro/Collect.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <limits>
 #include <ranges>
 
+#include "core/search/SortKey.hpp"
+#include "db/LookupCaches.hpp"
+#include "httpapi/tagHelpers.hpp"
 #include "logging/format_ns.hpp"
 #include "logging/log.hpp"
 #include "splitTag.hpp"
@@ -29,64 +30,6 @@ template < typename... Args >
 	auto message { format_ns::format( fmt, std::forward< Args >( args )... ) };
 	log::warn( message );
 	return http::Response::error( 404, std::move( message ) );
-}
-
-static SearchResults toResults( const search::Set& set, const bool want_hashes )
-{
-	SearchResults out {};
-	out.record_ids = set.ids();
-	if ( want_hashes && set.hashes() ) out.hashes = *set.hashes();
-	return out;
-}
-
-constexpr std::string_view tag_name_query {
-	//language=postgresql
-	R"SQL(
-		SELECT
-		    tag_id AS id,
-		    tag_text AS name
-		FROM tags
-		WHERE tag_id = ANY ($1)
-	)SQL"
-};
-constexpr std::string_view namespace_name_query {
-	//language=postgresql
-	R"SQL(
-		SELECT
-		    namespace_id AS id,
-		    namespace_text AS name
-		FROM tag_namespaces
-		WHERE namespace_id = ANY ($1)
-	)SQL"
-};
-
-using NameMap = std::unordered_map< TagID, std::string >;
-
-static runtime::Task<> completeNames(
-	db::DBContext& db,
-	std::string query,
-	const std::vector< TagID >& ids,
-	NameMap& names )
-{
-	std::vector< TagID > missing {};
-	for ( const auto id : ids )
-		if ( !names.contains( id ) ) missing.push_back( id );
-
-	if ( missing.empty() ) co_return;
-
-	db::DBBindings bindings {};
-	bindings.bind( missing );
-
-	const auto rows { co_await db.query( std::move( query ), std::move( bindings ) ).rows< TagID, std::string >() };
-
-	for ( const auto& [ id, name ] : rows ) names.insert_or_assign( id, name );
-}
-
-static std::string nameOf( const NameMap& names, const TagID id )
-{
-	const auto it { names.find( id ) };
-	if ( it == names.end() ) return std::to_string( id );
-	return format_ns::format( "\'{}\'", it->second );
 }
 
 static std::uint64_t byteUnitMultiplier( const std::string_view unit )
@@ -696,8 +639,8 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 
 	if ( m_duration_search == DurationSearchType::HasDuration )
 		add( {},
-			 //language=postgresql
-			 R"SQL(
+		     //language=postgresql
+		     R"SQL(
 				 EXISTS (
 				     SELECT
 				         1
@@ -705,12 +648,12 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 				     WHERE pvmd.record_id = fi.record_id
 				 )
 			 )SQL",
-			 "system:has duration" );
+		     "system:has duration" );
 
 	if ( m_duration_search == DurationSearchType::NoDuration )
 		add( {},
-			 //language=postgresql
-			 R"SQL(
+		     //language=postgresql
+		     R"SQL(
 				 NOT EXISTS (
 				     SELECT
 				         1
@@ -718,7 +661,7 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 				     WHERE pvmd.record_id = fi.record_id
 				 )
 			 )SQL",
-			 "system:no duration" );
+		     "system:no duration" );
 
 	const auto addEmbedded =
 		[ &add ]( const EmbeddedSearchType search, const std::string_view condition, const std::string_view name )
@@ -742,7 +685,7 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 					         AND {})
 				 )SQL",
 				 test ),
-			 format_ns::format( "system:{} {}", has ? "has" : "no", name ) );
+		     format_ns::format( "system:{} {}", has ? "has" : "no", name ) );
 	};
 
 	addEmbedded( m_exif_search, "pimd.has_exif", "exif" );
@@ -751,8 +694,8 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 
 	if ( m_in_archive_search == ArchiveSearchType::InArchive )
 		add( {},
-			 //language=postgresql
-			 R"SQL(
+		     //language=postgresql
+		     R"SQL(
 				 EXISTS (
 				     SELECT
 				         1
@@ -760,12 +703,12 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 				     WHERE pam.record_id = fi.record_id
 				 )
 			 )SQL",
-			 "system:in archive" );
+		     "system:in archive" );
 
 	if ( m_in_archive_search == ArchiveSearchType::NoArchive )
 		add( {},
-			 //language=postgresql
-			 R"SQL(
+		     //language=postgresql
+		     R"SQL(
 				 NOT EXISTS (
 				     SELECT
 				         1
@@ -773,12 +716,12 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 				     WHERE pam.record_id = fi.record_id
 				 )
 			 )SQL",
-			 "system:not in archive" );
+		     "system:not in archive" );
 
 	if ( m_is_archive_search == IsArchiveSearchType::IsArchive )
 		add( {},
-			 //language=postgresql
-			 R"SQL(
+		     //language=postgresql
+		     R"SQL(
 				 EXISTS (
 				     SELECT
 				         1
@@ -786,12 +729,12 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 				     WHERE pamd.record_id = fi.record_id
 				 )
 			 )SQL",
-			 "system:is archive" );
+		     "system:is archive" );
 
 	if ( m_is_archive_search == IsArchiveSearchType::NotArchive )
 		add( {},
-			 //language=postgresql
-			 R"SQL(
+		     //language=postgresql
+		     R"SQL(
 				 NOT EXISTS (
 				     SELECT
 				         1
@@ -799,7 +742,7 @@ std::vector< searchfetch::PredicateSource > SearchQuery::buildPredicates() const
 				     WHERE pamd.record_id = fi.record_id
 				 )
 			 )SQL",
-			 "system:is not archive" );
+		     "system:is not archive" );
 
 	if ( m_archive_search.m_active )
 		add( {},
@@ -869,16 +812,25 @@ runtime::Task< std::expected< std::unordered_map< std::string, TagID >, http::Re
 	db::DBContext& db,
 	std::vector< std::string > tags )
 {
-	std::vector< std::string > namespaces {};
-	std::vector< std::string > subtags {};
-	namespaces.reserve( tags.size() );
-	subtags.reserve( tags.size() );
-	for ( const auto& tag : tags )
+	std::unordered_map< std::string, TagID > result;
+	std::vector< std::size_t > missing;
+	std::vector< std::string > namespaces;
+	std::vector< std::string > subtags;
+	for ( std::size_t i = 0; i < tags.size(); ++i )
 	{
-		auto [ tag_namespace, tag_subtag ] = splitTag( tag );
+		auto [ tag_namespace, tag_subtag ] = splitTag( tags[ i ] );
+		if ( const auto id { tag_cache::lookup( tag_cache::key( tag_namespace, tag_subtag ) ) } )
+		{
+			result.emplace( tags[ i ], *id );
+			continue;
+		}
+
+		missing.push_back( i );
 		namespaces.emplace_back( std::move( tag_namespace ) );
 		subtags.emplace_back( std::move( tag_subtag ) );
 	}
+
+	if ( missing.empty() ) co_return result;
 
 	constexpr std::string_view query {
 		//language=postgresql
@@ -900,9 +852,12 @@ runtime::Task< std::expected< std::unordered_map< std::string, TagID >, http::Re
 
 	const auto rows { co_await db.query( std::string { query }, std::move( bindings ) ).rows< TagID, std::int64_t >() };
 
-	std::unordered_map< std::string, TagID > result {};
-
-	for ( const auto& [ tag_id, ord ] : rows ) result.emplace( tags[ static_cast< std::size_t >( ord ) - 1 ], tag_id );
+	for ( const auto& [ tag_id, ord ] : rows )
+	{
+		const auto index { static_cast< std::size_t >( ord ) - 1 };
+		result.emplace( tags[ missing[ index ] ], tag_id );
+		tag_cache::insert( tag_cache::key( namespaces[ index ], subtags[ index ] ), tag_id );
+	}
 
 	for ( const auto& tag : tags )
 		if ( !result.contains( tag ) ) [[unlikely]]
@@ -915,32 +870,30 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setTags(
 	db::DBContext& db,
 	const std::vector< std::string >& tags )
 {
-	std::vector< std::string > positive_tags {};
-	std::vector< std::string > negative_tags {};
-
+	// Resolve positives first to preserve which unknown tag is reported.
+	std::vector< std::string > names;
+	names.reserve( tags.size() );
 	for ( const auto& tag : tags )
+		if ( !tag.starts_with( '-' ) ) names.push_back( tag );
+
+	const auto positive_count { names.size() };
+	for ( const auto& tag : tags )
+		if ( tag.starts_with( '-' ) ) names.push_back( tag.substr( 1 ) );
+
+	auto resolved { co_await resolveTags( db, names ) };
+	if ( !resolved ) co_return std::move( resolved.error() );
+
+	std::vector< TagID > positive_ids;
+	std::vector< TagID > negative_ids;
+	for ( std::size_t i = 0; i < names.size(); ++i )
 	{
-		if ( tag.starts_with( "-" ) )
-			negative_tags.push_back( tag.substr( 1 ) );
-		else
-			positive_tags.push_back( tag );
+		const auto id { resolved->at( names[ i ] ) };
+		auto& ids { i < positive_count ? positive_ids : negative_ids };
+		ids.push_back( id );
 	}
 
-	auto positive_map { co_await resolveTags( db, positive_tags ) };
-	if ( !positive_map ) co_return std::move( positive_map.error() );
-	auto negative_map { co_await resolveTags( db, negative_tags ) };
-	if ( !negative_map ) co_return std::move( negative_map.error() );
-
-	std::vector< TagID > positive_ids {};
-	for ( const auto& tag_id : *positive_map | std::views::values ) positive_ids.emplace_back( tag_id );
-	std::vector< TagID > negative_ids {};
-	for ( const auto& tag_id : *negative_map | std::views::values ) negative_ids.emplace_back( tag_id );
-
-	for ( const auto& [ text, tag_id ] : *positive_map ) m_tag_names.insert_or_assign( tag_id, text );
-	for ( const auto& [ text, tag_id ] : *negative_map ) m_tag_names.insert_or_assign( tag_id, text );
-
-	addPositiveTags( positive_ids );
-	addNegativeTags( negative_ids );
+	addPositiveTags( std::move( positive_ids ) );
+	addNegativeTags( std::move( negative_ids ) );
 
 	co_return std::nullopt;
 }
@@ -951,6 +904,8 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 {
 	if ( vector.empty() ) co_return std::nullopt;
 
+	auto& cache { db::cache::namespaces() };
+	std::vector< NamespaceID > resolved;
 	std::vector< std::string > namespaces {};
 	namespaces.reserve( vector.size() );
 	for ( const auto& tag : vector )
@@ -961,7 +916,20 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 		const auto namespace_end { tag.find_first_of( ":" ) };
 		if ( namespace_end == std::string::npos || namespace_end == 0 )
 			co_return badRequest( "Invalid namespace wildcard: \'{}\'", tag );
-		namespaces.emplace_back( tag.substr( 0, namespace_end ) );
+
+		auto name { tag.substr( 0, namespace_end ) };
+		if ( auto ns { cache.lookup( name ) } )
+		{
+			resolved.push_back( ns->id );
+		}
+		else
+			namespaces.push_back( std::move( name ) );
+	}
+
+	if ( namespaces.empty() )
+	{
+		addNamespaces( std::move( resolved ) );
+		co_return std::nullopt;
 	}
 
 	db::DBBindings bindings {};
@@ -974,26 +942,25 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardNamespa
 				R"SQL(
 					SELECT
 					    tag_namespaces.namespace_id,
-					    requested.namespace_text
+					    requested.input_text, requested.namespace_text
 					FROM (
-					    SELECT DISTINCT
+					    SELECT DISTINCT input_text,
 					        fold_tag_text (input_text) AS namespace_text
 					    FROM UNNEST($1::TEXT[]) AS input_text
 					) AS requested
 					    LEFT JOIN tag_namespaces ON tag_namespaces.namespace_text = requested.namespace_text
 				)SQL",
 				std::move( bindings ) )
-			.rows< std::optional< NamespaceID >, std::string >()
+			.rows< std::optional< NamespaceID >, std::string, std::string >()
 	};
 
-	std::vector< NamespaceID > resolved {};
-	resolved.reserve( namespace_search.size() );
-	for ( const auto& [ namespace_id, namespace_text ] : namespace_search )
+	for ( const auto& [ namespace_id, input_text, namespace_text ] : namespace_search )
 	{
 		if ( !namespace_id ) co_return notFound( "Namespace \'{}\' in the search does not exist", namespace_text );
 
+		cache.insert( input_text, { *namespace_id, namespace_text } );
+		db::cache::namespaceNames().insert( *namespace_id, namespace_text );
 		resolved.emplace_back( *namespace_id );
-		m_namespace_names.insert_or_assign( *namespace_id, namespace_text );
 	}
 	addNamespaces( std::move( resolved ) );
 
@@ -1033,33 +1000,42 @@ runtime::Task< std::optional< http::Response > > SearchQuery::setWildcardTags(
 {
 	if ( vector.empty() ) co_return std::nullopt;
 
-	for ( const auto& tag : vector )
+	std::vector< std::string > patterns;
+	patterns.reserve( vector.size() );
+	for ( std::string_view wildcard : vector )
 	{
-		const bool negated { tag.starts_with( "-" ) };
-		const std::string_view wildcard { negated ? std::string_view { tag }.substr( 1 ) : std::string_view { tag } };
+		if ( wildcard.starts_with( '-' ) ) wildcard.remove_prefix( 1 );
+		if ( wildcard.empty() ) break;
+		patterns.push_back( wildcardToLikePattern( wildcard ) );
+	}
 
-		if ( wildcard.empty() ) co_return badRequest( "Empty tag wildcard: \'{}\'", tag );
-
-		const auto pattern { wildcardToLikePattern( wildcard ) };
-
+	// Resolve only the valid prefix so an earlier unmatched wildcard still wins.
+	std::vector< std::vector< TagID > > matches( patterns.size() );
+	if ( !patterns.empty() )
+	{
 		db::DBBindings bindings {};
-		bindings.bind( pattern );
-
-		const auto matched {
-			co_await db.query( std::string { wildcard_tag_query }, std::move( bindings ) ).rows< TagID >()
+		bindings.bind( patterns );
+		const auto rows {
+			co_await db.query( std::string { wildcard_tag_query }, std::move( bindings ) ).rows< std::int64_t, TagID >()
 		};
 
-		if ( matched.empty() ) co_return notFound( "No tags match wildcard \'{}\'", wildcard );
+		for ( const auto& [ ord, id ] : rows ) matches[ static_cast< std::size_t >( ord ) - 1 ].push_back( id );
+	}
 
-		std::vector< TagID > tag_ids {};
-		tag_ids.reserve( matched.size() );
-		for ( const auto& [ tag_id ] : matched ) tag_ids.emplace_back( tag_id );
+	for ( std::size_t i = 0; i < matches.size(); ++i )
+	{
+		const auto& tag { vector[ i ] };
+		const bool negated { tag.starts_with( '-' ) };
+		auto wildcard { tag.substr( negated ? 1 : 0 ) };
+		if ( matches[ i ].empty() ) co_return notFound( "No tags match wildcard '{}'", wildcard );
 
 		if ( negated )
-			addNegativeWildcard( std::move( tag_ids ), std::string { wildcard } );
+			addNegativeWildcard( std::move( matches[ i ] ), std::move( wildcard ) );
 		else
-			addPositiveWildcard( std::move( tag_ids ), std::string { wildcard } );
+			addPositiveWildcard( std::move( matches[ i ] ), std::move( wildcard ) );
 	}
+
+	if ( matches.size() < vector.size() ) co_return badRequest( "Empty tag wildcard: '{}'", vector[ matches.size() ] );
 
 	co_return std::nullopt;
 }
@@ -1116,14 +1092,6 @@ static void appendWildcardGroup( std::vector< Group >& groups, std::vector< TagI
 	tag_ids.erase( beg, end );
 
 	groups.emplace_back( Group { std::move( tag_ids ), std::move( pattern ) } );
-}
-
-std::string SearchQuery::wildcardLabel( const char sign, const WildcardGroup& group, const std::size_t index )
-{
-	if ( group.pattern.empty() )
-		return format_ns::format( "{}wildcard[{}] ({} tags)", sign, index, group.tag_ids.size() );
-
-	return format_ns::format( "{}wildcard:\'{}\' ({} tags)", sign, group.pattern, group.tag_ids.size() );
 }
 
 void SearchQuery::addPositiveWildcard( std::vector< TagID > tag_ids, std::string pattern )
@@ -1350,159 +1318,115 @@ void SearchQuery::setIncludeDeleted( const bool value )
 	m_include_deleted = value;
 }
 
-runtime::Task< idhan::search::Set > SearchQuery::evaluate(
-	db::DBContext& db,
-	std::vector< TagDomainID > tag_domain_ids,
-	const bool want_hashes )
-{
-	m_stats = std::make_shared< idhan::search::SearchStats >();
-
-	const auto key_type { idhan::search::sortKeySpec( m_sort_type ).type };
-
-	log::debug(
-		"Search evaluate: {} positive tags, {} negative tags, {} wildcards, {} namespaces, {} domains, {}",
-		m_positive_tags.size(),
-		m_negative_tags.size(),
-		m_positive_wildcards.size() + m_negative_wildcards.size(),
-		m_namespace_ids.size(),
-		tag_domain_ids.empty() ? std::string( "all" ) : std::to_string( tag_domain_ids.size() ),
-		idhan::search::describeSortKey( m_sort_type, m_display_mode ) );
-
-	if ( const auto impossible { impossiblePredicate() } )
-	{
-		log::warn( "system:{} was bounded to a range nothing can satisfy; the search matches no records", *impossible );
-		m_stats->record( format_ns::format( "system:{} (impossible range)", *impossible ), 0, search::StepKind::Fold );
-		co_return idhan::search::Set::emptyOf( key_type );
-	}
-
-	std::vector< TagID > tag_ids { m_positive_tags };
-	tag_ids.insert( tag_ids.end(), m_negative_tags.begin(), m_negative_tags.end() );
-
-	co_await completeNames( db, std::string { tag_name_query }, tag_ids, m_tag_names );
-	co_await completeNames( db, std::string { namespace_name_query }, m_namespace_ids, m_namespace_names );
-
-	const searchfetch::FetchContext ctx {
-		db, m_sort_type, want_hashes, std::move( tag_domain_ids ), m_stats, m_display_mode, m_include_deleted
-	};
-
-	std::vector< runtime::Task< idhan::search::Set > > tasks {};
-	std::vector< std::string > labels {};
-
-	const auto queue = [ &tasks, &labels ]( runtime::Task< idhan::search::Set > task, std::string label )
-	{
-		tasks.emplace_back( std::move( task ) );
-		labels.emplace_back( std::move( label ) );
-	};
-
-	for ( const auto tag : m_positive_tags )
-	{
-		auto label { format_ns::format( "+tag:{}", nameOf( m_tag_names, tag ) ) };
-		auto task { searchfetch::fetchTag( ctx, tag, label ) };
-		queue( std::move( task ), std::move( label ) );
-	}
-
-	for ( std::size_t i = 0; i < m_positive_wildcards.size(); ++i )
-	{
-		auto label { wildcardLabel( '+', m_positive_wildcards[ i ], i ) };
-		auto task { searchfetch::fetchAnyTag( ctx, m_positive_wildcards[ i ].tag_ids, label ) };
-		queue( std::move( task ), std::move( label ) );
-	}
-
-	for ( const auto tag_namespace : m_namespace_ids )
-	{
-		auto label { format_ns::format( "+namespace:{}", nameOf( m_namespace_names, tag_namespace ) ) };
-		auto task { searchfetch::fetchNamespace( ctx, tag_namespace, label ) };
-		queue( std::move( task ), std::move( label ) );
-	}
-
-	for ( auto& predicate : buildPredicates() )
-	{
-		auto label { format_ns::format( "+{}", predicate.description ) };
-		auto task { searchfetch::fetchPredicate( ctx, std::move( predicate ), label ) };
-		queue( std::move( task ), std::move( label ) );
-	}
-
-	const std::size_t positive_count { tasks.size() };
-
-	for ( const auto tag : m_negative_tags )
-	{
-		auto label { format_ns::format( "-tag:{}", nameOf( m_tag_names, tag ) ) };
-		auto task { searchfetch::fetchTag( ctx, tag, label ) };
-		queue( std::move( task ), std::move( label ) );
-	}
-
-	for ( std::size_t i = 0; i < m_negative_wildcards.size(); ++i )
-	{
-		auto label { wildcardLabel( '-', m_negative_wildcards[ i ], i ) };
-		auto task { searchfetch::fetchAnyTag( ctx, m_negative_wildcards[ i ].tag_ids, label ) };
-		queue( std::move( task ), std::move( label ) );
-	}
-
-	auto sets { co_await folly::coro::collectAllRange( std::move( tasks ) ) };
-
-	idhan::search::Set result {};
-	bool narrowed { false };
-
-	for ( std::size_t i = 0; i < positive_count; ++i )
-	{
-		if ( narrowed )
-			result = result & sets[ i ];
-		else
-			result = std::move( sets[ i ] );
-
-		narrowed = true;
-		m_stats->record( labels[ i ], result.size(), search::StepKind::Fold, 0, result.inverted() );
-	}
-
-	if ( !narrowed ) result = ~idhan::search::Set::emptyOf( key_type );
-
-	for ( std::size_t i = positive_count; i < sets.size(); ++i )
-	{
-		result = result & ~std::move( sets[ i ] );
-		m_stats->record( labels[ i ], result.size(), search::StepKind::Fold, 0, result.inverted() );
-	}
-
-	co_return result;
-}
-
 runtime::Task< SearchResults > SearchQuery::query(
 	db::DBContext& db,
 	std::vector< TagDomainID > tag_domain_ids,
 	[[maybe_unused]] const bool return_ids,
 	const bool return_hashes )
 {
-	const auto limit { effectiveLimit() };
-	const std::size_t offset { m_offset.value_or( 0 ) };
+	if ( impossiblePredicate() ) co_return SearchResults {};
+	co_await searchfetch::orderByRarity( db, m_display_mode, tag_domain_ids, m_positive_tags );
 
-	auto set { co_await evaluate( db, std::move( tag_domain_ids ), return_hashes ) };
-
-	if ( set.inverted() )
+	db::DBBindings bindings;
+	const auto parameter = [ & ]( const auto& value )
 	{
-		const searchfetch::FetchContext page_ctx {
-			db, m_sort_type, return_hashes, {}, m_stats, m_display_mode, m_include_deleted
-		};
-		const auto page { co_await searchfetch::fetchPage( page_ctx, set.ids(), m_order, offset, limit ) };
+		bindings.bind( value );
+		return "$" + std::to_string( bindings.values().size() );
+	};
+	const auto table = searchfetch::tagMappingTable( m_display_mode );
+	const auto spec = search::sortKeySpec( m_sort_type, m_display_mode );
+	std::string joins { spec.joins };
+	std::string where = m_include_deleted ? "TRUE" : "fi.cluster_delete_time IS NULL";
 
-		log::debug( "{}", m_stats->summary() );
+	// Each term may be supported by a different selected domain. Deduplicate
+	// the driver once, then use semi/anti joins keyed only by record ID.
+	std::string domainFilter;
+	const auto term = [ & ]( std::string condition, bool negative, bool driver )
+	{
+		if ( !tag_domain_ids.empty() && domainFilter.empty() )
+			domainFilter = " AND m.tag_domain_id=ANY(" + parameter( tag_domain_ids ) + ")";
+		if ( driver )
+		{
+			// DISTINCT ON lets PostgreSQL merge sorted record IDs from the
+			// partition indexes instead of hashing every matching assignment.
+			const auto distinct = tag_domain_ids.size() == 1 ? "" : "DISTINCT ON (m.record_id) ";
+			joins += format_ns::format(
+				" JOIN (SELECT {}m.record_id FROM {} m WHERE {}{}) hits USING(record_id)",
+				distinct,
+				table,
+				condition,
+				domainFilter );
+		}
+		else
+		{
+			where += format_ns::format(
+				" AND {}EXISTS (SELECT FROM {} m WHERE m.record_id=fi.record_id AND {}{})",
+				negative ? "NOT " : "",
+				table,
+				condition,
+				domainFilter );
+		}
+	};
+	for ( const auto id : m_positive_tags ) term( "m.tag_id=" + parameter( id ), false, id == m_positive_tags.front() );
+	for ( const auto id : m_negative_tags ) term( "m.tag_id=" + parameter( id ), true, false );
+	for ( const auto& group : m_positive_wildcards )
+		term( "m.tag_id=ANY(" + parameter( group.tag_ids ) + ")", false, false );
+	for ( const auto& group : m_negative_wildcards )
+		term( "m.tag_id=ANY(" + parameter( group.tag_ids ) + ")", true, false );
+	for ( const auto id : m_namespace_ids )
+		term( "m.tag_id IN (SELECT tag_id FROM tags WHERE namespace_id=" + parameter( id ) + ")", false, false );
 
-		co_return toResults( page, return_hashes );
+	const auto predicates = buildPredicates();
+	// With only a domain selected, require any mapping in the requested display mode.
+	if ( !tag_domain_ids.empty() && domainFilter.empty() && predicates.empty() ) term( "TRUE", false, false );
+
+	for ( const auto& predicate : predicates )
+	{
+		if ( !predicate.joins.empty() && !joins.contains( predicate.joins ) ) joins += predicate.joins;
+		where += " AND (" + predicate.where + ")";
 	}
 
+	std::string sql = "SELECT fi.record_id";
+	if ( return_hashes )
+	{
+		sql += ", rc.sha256";
+		if ( !joins.contains( "records rc" ) ) joins += " JOIN records rc USING(record_id)";
+	}
+	sql += " FROM file_info fi " + joins + " WHERE " + where + " ORDER BY ";
 	if ( m_sort_type == SortType::RANDOM )
-		set.shuffle();
-	else if ( m_order == SortOrder::DESC )
-		set.reverse();
+		sql += "random()";
+	else
+	{
+		const std::string direction = m_order == SortOrder::DESC ? " DESC" : " ASC";
+		// Sort natively so the timestamp index is usable. Missing metadata
+		// is ordered last in both directions and never disqualifies a file.
+		const auto expression =
+			m_sort_type == SortType::IMPORT_TIME ? std::string_view { "fi.cluster_store_time" } : spec.expression;
+		if ( !expression.empty() ) sql += std::string { expression } + direction + " NULLS LAST, ";
+		sql += "fi.record_id" + direction;
+	}
+	if ( const auto limit = effectiveLimit() ) sql += " LIMIT " + parameter( static_cast< std::int64_t >( *limit ) );
+	if ( m_offset ) sql += " OFFSET " + parameter( static_cast< std::int64_t >( *m_offset ) );
 
-	set.slice( offset, limit );
-
-	m_stats->record(
-		format_ns::format( "page (offset {}, limit {})", offset, limit ? std::to_string( *limit ) : "none" ),
-		set.size(),
-		search::StepKind::Page );
-
-	log::debug( "{}", m_stats->summary() );
-
-	co_return toResults( set, return_hashes );
+	SearchResults result;
+	if ( return_hashes )
+	{
+		const auto rows = co_await db.query( std::move( sql ), std::move( bindings ) )
+		                      .rows< RecordID, std::span< const std::byte > >();
+		result.record_ids.reserve( rows.size() );
+		result.hashes.reserve( rows.size() );
+		for ( const auto& [ id, hash ] : rows )
+		{
+			result.record_ids.push_back( id );
+			result.hashes.push_back( SHA256::fromBuffer( hash ) );
+		}
+	}
+	else
+	{
+		const auto rows = co_await db.query( std::move( sql ), std::move( bindings ) ).rows< RecordID >();
+		result.record_ids.reserve( rows.size() );
+		for ( const auto& [ id ] : rows ) result.record_ids.push_back( id );
+	}
+	co_return result;
 }
-
 } // namespace idhan::httpapi

@@ -11,17 +11,17 @@
 #include "idhan/SHA256.hpp"
 #include "logging/format_ns.hpp"
 #include "spdlog/spdlog.h"
-#include "vips.hpp"
 
 std::vector< idhan::MimeID > ArchiveThumbnailer::handleableMimes()
 {
 	return getThumbnailableMimesForArchives();
 }
 
-std::expected< idhan::ThumbnailInfo, idhan::ModuleError > ArchiveThumbnailer::createThumbnailRaw(
+std::expected< idhan::ThumbnailInfo, idhan::ModuleError > ArchiveThumbnailer::render(
 	idhan::ModuleCallData& data,
 	std::size_t width,
-	std::size_t height )
+	std::size_t height,
+	idhan::ThumbnailFormat format )
 {
 	const auto& [ file_view, mime, extra ] = data;
 
@@ -78,7 +78,7 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > ArchiveThumbnailer::cr
 			image.reset( flat_raw );
 		}
 
-		return idhan::ThumbnailInfo { std::move( image ), idhan::ThumbnailInfo::NOCACHE };
+		return finish( std::move( image ), format, false );
 	}
 
 	if ( members.size() <= 1 ) // we will always expect 'encrypted' to be a member here as well
@@ -200,5 +200,5 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > ArchiveThumbnailer::cr
 			last_error.value_or( idhan::ModuleError { "No thumbnailable entries found in archive" } ) );
 	}
 
-	return idhan::ThumbnailInfo { std::move( canvas ), flag_cache_thumbnail };
+	return finish( std::move( canvas ), format, flag_cache_thumbnail );
 }

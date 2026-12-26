@@ -1,13 +1,6 @@
 #include "clusterIdentity.hpp"
 
-#include <boost/uuid/string_generator.hpp>
-#include <boost/uuid/uuid_io.hpp>
-
-#include <fcntl.h>
-#include <format>
-
 #include "ClusterManager.hpp"
-#include "ClusterMarker.hpp"
 #include "idhan/db/DBContext.hpp"
 
 namespace idhan::filesystem
@@ -30,26 +23,23 @@ runtime::Task< std::expected< std::optional< ClusterAccess >, std::string > > op
 	bindings.bind( id );
 	const auto rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					SELECT
 					    cluster_id
 					FROM file_info
 					WHERE record_id = $1
 				)SQL",
-					 std::move( bindings ) )
-				 .rows< std::optional< ClusterID > >()
+				std::move( bindings ) )
+			.rows< std::optional< ClusterID > >()
 	};
 	if ( rows.empty() ) co_return std::optional< ClusterAccess > {};
 
 	const auto [ cluster_id ] { rows.row( 0 ) };
 	if ( !cluster_id ) co_return std::optional< ClusterAccess > {};
 
-	auto access { co_await openCluster( db, *cluster_id ) };
-	if ( !access ) co_return std::unexpected( std::move( access.error() ) );
-
-	co_return std::optional< ClusterAccess > { std::move( *access ) };
+	co_return co_await openCluster( db, *cluster_id );
 }
 
 } // namespace idhan::filesystem

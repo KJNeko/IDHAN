@@ -2,13 +2,13 @@
 
 #include "ThumbnailerModule.hpp"
 
-class FFMPEGThumbnailer final : public idhan::ThumbnailerModuleI
+class FFMPEGThumbnailer final : public idhan::VipsThumbnailerModule
 {
   public:
 
 	FFMPEGThumbnailer() = delete;
 
-	FFMPEGThumbnailer( idhan::ModuleCallbacks callbacks ) : ThumbnailerModuleI( callbacks ) {}
+	FFMPEGThumbnailer( idhan::ModuleCallbacks callbacks ) : VipsThumbnailerModule( callbacks ) {}
 
 	[[nodiscard]] std::string_view name() override;
 
@@ -26,8 +26,9 @@ class FFMPEGThumbnailer final : public idhan::ThumbnailerModuleI
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 
 	//! Returns an RGB video preview near 10% playback, fitted within the requested dimensions.
-	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > createThumbnailRaw(
+	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > render(
 		idhan::ModuleCallData& data,
 		std::size_t width,
-		std::size_t height ) override;
+		std::size_t height,
+		idhan::ThumbnailFormat format ) override;
 };

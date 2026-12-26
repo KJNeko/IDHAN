@@ -17,8 +17,8 @@ using BigInt = std::int64_t;
 
 using Int = Integer;
 
-using RecordID = Integer;
-#define RECORD_PG_TYPE_NAME INTEGER_PG_TYPE_NAME
+using RecordID = BigInt;
+#define RECORD_PG_TYPE_NAME BIGINT_PG_TYPE_NAME
 
 using ArchiveID = Integer;
 
@@ -26,8 +26,8 @@ using NamespaceID = Integer;
 #define NAMESPACE_ID_PG_TYPE_NAME INTEGER_PG_TYPE_NAME
 using SubtagID = Integer;
 #define SUBTAG_ID_PG_TYPE_NAME INTEGER_PG_TYPE_NAME
-using TagID = Integer;
-#define TAG_PG_TYPE_NAME INTEGER_PG_TYPE_NAME
+using TagID = BigInt;
+#define TAG_PG_TYPE_NAME BIGINT_PG_TYPE_NAME
 
 using ClusterID = SmallInt;
 #define CLUSTER_ID_PG_TYPE_NAME SMALLINT_PG_TYPE_NAME

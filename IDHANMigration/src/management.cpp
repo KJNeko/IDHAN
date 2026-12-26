@@ -13,48 +13,20 @@ namespace idhan::db
 {
 bool tableExists( pqxx::transaction_base& tx, const std::string_view name, const std::string_view schema )
 {
-	pqxx::params params{};
+	pqxx::params params {};
 	params.append( name );
 	params.append( schema );
-	const pqxx::result table_result{
-		tx.exec_params(
-			//language=postgresql
-			R"SQL(
-			SELECT
-			    table_name
-			FROM information_schema.tables
-			WHERE table_name = $1
-			    AND table_schema = $2
+	const pqxx::result table_result { tx.exec(
+		//language=postgresql
+		R"SQL(
+			SELECT 1
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relname = $1 AND n.nspname = $2 AND c.relkind IN ('r', 'p')
 		)SQL",
-			params )
-	};
+		params ) };
 
 	return table_result.size() > 0;
 }
 
-void addTableToInfo(
-	pqxx::nontransaction& tx,
-	const std::string_view name,
-	const std::string_view operation,
-	const std::string_view creation_query,
-	const std::size_t migration_id )
-{
-	pqxx::params params{};
-	params.append( name );
-	params.append( migration_id );
-	params.append( operation );
-	params.append( creation_query );
-	tx.exec_params(
-		//language=postgresql
-		R"SQL(
-			INSERT INTO idhan_info (object_name, last_migration_id, last_operation, queries)
-			    VALUES ($1, $2, $3, ARRAY[$4])
-			ON CONFLICT (object_name)
-			    DO UPDATE SET
-			        queries = idhan_info.queries || EXCLUDED.queries,
-			        last_migration_id = EXCLUDED.last_migration_id,
-			        last_operation = EXCLUDED.last_operation;
-		)SQL",
-		params );
-}
 } // namespace idhan::db

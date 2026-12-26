@@ -44,7 +44,7 @@ class DBReactor
 
 	//! Locked m_watches lookups/mutations shared by the public watch API below.
 	[[nodiscard]] std::shared_ptr< Watch > findWatch( DBConnection* );
-	[[nodiscard]] std::shared_ptr< Watch > findOrCreateWatch( std::shared_ptr< DBConnection > );
+	[[nodiscard]] std::shared_ptr< Watch > findOrCreateWatchLocked( std::shared_ptr< DBConnection > );
 	[[nodiscard]] std::shared_ptr< Watch > removeWatch( DBConnection& );
 
 	//! registerWatch/updateWatch hold the lock across their epoll_ctl call, so a

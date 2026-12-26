@@ -17,8 +17,8 @@
 
 namespace idhan
 {
-//! Bitmask flags declaring which interfaces a module implements. A module may combine several (e.g.
-//! METADATA | THUMBNAILER); ModuleBase::type() returns the OR of the flags it supports.
+//! Each exported object implements one interface. Export separate objects for additional capabilities.
+//! Keep the original wire values for compatibility with existing single-interface modules.
 enum ModuleTypeFlags : std::uint16_t
 {
 	METADATA    = 1 << 0,
@@ -28,7 +28,7 @@ enum ModuleTypeFlags : std::uint16_t
 	MIME_PARSE  = 1 << 4,
 };
 
-//! Bitwise-OR of ModuleTypeFlags values; the concrete return type of ModuleBase::type().
+//! Exactly one ModuleTypeFlags value.
 using ModuleType = std::uint16_t;
 
 enum class ModuleResidency : std::uint8_t

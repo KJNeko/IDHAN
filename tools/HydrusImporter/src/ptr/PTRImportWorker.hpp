@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QByteArray>
+#include <QFuture>
+#include <QLockFile>
 #include <QMetaType>
 #include <QObject>
 #include <QRunnable>
@@ -9,13 +12,16 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "ptr/PTRFileParser.hpp"
 #include "ptr/flatten/ChunkFormat.hpp"
 #include "ptr/flatten/Manifest.hpp"
+#include "ptr/flatten/RelationsFile.hpp"
 
 namespace idhan
 {
@@ -35,7 +41,8 @@ struct TranslationTables
 struct ContentStats
 {
 	int records_created = 0;
-	int tags_created = 0;
+	int tag_count = 0;
+	int tags_reused = 0;
 	int mappings_added = 0;
 	int mappings_removed = 0;
 	int parents_added = 0;
@@ -44,17 +51,33 @@ struct ContentStats
 	int aliases_removed = 0;
 };
 
-//! One row of PTR import history: the stats for a single completed PTR update batch.
+enum class ImportStep
+{
+	Update,
+	Dictionary,
+	Chunk,
+	ChunkRemovals,
+	Relationships
+};
+
+//! One completed unit of work in this run.
 struct PTRHistoryEntry
 {
 	int update_index = 0;
 	int64_t file_count = 0;
 	ContentStats stats;
+	ImportStep step { ImportStep::Update };
 };
 
 } // namespace idhan::hydrus::ptr
 
 Q_DECLARE_METATYPE( idhan::hydrus::ptr::PTRHistoryEntry )
+
+namespace idhan::hydrus
+{
+template < typename Key >
+struct LookupRun;
+} // namespace idhan::hydrus
 
 namespace idhan::hydrus::ptr
 {
@@ -71,7 +94,10 @@ class PTRImportWorker : public QObject, public QRunnable
 	static constexpr std::chrono::seconds FILE_WAIT_POLL_INTERVAL { 3 };
 	static constexpr std::chrono::seconds FILE_WAIT_STALL_TIMEOUT { 180 };
 
-	explicit PTRImportWorker( const std::filesystem::path& ptr_directory, QObject* parent = nullptr );
+	explicit PTRImportWorker(
+		const std::filesystem::path& ptr_directory,
+		bool stored_files_only,
+		QObject* parent = nullptr );
 
 	Q_DISABLE_COPY_MOVE( PTRImportWorker )
 	~PTRImportWorker() override;
@@ -82,7 +108,25 @@ class PTRImportWorker : public QObject, public QRunnable
   signals:
 
 	void progress( const QString& status );
-	void subProgress( int current, int total, const QString& status );
+	void warningsUpdated( qint64 count, const QString& latest );
+	void compactPlan( int chunks, bool has_relationships, int resumed, bool relationships_done );
+	void relationshipsStarted();
+	void subProgress(
+		int current,
+		int total,
+		const QString& status,
+		const QString& path,
+		const QString& source = {},
+		const QString& target = {} );
+	void indexProgress( int current, int total );
+	void tagProgress(
+		int resolved,
+		int total,
+		const QString& status,
+		qint64 requests,
+		qint64 submitted,
+		qint64 cached,
+		qint64 last_size );
 	void fileProcessed( int current, int total );
 	void updateCompleted( const PTRHistoryEntry& entry );
 	void finished( bool success, const QString& message );
@@ -97,15 +141,33 @@ class PTRImportWorker : public QObject, public QRunnable
 		std::chrono::seconds heartbeat_age;
 	};
 
-	void loadMetadata();
+	void loadMetadata( QLockFile& lock );
+	QFuture< std::vector< RecordID > > resolveMappingRecords( const std::vector< std::string >& hashes ) const;
 
 	//! Returns true when cancelled before all updates are imported.
 	bool processInOrder();
 
-	DownloadStatus readDownloadStatus() const;
+	DownloadStatus readDownloadStatus();
+
+	void reportWarning( const QString& message );
+	void finishRun( bool success, const QString& message );
+	qint64 m_warning_count {};
+	QString m_pending_warning {};
+	std::chrono::steady_clock::time_point m_next_warning_update {};
 
 	//! Waits for a file or downloader shutdown, stall, or cancellation; true means the file exists.
 	bool waitForFile( const std::filesystem::path& file_path );
+
+	std::size_t m_skipped_relationships {};
+	QString m_relationship_summary {};
+	using TagPair = std::pair< TagID, TagID >;
+	void applyRelationships(
+		TagDomainID domain,
+		RelationKind kind,
+		EventOp op,
+		const std::vector< TagPair >& pairs,
+		ContentStats& stats,
+		const QString& prefix = {} );
 
 	ContentStats processSingleContentFile(
 		const std::string& hash_hex,
@@ -121,15 +183,31 @@ class PTRImportWorker : public QObject, public QRunnable
 	//! Imports every chunk the manifest lists. Returns true if cancelled mid-run.
 	bool processCompacted( idhan::TagDomainID domain_id );
 
-	//! Returns IDs in chunk.strings order, creating missing tags; failed entries are zero.
-	std::vector< idhan::TagID > resolveChunkTags( const Chunk& chunk, const QString& progress_prefix );
+	struct StepTags;
+	void resolveStepTags(
+		const DefinitionReader& dictionary,
+		StepTags& tags,
+		bool lookup_only,
+		const QString& prefix,
+		ContentStats& stats );
+	idhan::TagID resolvedTag( std::uint32_t ptr_id ) const;
 
-	ContentStats importChunk( const Chunk& chunk, idhan::TagDomainID domain_id, const QString& progress_prefix );
+	void importChunk(
+		const DefinitionReader& dictionary,
+		const Chunk& chunk,
+		bool remove,
+		idhan::TagDomainID domain_id,
+		const QString& progress_prefix,
+		ContentStats& stats );
 
 	void loadImportedChunks();
+	QByteArray m_manifest_digest {};
+	std::filesystem::path m_checkpoint {};
 	void saveImportedChunks() const;
 
 	std::filesystem::path m_ptr_directory;
+	const bool m_stored_files_only;
+	std::shared_ptr< LookupRun< QByteArray > > m_stored_run;
 	TranslationTables m_tables;
 
 	MetadataUpdate m_metadata;

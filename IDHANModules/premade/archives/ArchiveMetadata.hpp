@@ -3,7 +3,7 @@
 #include "MetadataModule.hpp"
 #include "ThumbnailerModule.hpp"
 
-class ArchiveMetadata : public idhan::MetadataModuleI
+class ArchiveMetadata final : public idhan::MetadataModuleI
 {
   public:
 
@@ -17,6 +17,8 @@ class ArchiveMetadata : public idhan::MetadataModuleI
 
 	//! Each call opens its own libarchive handle, no shared state: safe to run concurrently
 	[[nodiscard]] bool threadSafe() override { return true; }
+
+	[[nodiscard]] idhan::ModuleResidency residency() override { return idhan::ModuleResidency::PERSISTENT; }
 
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 

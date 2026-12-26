@@ -25,6 +25,7 @@ std::optional< URLMatch > URLClass::tryMatch( const ada::url_aggregator& url )
 {
 	if ( !matchesHost( url ) ) return std::nullopt;
 
+
 	return matchPatterns( url );
 }
 
@@ -35,6 +36,7 @@ std::optional< URLMatch > URLClass::matchPatterns( const ada::url_aggregator& ur
 		auto match { route.tryMatch( url ) };
 		if ( !match ) continue;
 
+
 		const auto& pattern { *match->pattern };
 		auto identified { identity(
 			url,
@@ -44,6 +46,7 @@ std::optional< URLMatch > URLClass::matchPatterns( const ada::url_aggregator& ur
 				if ( std::ranges::contains( route.m_remove_query, name ) ) return false;
 				if ( route.m_keep_query ) return true;
 
+
 				return std::ranges::contains( pattern.m_search_pattern.m_queries, name, &SearchParameter::m_key )
 			        || std::ranges::contains( pattern.m_optional_query, name );
 			},
@@ -51,14 +54,15 @@ std::optional< URLMatch > URLClass::matchPatterns( const ada::url_aggregator& ur
 		identified.parser = m_parser.value_or( "" );
 		identified.type = route.m_type;
 
+
 		return URLMatch {
-			.url_class = m_id,
 			.pattern = route.m_name,
 			.generator = route.m_generator,
 			.captures = std::move( match->captures ),
 			.identity = std::move( identified )
 		};
 	}
+
 
 	return std::nullopt;
 }
@@ -74,7 +78,20 @@ idhan::downloader::URLIdentity URLClass::identity(
 	const bool keep_fragment ) const
 {
 	const auto normalized { idhan::downloader::normalizeQuery( url, m_sort_query ) };
-	const auto canonical { idhan::downloader::canonicalizeUrl( url, m_sort_query, keep, keep_fragment ) };
+	auto canonical { idhan::downloader::canonicalizeUrl( url, m_sort_query, keep, keep_fragment ) };
+
+
+	const auto hostname { idhan::downloader::normalizeHostname( url.get_hostname() ) };
+	for ( const auto& host : m_hosts )
+	{
+		if ( !host.m_points_to || idhan::downloader::normalizeHostname( host.name ) != hostname ) continue;
+
+
+		if ( !canonical.set_hostname( *host.m_points_to ) )
+			throw std::invalid_argument { "Invalid pointsTo hostname for " + host.name };
+		break;
+	}
+
 
 	return { .normalized = std::string { normalized.get_href() },
 	         .canonical_url = std::string { canonical.get_href() },
@@ -109,6 +126,7 @@ URLClass::URLClass( const element json ) :
 			}
 		}
 	}
+
 
 	spdlog::debug(
 		"URL class {} v{}: {} hosts, {} URL rules; parser={}",

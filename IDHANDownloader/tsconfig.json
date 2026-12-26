@@ -5,18 +5,23 @@
     "moduleResolution": "NodeNext",
     "lib": [
       "ES2022",
-      "DOM"
+      "DOM",
+      "DOM.Iterable"
     ],
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
+    "exactOptionalPropertyTypes": false,
     "experimentalDecorators": false,
     "emitDecoratorMetadata": false,
     "noEmit": true
   },
   "include": [
     "premade/**/*.ts"
+  ],
+  "exclude": [
+    "premade/**/openapi-ts.config.ts",
+    "premade/**/generated/**"
   ]
 }

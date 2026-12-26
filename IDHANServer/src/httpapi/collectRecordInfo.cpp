@@ -1,32 +1,21 @@
 #include "collectRecordInfo.hpp"
 
+#include <algorithm>
 #include <bitset>
 #include <format>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
+#include "db/LookupCaches.hpp"
 #include "idhan/SHA256.hpp"
 #include "logging/log.hpp"
 
 namespace idhan::httpapi::metadata
 {
-
-using EntryMap = std::unordered_map< RecordID, RecordInfoEntry >;
-
-struct TypeGroups
-{
-	std::vector< RecordID > image {};
-	std::vector< RecordID > video {};
-	std::vector< RecordID > image_project {};
-	std::vector< RecordID > audio {};
-	std::vector< RecordID > animation {};
-	std::vector< RecordID > archive {};
-};
-
-[[nodiscard]] static std::string sha256Hex( const std::span< const std::byte > bytes )
-{
-	return SHA256::fromBuffer( bytes ).hex();
-}
 
 [[nodiscard]] static std::string_view subsamplingName( const std::uint16_t subsampling )
 {
@@ -70,44 +59,10 @@ struct TypeGroups
 	}
 }
 
-static void addToGroup( TypeGroups& groups, const SimpleMimeType type, const RecordID record_id )
-{
-	switch ( type )
-	{
-		case SimpleMimeType::IMAGE_TYPE:
-			groups.image.push_back( record_id );
-			break;
-		case SimpleMimeType::VIDEO:
-			groups.video.push_back( record_id );
-			break;
-		case SimpleMimeType::IMAGE_PROJECT:
-			groups.image_project.push_back( record_id );
-			break;
-		case SimpleMimeType::AUDIO:
-			groups.audio.push_back( record_id );
-			break;
-		case SimpleMimeType::ANIMATION:
-			groups.animation.push_back( record_id );
-			break;
-		case SimpleMimeType::ARCHIVE:
-			groups.archive.push_back( record_id );
-			break;
-		case SimpleMimeType::NONE:
-			break;
-		default:
-			log::warn( "Record {} has an unrecognised simple mime type {}", record_id, std::to_underlying( type ) );
-			break;
-	}
-}
-
-static runtime::Task<> fetchBaseMetadata(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries,
-	TypeGroups& groups )
+static runtime::Task<> fillImageMetadata( db::DBContext& db, RecordInfoEntry& entry )
 {
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( entry.record_id );
 
 	const auto rows {
 		co_await db
@@ -115,87 +70,6 @@ static runtime::Task<> fetchBaseMetadata(
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    r.record_id,
-					    r.sha256,
-					    fi.size,
-					    fi.mime_id,
-					    m.name,
-					    m.best_extension,
-					    (EXTRACT(EPOCH FROM fi.file_mtime) * 1000000)::BIGINT AS file_mtime,
-					    (EXTRACT(EPOCH FROM fi.file_ctime) * 1000000)::BIGINT AS file_ctime,
-					    md.simple_mime_type,
-					    md.json::text AS json
-					FROM records r
-					    LEFT JOIN file_info fi ON fi.record_id = r.record_id
-					    LEFT JOIN mime m ON m.mime_id = fi.mime_id
-					    LEFT JOIN metadata md ON md.record_id = r.record_id
-					WHERE r.record_id = ANY ($1)
-				)SQL",
-				std::move( bindings ) )
-			.rows<
-				RecordID,
-				std::span< const std::byte >,
-				std::optional< std::int64_t >,
-				std::optional< MimeID >,
-				std::optional< std::string >,
-				std::optional< std::string >,
-				std::optional< std::int64_t >,
-				std::optional< std::int64_t >,
-				std::optional< std::uint16_t >,
-				std::optional< std::string > >()
-	};
-
-	for (
-		const auto& [ record_id, sha256_bytes, size, mime_id, mime_name, best_extension, file_mtime, file_ctime, simple_mime_type, json_text ] :
-		rows )
-	{
-		RecordInfoEntry entry {};
-		entry.record_id = record_id;
-		entry.sha256_hex = sha256Hex( sha256_bytes );
-		entry.size = size;
-		entry.file_mtime = file_mtime;
-		entry.file_ctime = file_ctime;
-
-		if ( mime_id )
-		{
-			entry.mime = mime_name;
-			entry.extension = best_extension;
-
-			if ( simple_mime_type )
-			{
-				entry.parsed = true;
-
-				const auto type { static_cast< SimpleMimeType >( *simple_mime_type ) };
-				entry.simple_type = std::string { simpleTypeName( type ) };
-				entry.extra_json = json_text;
-
-				addToGroup( groups, type, record_id );
-			}
-			else
-				entry.parsed = false;
-		}
-
-		entries.emplace( record_id, std::move( entry ) );
-	}
-}
-
-static runtime::Task<> fillImageMetadata(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries )
-{
-	if ( record_ids.empty() ) co_return;
-
-	db::DBBindings bindings {};
-	bindings.bind( record_ids );
-
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT
-					    record_id,
 					    width,
 					    height,
 					    channels,
@@ -211,11 +85,10 @@ static runtime::Task<> fillImageMetadata(
 					    progressive,
 					    comment
 					FROM image_metadata
-					WHERE record_id = ANY ($1)
+					WHERE record_id = $1
 				)SQL",
 				std::move( bindings ) )
 			.rows<
-				RecordID,
 				std::uint32_t,
 				std::uint32_t,
 				std::uint16_t,
@@ -232,47 +105,38 @@ static runtime::Task<> fillImageMetadata(
 				std::optional< std::string > >()
 	};
 
-	for (
-		const auto& [ record_id, width, height, channels, phash, has_exif, has_gps, has_xmp, has_iptc, has_icc_profile, lossless, quality, subsampling, progressive, comment ] :
-		rows )
+	if ( rows.empty() ) co_return;
+
+	const auto& [ width, height, channels, phash, has_exif, has_gps, has_xmp, has_iptc, has_icc_profile, lossless, quality, subsampling, progressive, comment ] {
+		rows.row( 0 )
+	};
+	entry.width = width;
+	entry.height = height;
+	entry.channels = channels;
+
+	entry.has_exif = has_exif;
+	entry.has_gps = has_gps;
+	entry.has_xmp = has_xmp;
+	entry.has_iptc = has_iptc;
+	entry.has_icc_profile = has_icc_profile;
+	entry.lossless = lossless;
+	if ( quality ) entry.quality = *quality;
+	entry.progressive = progressive;
+	entry.comment = comment;
+
+	if ( subsampling )
 	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-		auto& entry { it->second };
-
-		entry.width = width;
-		entry.height = height;
-		entry.channels = channels;
-
-		entry.has_exif = has_exif;
-		entry.has_gps = has_gps;
-		entry.has_xmp = has_xmp;
-		entry.has_iptc = has_iptc;
-		entry.has_icc_profile = has_icc_profile;
-		entry.lossless = lossless;
-		if ( quality ) entry.quality = *quality;
-		entry.progressive = progressive;
-		entry.comment = comment;
-
-		if ( subsampling )
-		{
-			const auto name { subsamplingName( *subsampling ) };
-			if ( !name.empty() ) entry.chroma_subsampling = std::string { name };
-		}
-
-		if ( phash ) entry.phash_hex = std::format( "{:016x}", phash->to_ullong() );
+		const auto name { subsamplingName( *subsampling ) };
+		if ( !name.empty() ) entry.chroma_subsampling = std::string { name };
 	}
+
+	if ( phash ) entry.phash_hex = std::format( "{:016x}", phash->to_ullong() );
 }
 
-static runtime::Task<> fillVideoMetadata(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries )
+static runtime::Task<> fillVideoMetadata( db::DBContext& db, RecordInfoEntry& entry )
 {
-	if ( record_ids.empty() ) co_return;
-
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( entry.record_id );
 
 	const auto rows {
 		co_await db
@@ -280,7 +144,6 @@ static runtime::Task<> fillVideoMetadata(
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    record_id,
 					    width,
 					    height,
 					    duration,
@@ -288,36 +151,27 @@ static runtime::Task<> fillVideoMetadata(
 					    bitrate,
 					    has_audio
 					FROM video_metadata
-					WHERE record_id = ANY ($1)
+					WHERE record_id = $1
 				)SQL",
 				std::move( bindings ) )
-			.rows< RecordID, std::uint32_t, std::uint32_t, double, double, std::uint32_t, bool >()
+			.rows< std::uint32_t, std::uint32_t, double, double, std::uint32_t, bool >()
 	};
 
-	for ( const auto& [ record_id, width, height, duration, framerate, bitrate, has_audio ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-		auto& entry { it->second };
+	if ( rows.empty() ) co_return;
 
-		entry.width = width;
-		entry.height = height;
-		entry.duration = duration;
-		entry.framerate = framerate;
-		entry.bitrate = bitrate;
-		entry.has_audio = has_audio;
-	}
+	const auto& [ width, height, duration, framerate, bitrate, has_audio ] { rows.row( 0 ) };
+	entry.width = width;
+	entry.height = height;
+	entry.duration = duration;
+	entry.framerate = framerate;
+	entry.bitrate = bitrate;
+	entry.has_audio = has_audio;
 }
 
-static runtime::Task<> fillImageProjectMetadata(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries )
+static runtime::Task<> fillImageProjectMetadata( db::DBContext& db, RecordInfoEntry& entry )
 {
-	if ( record_ids.empty() ) co_return;
-
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( entry.record_id );
 
 	const auto rows {
 		co_await db
@@ -325,40 +179,30 @@ static runtime::Task<> fillImageProjectMetadata(
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    record_id,
 					    width,
 					    height,
 					    channels,
 					    layers
 					FROM image_project_metadata
-					WHERE record_id = ANY ($1)
+					WHERE record_id = $1
 				)SQL",
 				std::move( bindings ) )
-			.rows< RecordID, std::uint32_t, std::uint32_t, std::uint16_t, std::uint16_t >()
+			.rows< std::uint32_t, std::uint32_t, std::uint16_t, std::uint16_t >()
 	};
 
-	for ( const auto& [ record_id, width, height, channels, layers ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-		auto& entry { it->second };
+	if ( rows.empty() ) co_return;
 
-		entry.width = width;
-		entry.height = height;
-		entry.channels = channels;
-		entry.layers = layers;
-	}
+	const auto& [ width, height, channels, layers ] { rows.row( 0 ) };
+	entry.width = width;
+	entry.height = height;
+	entry.channels = channels;
+	entry.layers = layers;
 }
 
-static runtime::Task<> fillAudioMetadata(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries )
+static runtime::Task<> fillAudioMetadata( db::DBContext& db, RecordInfoEntry& entry )
 {
-	if ( record_ids.empty() ) co_return;
-
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( entry.record_id );
 
 	const auto rows {
 		co_await db
@@ -366,40 +210,30 @@ static runtime::Task<> fillAudioMetadata(
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    record_id,
 					    duration,
 					    bitrate,
 					    channels,
 					    sample_rate
 					FROM audio_metadata
-					WHERE record_id = ANY ($1)
+					WHERE record_id = $1
 				)SQL",
 				std::move( bindings ) )
-			.rows< RecordID, double, std::uint32_t, std::uint16_t, std::uint32_t >()
+			.rows< double, std::uint32_t, std::uint16_t, std::uint32_t >()
 	};
 
-	for ( const auto& [ record_id, duration, bitrate, channels, sample_rate ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-		auto& entry { it->second };
+	if ( rows.empty() ) co_return;
 
-		entry.duration = duration;
-		entry.bitrate = bitrate;
-		entry.channels = channels;
-		entry.sample_rate = sample_rate;
-	}
+	const auto& [ duration, bitrate, channels, sample_rate ] { rows.row( 0 ) };
+	entry.duration = duration;
+	entry.bitrate = bitrate;
+	entry.channels = channels;
+	entry.sample_rate = sample_rate;
 }
 
-static runtime::Task<> fillAnimationMetadata(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries )
+static runtime::Task<> fillAnimationMetadata( db::DBContext& db, RecordInfoEntry& entry )
 {
-	if ( record_ids.empty() ) co_return;
-
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( entry.record_id );
 
 	const auto rows {
 		co_await db
@@ -407,42 +241,32 @@ static runtime::Task<> fillAnimationMetadata(
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    record_id,
 					    width,
 					    height,
 					    frame_count,
 					    duration,
 					    loops
 					FROM animation_metadata
-					WHERE record_id = ANY ($1)
+					WHERE record_id = $1
 				)SQL",
 				std::move( bindings ) )
-			.rows< RecordID, std::uint32_t, std::uint32_t, std::uint32_t, double, bool >()
+			.rows< std::uint32_t, std::uint32_t, std::uint32_t, double, bool >()
 	};
 
-	for ( const auto& [ record_id, width, height, frame_count, duration, loops ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-		auto& entry { it->second };
+	if ( rows.empty() ) co_return;
 
-		entry.width = width;
-		entry.height = height;
-		entry.frame_count = frame_count;
-		entry.duration = duration;
-		entry.loops = loops;
-	}
+	const auto& [ width, height, frame_count, duration, loops ] { rows.row( 0 ) };
+	entry.width = width;
+	entry.height = height;
+	entry.frame_count = frame_count;
+	entry.duration = duration;
+	entry.loops = loops;
 }
 
-static runtime::Task<> fillArchiveMetadata(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries )
+static runtime::Task<> fillArchiveMetadata( db::DBContext& db, RecordInfoEntry& entry )
 {
-	if ( record_ids.empty() ) co_return;
-
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( entry.record_id );
 
 	const auto rows {
 		co_await db
@@ -450,43 +274,32 @@ static runtime::Task<> fillArchiveMetadata(
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    am.record_id,
 					    am.archive_id,
 					    am.encrypted,
 					    count(map.record_id) AS file_count
 					FROM archive_metadata am
 					    LEFT JOIN archive_map map ON map.archive_id = am.archive_id
-					WHERE am.record_id = ANY ($1)
+					WHERE am.record_id = $1
 					GROUP BY
-					    am.record_id,
 					    am.archive_id,
 					    am.encrypted
 				)SQL",
 				std::move( bindings ) )
-			.rows< RecordID, ArchiveID, bool, std::int64_t >()
+			.rows< ArchiveID, bool, std::int64_t >()
 	};
 
-	for ( const auto& [ record_id, archive_id, encrypted, file_count ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-		auto& entry { it->second };
+	if ( rows.empty() ) co_return;
 
-		entry.archive_id = archive_id;
-		entry.encrypted = encrypted;
-		entry.file_count = file_count;
-	}
+	const auto& [ archive_id, encrypted, file_count ] { rows.row( 0 ) };
+	entry.archive_id = archive_id;
+	entry.encrypted = encrypted;
+	entry.file_count = file_count;
 }
 
-static runtime::Task<> fillArchiveMembership(
-	db::DBContext& db,
-	const std::vector< RecordID >& record_ids,
-	EntryMap& entries )
+static runtime::Task< std::vector< RecordTag > > collectTags( db::DBContext& db, RecordID id )
 {
-	if ( record_ids.empty() ) co_return;
-
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( id );
 
 	const auto rows {
 		co_await db
@@ -494,71 +307,125 @@ static runtime::Task<> fillArchiveMembership(
 				//language=postgresql
 				R"SQL(
 					SELECT DISTINCT
-					    record_id,
-					    archive_id
-					FROM archive_map
-					WHERE record_id = ANY ($1)
-					ORDER BY
-					    record_id,
-					    archive_id
-				)SQL",
-				std::move( bindings ) )
-			.rows< RecordID, ArchiveID >()
-	};
-
-	for ( const auto& [ record_id, archive_id ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-
-		it->second.archive_ids.push_back( archive_id );
-	}
-}
-
-static runtime::Task<> fillTags( db::DBContext& db, const std::vector< RecordID >& record_ids, EntryMap& entries )
-{
-	if ( record_ids.empty() ) co_return;
-
-	db::DBBindings bindings {};
-	bindings.bind( record_ids );
-
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT DISTINCT
-					    m.record_id,
 					    d.domain_name,
 					    t.tag_text
 					FROM active_tag_mappings_final m
 					    JOIN tags t ON t.tag_id = m.tag_id
 					    JOIN tag_domains d ON d.tag_domain_id = m.tag_domain_id
-					WHERE m.record_id = ANY ($1)
+					WHERE m.record_id = $1
 					ORDER BY
-					    m.record_id,
 					    d.domain_name,
 					    t.tag_text
 				)SQL",
 				std::move( bindings ) )
-			.rows< RecordID, std::string, std::string >()
+			.rows< std::string, std::string >()
 	};
 
-	for ( const auto& [ record_id, domain, text ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
-
-		it->second.tags.push_back( RecordTag { domain, text } );
-	}
+	std::vector< RecordTag > tags;
+	tags.reserve( rows.size() );
+	for ( auto [ domain, text ] : rows ) tags.push_back( { std::move( domain ), std::move( text ) } );
+	co_return tags;
 }
 
-static runtime::Task<> fillUrls( db::DBContext& db, const std::vector< RecordID >& record_ids, EntryMap& entries )
+runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vector< RecordID >& ids )
 {
-	if ( record_ids.empty() ) co_return;
+	RecordTags result {};
+	if ( ids.empty() ) co_return result;
+	if ( ids.size() == 1 )
+	{
+		result.emplace( ids.front(), co_await collectTags( db, ids.front() ) );
+		co_return result;
+	}
 
+	db::DBBindings mappings {};
+	mappings.bind( ids );
+	const auto groups {
+		co_await db
+			.query(
+				R"SQL(
+					SELECT g.record_id, d.domain_name, g.tag_ids
+					FROM (
+					    SELECT record_id, tag_domain_id, array_agg(tag_id) AS tag_ids
+					    FROM active_tag_mappings_final
+					    WHERE record_id = ANY($1::bigint[])
+					    GROUP BY record_id, tag_domain_id
+					) g JOIN tag_domains d USING (tag_domain_id)
+					ORDER BY d.domain_name
+				)SQL",
+				std::move( mappings ) )
+			.rows< RecordID, std::string, std::vector< TagID > >()
+	};
+	if ( groups.empty() ) co_return result;
+
+	struct Group
+	{
+		RecordID id;
+		std::string domain;
+		std::vector< TagID > tag_ids;
+	};
+
+	auto& cache { db::cache::tagNames() };
+	std::unordered_map< TagID, std::optional< std::string > > dictionary {};
+	std::vector< TagID > missing {};
+	std::vector< Group > ordered {};
+	ordered.reserve( groups.size() );
+	for ( auto [ id, domain, tag_ids ] : groups )
+	{
+		std::ranges::sort( tag_ids );
+		for ( const auto tag : tag_ids )
+		{
+			auto [ it, inserted ] { dictionary.try_emplace( tag ) };
+			if ( !inserted ) continue;
+
+			it->second = cache.lookup( tag );
+			if ( !it->second ) missing.push_back( tag );
+		}
+		ordered.push_back( { id, std::move( domain ), std::move( tag_ids ) } );
+	}
+
+	if ( !missing.empty() )
+	{
+		db::DBBindings names {};
+		names.bind( missing );
+		const auto rows {
+			co_await db
+				.query( "SELECT tag_id, tag_text FROM tags WHERE tag_id = ANY($1::bigint[])", std::move( names ) )
+				.rows< TagID, std::string >()
+		};
+		for ( auto [ tag, text ] : rows )
+		{
+			cache.insert( tag, text );
+			dictionary.at( tag ) = std::move( text );
+		}
+	}
+
+	// Different IDs can render as the same text within a record and domain.
+	std::unordered_set< std::string_view > seen {};
+	for ( const auto& [ id, domain, tag_ids ] : ordered )
+	{
+		seen.clear();
+		auto& tags { result[ id ] };
+		tags.reserve( tags.size() + tag_ids.size() );
+		for ( const auto tag : tag_ids )
+		{
+			const auto& text { dictionary.at( tag ) };
+			if ( text && seen.insert( *text ).second ) tags.push_back( { domain, *text } );
+		}
+	}
+	co_return result;
+}
+
+runtime::Task< std::optional< RecordInfoEntry > > collectRecordInfo( const RecordID record_id, db::DBContext& db )
+{
+	auto entry = co_await collectRecordFields( record_id, db );
+	if ( entry ) entry->tags = co_await collectTags( db, record_id );
+	co_return entry;
+}
+
+runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields( const RecordID record_id, db::DBContext& db )
+{
 	db::DBBindings bindings {};
-	bindings.bind( record_ids );
+	bindings.bind( record_id );
 
 	const auto rows {
 		co_await db
@@ -566,65 +433,130 @@ static runtime::Task<> fillUrls( db::DBContext& db, const std::vector< RecordID 
 				//language=postgresql
 				R"SQL(
 					SELECT
-					    record_id,
-					    url
-					FROM url_mappings
-					    JOIN urls USING (url_id)
-					WHERE record_id = ANY ($1)
-					ORDER BY
-					    record_id,
-					    url
+					    r.sha256,
+					    fi.size,
+					    fi.mime_id,
+					    m.name,
+					    m.best_extension,
+					    (EXTRACT(EPOCH FROM fi.file_mtime) * 1000000)::BIGINT AS file_mtime,
+					    (EXTRACT(EPOCH FROM fi.file_ctime) * 1000000)::BIGINT AS file_ctime,
+					    (EXTRACT(EPOCH FROM fi.cluster_store_time) * 1000000)::BIGINT AS imported_at,
+					    md.simple_mime_type,
+					    md.json::text AS json,
+					    ARRAY(
+					        SELECT DISTINCT archive_id
+					        FROM archive_map am
+					        WHERE am.record_id = r.record_id
+					        ORDER BY archive_id
+					    ),
+					    ARRAY(
+					        SELECT log.subscription_id FROM subscriptions_log AS log
+					        WHERE log.record_id = r.record_id AND log.subscription_id IS NOT NULL
+					        UNION
+					        SELECT s.subscription_id FROM session_url_records AS result
+					        JOIN session_urls_status AS work USING (session_url_id)
+					        JOIN subscriptions AS s ON s.session_id = work.session_id
+					        WHERE result.record_id = r.record_id
+					        ORDER BY subscription_id
+					    ),
+					    ARRAY(
+					        SELECT url
+					        FROM url_mappings um
+					        JOIN urls USING (url_id)
+					        WHERE um.record_id = r.record_id
+					        ORDER BY url
+					    )
+					FROM records r
+					    LEFT JOIN file_info fi ON fi.record_id = r.record_id
+					    LEFT JOIN mime m ON m.mime_id = fi.mime_id
+					    LEFT JOIN metadata md ON md.record_id = r.record_id
+					WHERE r.record_id = $1
 				)SQL",
 				std::move( bindings ) )
-			.rows< RecordID, std::string >()
+			.rows<
+				std::span< const std::byte >,
+				std::optional< std::int64_t >,
+				std::optional< MimeID >,
+				std::optional< std::string >,
+				std::optional< std::string >,
+				std::optional< std::int64_t >,
+				std::optional< std::int64_t >,
+				std::optional< std::int64_t >,
+				std::optional< std::uint16_t >,
+				std::optional< std::string >,
+				std::vector< ArchiveID >,
+				std::vector< SubscriptionID >,
+				std::vector< std::string > >()
 	};
 
-	for ( const auto& [ record_id, url ] : rows )
-	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() ) continue;
+	if ( rows.empty() ) co_return std::nullopt;
 
-		it->second.urls.push_back( url );
+	auto
+		[ hash,
+		  size,
+		  mime_id,
+		  mime_name,
+		  extension,
+		  modified,
+		  created,
+		  imported,
+		  simple_type,
+		  json,
+		  archives,
+		  subscriptions,
+		  urls ] { rows.row( 0 ) };
+	RecordInfoEntry entry {};
+	entry.record_id = record_id;
+	entry.sha256_hex = SHA256::fromBuffer( hash ).hex();
+	entry.size = size;
+	entry.file_mtime = modified;
+	entry.file_ctime = created;
+	entry.imported_at = imported;
+	entry.archive_ids = std::move( archives );
+	entry.subscription_ids = std::move( subscriptions );
+	entry.urls = std::move( urls );
+
+	if ( mime_id )
+	{
+		entry.mime = std::move( mime_name );
+		entry.extension = std::move( extension );
+		entry.parsed = simple_type.has_value();
 	}
-}
 
-runtime::Task< RecordInfoBatch > collectRecordInfo( std::vector< RecordID > record_ids, db::DBContext& db )
-{
-	RecordInfoBatch batch {};
-
-	if ( record_ids.empty() ) co_return batch;
-
-	EntryMap entries {};
-	entries.reserve( record_ids.size() );
-
-	TypeGroups groups {};
-
-	co_await fetchBaseMetadata( db, record_ids, entries, groups );
-
-	co_await fillImageMetadata( db, groups.image, entries );
-	co_await fillVideoMetadata( db, groups.video, entries );
-	co_await fillImageProjectMetadata( db, groups.image_project, entries );
-	co_await fillAudioMetadata( db, groups.audio, entries );
-	co_await fillAnimationMetadata( db, groups.animation, entries );
-	co_await fillArchiveMetadata( db, groups.archive, entries );
-	co_await fillArchiveMembership( db, record_ids, entries );
-	co_await fillTags( db, record_ids, entries );
-	co_await fillUrls( db, record_ids, entries );
-
-	batch.records.reserve( record_ids.size() );
-	for ( const auto record_id : record_ids )
+	if ( mime_id && simple_type )
 	{
-		const auto it { entries.find( record_id ) };
-		if ( it == entries.end() )
+		const auto type { static_cast< SimpleMimeType >( *simple_type ) };
+		entry.simple_type = std::string { simpleTypeName( type ) };
+		entry.extra_json = std::move( json );
+
+		switch ( type )
 		{
-			batch.missing.push_back( record_id );
-			continue;
+			case SimpleMimeType::IMAGE_TYPE:
+				co_await fillImageMetadata( db, entry );
+				break;
+			case SimpleMimeType::VIDEO:
+				co_await fillVideoMetadata( db, entry );
+				break;
+			case SimpleMimeType::IMAGE_PROJECT:
+				co_await fillImageProjectMetadata( db, entry );
+				break;
+			case SimpleMimeType::AUDIO:
+				co_await fillAudioMetadata( db, entry );
+				break;
+			case SimpleMimeType::ANIMATION:
+				co_await fillAnimationMetadata( db, entry );
+				break;
+			case SimpleMimeType::ARCHIVE:
+				co_await fillArchiveMetadata( db, entry );
+				break;
+			case SimpleMimeType::NONE:
+				break;
+			default:
+				log::warn( "Record {} has an unrecognised simple mime type {}", record_id, *simple_type );
 		}
-
-		batch.records.push_back( it->second );
 	}
 
-	co_return batch;
+	co_return entry;
 }
 
 } // namespace idhan::httpapi::metadata

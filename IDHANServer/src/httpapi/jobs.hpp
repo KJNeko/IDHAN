@@ -47,6 +47,11 @@ struct JobsStatusQuery
 	http::possiblyMissing< bool > cleanup;
 };
 
+struct GenerateThumbnailsQuery
+{
+	http::possiblyMissing< std::size_t > size;
+};
+
 struct RescanMetadataBody
 {
 	http::JsonDocument records;
@@ -66,10 +71,27 @@ http::HTTPTask< http::JsonResult< JobsStatusResponse > > jobsStatus( [[maybe_unu
 // clang-format on
 
 // clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/jobs/thumbnails/generate"}]]
+[[= http::Group{"Jobs"}]]
+[[= http::Description{"Queue generation of missing thumbnails for stored files. Size defaults to 256 and must be cacheable. Poll /jobs/{job_id}/status for progress and counts."}]]
+[[= http::Output< http::ErrorResponse >{400}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueThumbnailGeneration( db::DBContext& db, http::Query< GenerateThumbnailsQuery > query );
+// clang-format on
+
+// clang-format off
 [[= http::Endpoint{proxygen::HTTPMethod::POST, "/jobs/metadata/rescan"}]]
 [[= http::Group{"Jobs"}]]
 [[= http::Input< RescanMetadataBody > {}]]
 http::HTTPTask< http::JsonResult< QueuedJobResponse > > rescanMetadata( db::DBContext& db, http::RequestContext context );
+// clang-format on
+
+// clang-format off
+[[= http::Endpoint{proxygen::HTTPMethod::POST, "/jobs/database/vacuum"}]]
+[[= http::Group{"Jobs"}]]
+[[= http::Description{"Queue VACUUM (ANALYZE) for the configured IDHAN schema. Poll /jobs/{job_id}/status for table progress and failures."}]]
+[[= http::Output< http::ErrorResponse >{409}]]
+http::HTTPTask< http::JsonResult< QueuedJobResponse > > queueDatabaseVacuum( db::DBContext& db, http::RequestContext context );
 // clang-format on
 
 // clang-format off

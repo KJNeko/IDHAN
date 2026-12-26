@@ -13,11 +13,13 @@
 
 #include "../conversions/convertFromJS.hpp"
 #include "../conversions/convertFromNative.hpp"
+#include "../conversions/readStringSequences.hpp"
 #include "../reflect/BindingHandle.hpp"
 #include "../reflect/JSIterator.hpp"
 #include "../reflect/callback.hpp"
 #include "../reflect/install.hpp"
 #include "../reflect/iterator.hpp"
+#include "../reflect/pairIteratorValue.hpp"
 #include "../reflect/symbols.hpp"
 #include "URL.hpp"
 #include "URLSearchParams.hpp"
@@ -36,13 +38,6 @@ struct SearchParamsBindingData
 	ScopedJSAtom iterator;
 
 	explicit SearchParamsBindingData( ScopedJSAtom atom ) noexcept : iterator( std::move( atom ) ) {}
-};
-
-enum class IteratorKind
-{
-	Keys,
-	Values,
-	Entries
 };
 
 struct SearchParamsCursor
@@ -68,159 +63,21 @@ struct SearchParamsIterator
 	}
 };
 
-class SearchParamsInputIterator
-{
-	JSMethod m_next;
-
-	explicit SearchParamsInputIterator( JSMethod next ) : m_next( std::move( next ) ) {}
-
-  public:
-
-	SearchParamsInputIterator( SearchParamsInputIterator&& ) = default;
-
-	static std::expected< SearchParamsInputIterator, JSException > open( const JSMethod& method )
-	{
-		return method.call()
-		    .and_then( JSObject::fromValue )
-		    .and_then( []( JSObject iterator ) { return iterator.getMethod( "next" ); } )
-		    .transform( []( JSMethod next ) { return SearchParamsInputIterator { std::move( next ) }; } );
-	}
-
-	std::expected< std::optional< JSValueHandle >, JSException > next()
-	{
-		auto result_e { m_next.call().and_then( JSObject::fromValue ) };
-
-		if ( !result_e.has_value() ) return std::unexpected { std::move( result_e.error() ) };
-
-		const auto& result { *result_e };
-		auto done_e { result.getProperty( "done" ) };
-
-		if ( !done_e.has_value() ) return std::unexpected { std::move( done_e.error() ) };
-
-		const auto& done { *done_e };
-
-		if ( done.toBool() ) return std::nullopt;
-
-		return result.getProperty( "value" ).transform(
-			[]( JSValueHandle value ) { return std::optional< JSValueHandle > { std::move( value ) }; } );
-	}
-
-	void closeOnFailure()
-	{
-		auto iterator_e { JSObject::fromValue( m_next.receiver().duplicate() ) };
-
-		if ( !iterator_e.has_value() ) return;
-
-		const auto& iterator { *iterator_e };
-		auto property_e { iterator.getProperty( "return" ) };
-
-		if ( !property_e.has_value() ) return;
-
-		auto& property { *property_e };
-
-		if ( !property.isFunction() ) return;
-
-		auto return_e { JSMethod::bind( iterator.duplicate(), std::move( property ) ) };
-
-		if ( !return_e.has_value() ) return;
-
-		static_cast< void >( return_e->call() );
-	}
-};
-
-std::expected< std::vector< std::string >, JSException > readSearchParamsPair(
-	JSValueHandle value,
-	JSAtom iterator_atom )
-{
-	const auto context { value.context() };
-
-	if ( !value.isObject() )
-	{
-		return std::unexpected( JSException::typeError( context, "URLSearchParams entries must be iterable objects" ) );
-	}
-
-	JSValueHandle method { context, JS_GetProperty( context.get(), value.get(), iterator_atom ) };
-
-	if ( method.isException() ) return std::unexpected( JSException::take( context ) );
-
-	if ( !method.isFunction() )
-	{
-		return std::unexpected( JSException::typeError( context, "Iterator method must be callable" ) );
-	}
-
-	auto iterator_e {
-		JSMethod::bind( std::move( value ), std::move( method ) ).and_then( SearchParamsInputIterator::open )
-	};
-
-	if ( !iterator_e.has_value() ) return std::unexpected( std::move( iterator_e.error() ) );
-
-	auto& iterator { *iterator_e };
-	std::vector< std::string > result;
-
-	while ( true )
-	{
-		auto step_e { iterator.next() };
-
-		if ( !step_e.has_value() ) return std::unexpected( std::move( step_e.error() ) );
-
-		auto& step { *step_e };
-
-		if ( !step.has_value() ) return result;
-
-		auto text_e { convertFromJS< std::string >( context.get(), step.value().get() ) };
-
-		if ( !text_e.has_value() )
-		{
-			iterator.closeOnFailure();
-			return std::unexpected { std::move( text_e.error() ) };
-		}
-
-		result.push_back( std::move( *text_e ) );
-	}
-}
-
 std::expected< ada::url_search_params, JSException > readSearchParamsSequence(
 	const JSMethod& iterator_method,
 	JSAtom iterator_atom )
 {
-	const auto& context { iterator_method.function().context() };
-	auto iterator_e { SearchParamsInputIterator::open( iterator_method ) };
-
-	if ( !iterator_e.has_value() ) return std::unexpected( std::move( iterator_e.error() ) );
-
-	auto& iterator { *iterator_e };
-	std::vector< std::vector< std::string > > pairs;
-
-	while ( true )
-	{
-		auto step_e { iterator.next() };
-
-		if ( !step_e.has_value() ) return std::unexpected( std::move( step_e.error() ) );
-
-		auto& step { *step_e };
-
-		if ( !step.has_value() ) break;
-
-		auto pair_e { readSearchParamsPair( std::move( step.value() ), iterator_atom ) };
-
-		if ( !pair_e.has_value() )
-		{
-			iterator.closeOnFailure();
-			return std::unexpected { std::move( pair_e.error() ) };
-		}
-
-		pairs.push_back( std::move( *pair_e ) );
-	}
+	auto pairs_e { readStringSequences( iterator_method, iterator_atom ) };
+	if ( !pairs_e.has_value() ) return std::unexpected { std::move( pairs_e.error() ) };
 
 	ada::url_search_params result;
 
-	// Web IDL converts the entire sequence before URLSearchParams validates pair lengths.
-	for ( const auto& pair : pairs )
+	for ( const auto& pair : *pairs_e )
 	{
 		if ( pair.size() != 2 )
 		{
-			return std::unexpected(
-				JSException::typeError( context, "URLSearchParams entries must contain two values" ) );
+			return std::unexpected { JSException::typeError(
+				iterator_method.function().context(), "URLSearchParams entries must contain two values" ) };
 		}
 
 		result.append( pair[ 0 ], pair[ 1 ] );
@@ -329,40 +186,7 @@ std::expected< std::optional< JSValueHandle >, JSException > SearchParamsCursor:
 
 	const auto pair { owner->list()[ position++ ] };
 
-	if ( kind != IteratorKind::Entries )
-	{
-		auto item_e { JSValueHandle::fromString( context, kind == IteratorKind::Keys ? pair.first : pair.second ) };
-
-		if ( !item_e.has_value() ) return std::unexpected { std::move( item_e.error() ) };
-
-		auto& item { *item_e };
-		return std::optional< JSValueHandle > { std::move( item ) };
-	}
-
-	auto name_e { JSValueHandle::fromString( context, pair.first ) };
-
-	if ( !name_e.has_value() ) return std::unexpected { std::move( name_e.error() ) };
-
-	auto text_e { JSValueHandle::fromString( context, pair.second ) };
-
-	if ( !text_e.has_value() ) return std::unexpected { std::move( text_e.error() ) };
-
-	auto entry_e { JSArray::create( context ) };
-
-	if ( !entry_e.has_value() ) return std::unexpected { std::move( entry_e.error() ) };
-
-	auto& entry { *entry_e };
-	const auto& name { *name_e };
-	auto name_status_e { entry.setElement( 0, name ) };
-
-	if ( !name_status_e.has_value() ) return std::unexpected { std::move( name_status_e.error() ) };
-
-	const auto& text { *text_e };
-	auto text_status_e { entry.setElement( 1, text ) };
-
-	if ( !text_status_e.has_value() ) return std::unexpected { std::move( text_status_e.error() ) };
-
-	return std::optional< JSValueHandle > { std::move( entry ) };
+	return pairIteratorValue( context, kind, pair.first, pair.second );
 }
 
 struct SearchParamsSymbolAtoms

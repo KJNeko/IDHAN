@@ -15,7 +15,6 @@
 
 struct URLMatch
 {
-	std::string url_class;
 	std::string pattern;
 	std::optional< std::string > generator;
 	URLCaptures captures;

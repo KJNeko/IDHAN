@@ -12,8 +12,9 @@
     "analyze:parsers": "node scripts/build-parsers.mjs --analyze"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "esbuild": "0.28.2"
+    "@hey-api/openapi-ts": "^0.99.0",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
   },
   "workspaces": [
     "premade/discord",
@@ -24,5 +25,8 @@
     "premade/pixiv",
     "premade/twitter",
     "premade/mega"
-  ]
+  ],
+  "dependencies": {
+    "fast-xml-parser": "^5.12.2"
+  }
 }

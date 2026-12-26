@@ -53,6 +53,7 @@ inline void describeSubscription( Json::Value& data, const std::string& generato
 	if ( !generator.empty() ) data[ "generator" ] = generator;
 	if ( parameters.empty() ) return;
 
+
 	const Json::CharReaderBuilder builder;
 	const std::unique_ptr< Json::CharReader > reader { builder.newCharReader() };
 	Json::Value parsed;
@@ -60,9 +61,12 @@ inline void describeSubscription( Json::Value& data, const std::string& generato
 	     || !parsed.isObject() )
 		return;
 
+
 	for ( auto& value : parsed )
-		if ( value.isString() )
-			if ( auto redacted { redactUrls( value.asString() ) } ) value = std::move( *redacted );
+	{
+		if ( !value.isString() ) continue;
+		if ( auto redacted { redactUrls( value.asString() ) } ) value = std::move( *redacted );
+	}
 
 	data[ "parameters" ] = std::move( parsed );
 }

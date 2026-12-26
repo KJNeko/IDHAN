@@ -9,6 +9,7 @@ namespace idhan::db
 
 inline constexpr std::string_view DEFAULT_SCHEMA { "idhan" };
 inline constexpr std::string_view EXTENSION_SCHEMA { "public" };
+inline constexpr std::string_view AGE_SCHEMA { "ag_catalog" };
 
 //! A schema setting names one identifier, even when it contains commas or quotes.
 [[nodiscard]] inline std::string quoteSchemaIdentifier( const std::string_view schema )
@@ -34,6 +35,7 @@ inline constexpr std::string_view EXTENSION_SCHEMA { "public" };
 	std::string result { quoteSchemaIdentifier( schema ) };
 	const auto extensions { quoteSchemaIdentifier( extension_schema ) };
 	if ( schema != extension_schema ) result += "," + extensions;
+	if ( schema != AGE_SCHEMA && extension_schema != AGE_SCHEMA ) result += "," + quoteSchemaIdentifier( AGE_SCHEMA );
 	return result;
 }
 

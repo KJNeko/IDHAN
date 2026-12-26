@@ -15,6 +15,9 @@ namespace idhan::ipc
 
 inline constexpr std::size_t MAX_IPC_BLOB_BYTES { 512u * 1024u * 1024u };
 
+//! Generators keep one chunk in memory. Larger files are assembled by the server.
+inline constexpr std::size_t GENERATION_CHUNK_BYTES { 16u * 1024u * 1024u };
+
 class Blob
 {
 	UniqueFd m_fd {};

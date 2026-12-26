@@ -104,7 +104,8 @@ std::expected< std::string, UrlNormalizationError > canonicalizeUrl( const std::
 }
 
 runtime::Task< std::expected< std::vector< CanonicalUrl >, UrlNormalizationError > > identifyUrls(
-	std::vector< std::string > urls )
+	std::vector< std::string > urls,
+	const bool normalize )
 {
 	const auto registry { urlClassRegistry() };
 	std::vector< CanonicalUrl > identified {};
@@ -114,6 +115,7 @@ runtime::Task< std::expected< std::vector< CanonicalUrl >, UrlNormalizationError
 		auto canonical { identifyUrl( url, registry ) };
 		if ( !canonical ) co_return std::unexpected( std::move( canonical.error() ) );
 
+		if ( !normalize ) canonical->url = url;
 		identified.push_back( std::move( *canonical ) );
 	}
 

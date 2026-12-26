@@ -19,7 +19,7 @@ namespace idhan::hydrus::ptr
 inline constexpr std::array< char, 8 > CHUNK_MAGIC { { 'I', 'D', 'H', 'A', 'N', 'P', 'T', 'C' } };
 inline constexpr std::array< char, 8 > RELATIONS_MAGIC { { 'I', 'D', 'H', 'A', 'N', 'P', 'T', 'R' } };
 //! Readers reject any other version; re-flatten the corpus to migrate.
-inline constexpr std::uint32_t CHUNK_FORMAT_VERSION { 2 };
+inline constexpr std::uint32_t CHUNK_FORMAT_VERSION { 3 };
 
 #pragma pack( push, 1 )
 
@@ -30,7 +30,7 @@ struct ChunkHeader
 	std::uint32_t version;
 	std::uint64_t body_size;
 	std::uint32_t record_count;
-	std::uint32_t string_count;
+	std::uint32_t tag_capacity;
 };
 
 #pragma pack( pop )
@@ -48,68 +48,69 @@ struct ChunkStats
 //! Resolves a PTR tag id to its text.
 using TagLookup = std::function< std::optional< std::string_view >( std::uint32_t ) >;
 
-//! Accumulates records carrying PTR tag ids, then writes one compacted chunk whose string table
-//! is sorted by ptr_tag_id.
-class ChunkWriter
+//! Tag IDs are concatenated in record order, additions then removals.
+struct PendingRecord
 {
-  public:
-
-	explicit ChunkWriter( std::filesystem::path path );
-
-	ChunkWriter( const ChunkWriter& ) = delete;
-	ChunkWriter& operator=( const ChunkWriter& ) = delete;
-	ChunkWriter( ChunkWriter&& ) = delete;
-	ChunkWriter& operator=( ChunkWriter&& ) = delete;
-
-	~ChunkWriter();
-
-	void addRecord( std::array< std::byte, SHA256_BYTES > sha256,
-	                std::vector< std::uint32_t > add_tag_ids,
-	                std::vector< std::uint32_t > del_tag_ids );
-
-	std::size_t recordCount() const noexcept { return m_records.size(); }
-
-	bool empty() const noexcept { return m_records.empty(); }
-
-	const std::filesystem::path& path() const noexcept { return m_path; }
-
-	//! Resolves, sorts, compresses and writes. Calling twice throws.
-	//! \param usage Marked with every tag id in the string table, or null to track nothing.
-	ChunkStats finish( const TagLookup& lookup, TagUsageSet* usage = nullptr );
-
-  private:
-
-	struct PendingRecord
-	{
-		std::array< std::byte, SHA256_BYTES > sha256;
-		std::vector< std::uint32_t > add_tag_ids;
-		std::vector< std::uint32_t > del_tag_ids;
-	};
-
-	std::filesystem::path m_path;
-	std::vector< PendingRecord > m_records {};
-	bool m_finished { false };
+	std::array< std::byte, SHA256_BYTES > sha256;
+	std::uint32_t adds {};
+	std::uint32_t dels {};
 };
 
-//! One entry of a chunk's string table.
-struct ChunkStringEntry
+struct RecordBatch
+{
+	std::vector< PendingRecord > records;
+	std::vector< std::uint32_t > ids;
+};
+
+//! Compact payloads use zlib's highest compression setting.
+std::vector< std::byte > compressPayload( const std::vector< std::byte >& input );
+
+//! No file is created if none of the mappings has a usable definition.
+ChunkStats writeChunk(
+	const std::filesystem::path& path,
+	const RecordBatch& batch,
+	const TagLookup& lookup,
+	TagUsageSet& usage );
+
+inline constexpr const char* TAGS_FILENAME { "tags.idhanptr" };
+
+struct TagDefinition
 {
 	std::uint32_t ptr_tag_id { 0 };
 	std::string tag {};
 };
 
-//! One record as read back, with tag indices into Chunk::strings.
+bool writeTagDictionary(
+	const std::filesystem::path& path,
+	const TagUsageSet& usage,
+	const TagLookup& lookup,
+	const std::function< bool() >& cancelled = {} );
+
+//! The callback receives sorted batches of used PTR tags. Return false to cancel.
+void readTagDictionary(
+	const std::filesystem::path& path,
+	std::uint64_t expected_count,
+	const std::function< bool( const std::vector< TagDefinition >& ) >& consume );
+
+//! Decode the sequential dictionary into a fresh definition store for random access.
+//! Returning false from progress cancels indexing and leaves the store incomplete.
+void indexTagDictionary(
+	const std::filesystem::path& path,
+	std::uint64_t expected_count,
+	DefinitionWriter& writer,
+	const std::function< bool( std::size_t ) >& progress );
+
+//! Mapping and relationship records reference the same original PTR tag IDs.
 struct ChunkRecord
 {
 	std::array< std::byte, SHA256_BYTES > sha256 {};
-	std::vector< std::uint32_t > add_indices {};
-	std::vector< std::uint32_t > del_indices {};
+	std::vector< std::uint32_t > add_tag_ids {};
+	std::vector< std::uint32_t > del_tag_ids {};
 };
 
 //! A whole chunk, decompressed.
 struct Chunk
 {
-	std::vector< ChunkStringEntry > strings {};
 	std::vector< ChunkRecord > records {};
 };
 

@@ -1,11 +1,12 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include "IDHANJSRuntime.hpp"
+#include "ParserScript.hpp"
 #include "idhan/downloader/handles/JSFunc.hpp"
 #include "idhan/downloader/handles/JSValueHandle.hpp"
-#include "ParserScript.hpp"
 #include "manifest/ParserManifest.hpp"
 #include "manifest/URLClass.hpp"
 
@@ -50,8 +51,6 @@ class ParserInstance
 
 	[[nodiscard]] const std::shared_ptr< idhan::js::IDHANJSRuntime >& runtime() const noexcept { return m_runtime; }
 
-	[[nodiscard]] ParserManifest manifest();
-	[[nodiscard]] std::vector< URLClass > urlClasses() const;
-	[[nodiscard]] bool hasManifest() const;
-	[[nodiscard]] bool hasUrlClass() const;
+	[[nodiscard]] std::optional< ParserManifest > manifest() const;
+	[[nodiscard]] std::optional< std::vector< URLClass > > urlClasses() const;
 };

@@ -20,6 +20,7 @@
 #include "IDHANTypes.hpp"
 #include "db/downloadSessions.hpp"
 #include "db/subscriptions.hpp"
+#include "httpapi/DownloaderStateFeed.hpp"
 #include "idhan/downloader/Session.hpp"
 #include "idhan/runtime/Task.hpp"
 
@@ -140,15 +141,18 @@ class ServerDownloadSessions
 	folly::CancellationSource m_oauth_cancellation {};
 	bool m_stopping {};
 	folly::CancellationSource m_subscription_wake {};
-	std::set< DownloadSessionID > m_changed_sessions {};
+	httpapi::SessionChanges m_session_changes {};
 	std::set< SubscriptionID > m_changed_subscriptions {};
-	bool m_replace_session_list {};
+	std::set< SubscriptionID > m_changed_record_totals {};
 	bool m_replace_subscription_groups {};
 	bool m_publishing_download_lists {};
 
+	runtime::Task<> monitorBandwidth();
 	void scheduleListUpdate();
-	void sessionChanged( DownloadSessionID id );
+	void sessionChanged( DownloadSessionID id, std::optional< SessionUrlID > item = std::nullopt );
+	void itemsAdded( std::span< const db::PendingDownloadWork > work );
 	void subscriptionChanged( SubscriptionID id );
+	runtime::Task<> subscriptionRecordLinked( SubscriptionID id );
 	void subscriptionGroupsChanged( bool sessions_removed = false );
 	runtime::Task<> publishListUpdates();
 
@@ -269,7 +273,7 @@ class ServerDownloadSessions
 		std::optional< GeneratorParameters > parameters,
 		std::optional< bool > enabled );
 	[[nodiscard]] runtime::Task< db::DownloadRemoval > deleteSubscription( SubscriptionID id );
-	runtime::Task<> downloadSessionRenamed( DownloadSessionID id );
+	runtime::Task<> notifySessionChanged( DownloadSessionID id, std::optional< SessionUrlID > item = std::nullopt );
 	[[nodiscard]] runtime::Task< std::vector< DownloadSessionID > > activeSessions() const;
 	[[nodiscard]] runtime::Task< bool > isActive( DownloadSessionID id ) const;
 	[[nodiscard]] runtime::Task< std::vector< GeneratorInfo > > generators() const;

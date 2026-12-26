@@ -3,13 +3,13 @@
 
 //! Thumbnailer for archives: composites thumbnails of contained files into a grid. Re-entrant: it
 //! asks the host to thumbnail members, and the host's callback depth limit bounds the recursion.
-class ArchiveThumbnailer : public idhan::ThumbnailerModuleI
+class ArchiveThumbnailer final : public idhan::VipsThumbnailerModule
 {
   public:
 
 	ArchiveThumbnailer() = delete;
 
-	ArchiveThumbnailer( idhan::ModuleCallbacks callbacks ) : ThumbnailerModuleI( callbacks ) {}
+	ArchiveThumbnailer( idhan::ModuleCallbacks callbacks ) : VipsThumbnailerModule( callbacks ) {}
 
 	[[nodiscard]] std::string_view name() override { return "Archive thumbnailer module"; }
 
@@ -20,10 +20,13 @@ class ArchiveThumbnailer : public idhan::ThumbnailerModuleI
 	//! The member grid is composited and encoded through vips
 	[[nodiscard]] bool singleThreaded() override { return false; }
 
+	[[nodiscard]] idhan::ModuleResidency residency() override { return idhan::ModuleResidency::PERSISTENT; }
+
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 
-	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > createThumbnailRaw(
+	[[nodiscard]] std::expected< idhan::ThumbnailInfo, idhan::ModuleError > render(
 		idhan::ModuleCallData& data,
 		std::size_t width,
-		std::size_t height ) override;
+		std::size_t height,
+		idhan::ThumbnailFormat format ) override;
 };

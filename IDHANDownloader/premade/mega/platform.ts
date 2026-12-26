@@ -1,6 +1,5 @@
 import {AbortController, AbortSignal} from "abort-controller/dist/abort-controller.js";
 
-declare const idhan: { delay(milliseconds: number): Promise<void> };
 const environment = globalThis as unknown as Record<string, unknown>;
 let nextTimer = 0;
 const timers = new Set<number>();
@@ -10,13 +9,14 @@ function enqueue(callback: () => void): void {
 }
 
 function timer(callback: (...args: unknown[]) => void, milliseconds = 0, ...args: unknown[]): number {
+	// Only the browser stream shims need immediate scheduling. SessionAPI owns all timed retries.
+	if (milliseconds > 0) throw new Error("Use session.delay for timed MEGA operations");
 	const id = ++nextTimer;
 	timers.add(id);
 	const run = () => {
 		if (timers.delete(id)) callback(...args);
 	};
-	if (milliseconds <= 0) enqueue(run);
-	else void idhan.delay(Math.min(milliseconds, 300000)).then(run, () => timers.delete(id));
+	enqueue(run);
 	return id;
 }
 

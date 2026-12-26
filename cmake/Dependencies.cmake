@@ -15,7 +15,7 @@ if (BUILD_IDHAN_SERVER OR BUILD_IDHAN_HTTP OR BUILD_IDHAN_DOWNLOADER)
 	include(proxygen)
 endif ()
 
-if (BUILD_IDHAN_HTTP)
+if (BUILD_IDHAN_HTTP OR BUILD_HYDRUS_IMPORTER OR BUILD_PTR_CORE_TESTS)
 	include(simdjson)
 endif ()
 
@@ -25,7 +25,7 @@ if (BUILD_IDHAN_SERVER)
 	include(toml)
 endif ()
 
-if (BUILD_IDHAN_TESTS OR (BUILD_IDHAN_DOWNLOADER AND IDHAN_DOWNLOADER_BUILD_TESTS))
+if (BUILD_IDHAN_TESTS)
 	find_package(GTest CONFIG REQUIRED)
 	include(GoogleTest)
 endif ()

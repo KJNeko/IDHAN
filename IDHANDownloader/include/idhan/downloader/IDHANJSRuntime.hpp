@@ -24,6 +24,11 @@ namespace idhan::network
 class NetworkContext;
 }
 
+namespace idhan::downloader
+{
+class ParserSite;
+}
+
 namespace idhan::js
 {
 
@@ -78,6 +83,7 @@ class IDHANJSRuntime : public std::enable_shared_from_this< IDHANJSRuntime >
   public:
 
 	downloader::ProgressObserver progress;
+	std::shared_ptr< downloader::ParserSite > site {};
 
 	IDHANJSRuntime();
 	explicit IDHANJSRuntime( JSExecutors executors );

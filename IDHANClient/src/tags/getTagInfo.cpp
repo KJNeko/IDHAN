@@ -22,7 +22,7 @@ QFuture< TagInfo > IDHANClient::getTagInfo( const TagID tag_id, const std::vecto
 
 		TagInfo results {};
 
-		results.m_id = object[ "tag_id" ].toInt();
+		results.m_id = object[ "tag_id" ].toInteger();
 
 		results.m_namespace.m_id = object[ "namespace" ][ "id" ].toInt();
 		results.m_namespace.m_text = object[ "namespace" ][ "text" ].toString().toStdString();

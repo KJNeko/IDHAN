@@ -5,9 +5,9 @@ Proxygen/Folly. The desktop client library and Hydrus importer use Qt6.
 
 ## Scope of work
 
-Review and investigate by default. Report findings with file and line references. Edit files, configure or build the
-project, run tests, or change Git, database, or service state only when the user authorizes that work. Keep local
-changes outside the task intact.
+Focus on code analysis and implementation. Review and investigate by default. Report findings with file and line
+references. Edit files, configure or build the project, or change Git, database, or service state only when the user
+authorizes that work. Keep local changes outside the task intact.
 
 Treat `dependencies/` and `3rd-party/` as vendored source. Make changes in IDHAN's own code or build configuration.
 Update the source or generator for build outputs such as Hydrus headers and generated migration source.
@@ -19,7 +19,7 @@ Update the source or generator for build outputs such as Hydrus headers and gene
 | Shared types and runtime                      | `IDHAN/`                                   |
 | API handlers, jobs, and file storage          | `IDHANServer/src/`                         |
 | HTTP routing, request validation, and OpenAPI | `IDHANHttp/`                               |
-| PostgreSQL access and schema history          | `IDHANDb/` and `IDHANMigration/src/`       |
+| PostgreSQL access and schema history          | `IDHANDb/` and `IDHANMigration/migrations/` |
 | Downloader runtime and bundled parsers        | `IDHANDownloader/`                         |
 | Module interfaces and runners                 | `IDHANModules/`                            |
 | Qt client library and importer                | `IDHANClient/` and `tools/HydrusImporter/` |
@@ -38,6 +38,8 @@ Update the source or generator for build outputs such as Hydrus headers and gene
 
 ## Implementation
 
+- **Keep it simple (KISS).** Choose the simplest solution that meets the requirements. Prefer straightforward code
+  and SQL. Add complexity for performance only when measurements show a benefit worth the maintenance cost.
 - Use shared domain types and existing helpers. Keep ownership explicit.
 - Declare native HTTP endpoints in `IDHANServer/src/httpapi/`. Use the reflected route and request types, document
   additional response statuses there, and check the server's authentication policy when adding a route.
@@ -46,21 +48,21 @@ Update the source or generator for build outputs such as Hydrus headers and gene
   the established storage helpers. Resolve stored records with `findRecordFilePath` or `findPresentRecordFilePath`, and
   start writes with `ClusterManager::beginWrite`.
 - Look in `IDHANDb` for a typed query helper before adding SQL. Bind runtime parameters through `DBBindings`. For a
-  schema change, add a migration with the next global number in the relevant object directory.
+  schema change, add the next development migration (e.g. `0002.0001.sql`) in `IDHANMigration/migrations/`.
   See [the migration guide](IDHANMigration/src/README.md).
 - Follow the existing CMake target and dependency conventions. Put public build options in `cmake/Options.cmake` and
   target properties in the component's `CMakeLists.txt`. See [the CMake guide](cmake/README.md).
 
-## Build and verification
+## Build
 
 CMake 3.28 or newer and a C++26 toolchain are required. HTTP targets also require C++26 reflection support. For
 authorized builds, use the configured build directory when it has the required components and build the relevant target.
 
-| Suite            | Configuration and runner                                                                                                                    |
-|------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
-| Shared C++       | Enable `BUILD_IDHAN_TESTS`, build `IDHANSharedTests`, and run CTest.                                                                        |
-| Downloader       | Enable `BUILD_IDHAN_DOWNLOADER` and `IDHAN_DOWNLOADER_BUILD_TESTS`, build `IDHANDownloaderTests`, and select `^IDHANDownloader\.` in CTest. |
-| Importer storage | Enable `BUILD_PTR_CORE_TESTS` for the standalone Catch2 suite.                                                                              |
-| API integration  | Use pytest with the test services described in [tests/api/README.md](tests/api/README.md).                                                  |
+## Test suggestions
 
-Report which checks ran and any verification that remains pending.
+Never write, edit, or run tests. Do not give test commands. Suggest checks in simple language.
+For each suggestion, explain the behavior to check in three short steps.
+
+1. Describe what to set up.
+2. Say what to do.
+3. Say what should happen.

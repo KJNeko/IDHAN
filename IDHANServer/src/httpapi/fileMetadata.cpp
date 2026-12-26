@@ -1,5 +1,7 @@
 #include "fileMetadata.hpp"
 
+#include <folly/coro/Collect.h>
+
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -9,6 +11,7 @@
 #include <span>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -28,7 +31,7 @@
 namespace idhan::httpapi
 {
 
-constexpr std::size_t max_record_ids { 1000 };
+constexpr std::size_t metadata_concurrency { 8 };
 
 RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 {
@@ -36,6 +39,7 @@ RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 		.record_id = entry.record_id,
 		.hashes = { std::move( entry.sha256_hex ) },
 		.archive_ids = std::move( entry.archive_ids ),
+		.subscription_ids = std::move( entry.subscription_ids ),
 		.tags = {},
 		.urls = std::move( entry.urls ),
 	};
@@ -47,6 +51,7 @@ RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 	response.extension = std::move( entry.extension );
 	response.file_mtime = std::move( entry.file_mtime );
 	response.file_ctime = std::move( entry.file_ctime );
+	response.imported_at = entry.imported_at;
 	response.parsed = std::move( entry.parsed );
 	response.archive_id = std::move( entry.archive_id );
 	response.encrypted = std::move( entry.encrypted );
@@ -81,6 +86,63 @@ RecordInfoResponse recordInfoResponse( metadata::RecordInfoEntry entry )
 	return response;
 }
 
+static http::HTTPTask< http::JsonResult< RecordInfoResponse > > singleRecordInfo( db::DBContext& db, RecordID id )
+{
+	auto entry { co_await metadata::collectRecordInfo( id, db ) };
+	if ( !entry ) co_return http::Response::error( 404, "Record ID was not found" );
+
+	auto response { recordInfoResponse( std::move( *entry ) ) };
+	if ( !response.subscription_ids.empty() )
+	{
+		db::DBBindings bindings {};
+		bindings.bind( response.subscription_ids );
+		const auto rows {
+			co_await db
+				.query(
+					//language=postgresql
+					R"SQL(
+						SELECT s.subscription_id, g.subscription_group_id, g.name, s.values::text
+						FROM subscriptions s
+						JOIN subscription_groups g USING (subscription_group_id)
+						WHERE s.subscription_id = ANY($1)
+						ORDER BY s.subscription_id
+					)SQL",
+					std::move( bindings ) )
+				.rows< SubscriptionID, SubscriptionGroupID, std::string, std::string >()
+		};
+
+		auto& subscriptions { response.subscriptions.emplace() };
+		subscriptions.reserve( rows.size() );
+		for ( auto [ subscription_id, group_id, name, parameters ] : rows )
+			subscriptions.push_back( { subscription_id, group_id, std::move( name ), { std::move( parameters ) } } );
+	}
+
+	if ( !response.archive_ids.empty() )
+	{
+		db::DBBindings bindings {};
+		bindings.bind( response.archive_ids );
+		const auto rows {
+			co_await db
+				.query(
+					//language=postgresql
+					R"SQL(
+						SELECT archive_id, record_id
+						FROM archive_metadata
+						WHERE archive_id = ANY($1)
+						ORDER BY archive_id, record_id
+					)SQL",
+					std::move( bindings ) )
+				.rows< ArchiveID, RecordID >()
+		};
+
+		auto& archives { response.archive_records.emplace() };
+		archives.reserve( rows.size() );
+		for ( const auto& [ archive_id, record_id ] : rows ) archives.push_back( { archive_id, record_id } );
+	}
+
+	co_return http::JsonResponse< RecordInfoResponse > { std::move( response ) };
+}
+
 http::HTTPTask< http::JsonResult< RecordInfoResponse > > fetchRecordInfo(
 	db::DBContext& db,
 	http::RequestContext context )
@@ -88,27 +150,75 @@ http::HTTPTask< http::JsonResult< RecordInfoResponse > > fetchRecordInfo(
 	const auto record_id_e { context.parameters().scalar< RecordID >( "record_id" ) };
 	if ( !record_id_e ) co_return http::Response::error( 400, record_id_e.error().message );
 
-	auto batch { co_await metadata::collectRecordInfo( { *record_id_e }, db ) };
-
-	if ( batch.records.empty() ) co_return http::Response::error( 404, "Record ID was not found" );
-
-	co_return http::JsonResponse< RecordInfoResponse > { recordInfoResponse( std::move( batch.records.front() ) ) };
+	co_return co_await singleRecordInfo( db, *record_id_e );
 }
 
 http::HTTPTask< http::JsonResult< RecordInfoBatchResponse > > fetchRecordMetadataBatch(
 	db::DBContext& db,
 	http::JsonBody< FetchRecordMetadataBatchBody > body )
 {
-	if ( body.value.record_ids.size() > max_record_ids )
+	if ( body.value.record_ids.size() > maxMetadataBatchSize )
 		co_return http::Response::error(
-			400, std::format( "Too many record_ids: {} (max {})", body.value.record_ids.size(), max_record_ids ) );
+			400,
+			std::format( "Too many record_ids: {} (max {})", body.value.record_ids.size(), maxMetadataBatchSize ) );
 
-	auto batch { co_await metadata::collectRecordInfo( std::move( body.value.record_ids ), db ) };
-	RecordInfoBatchResponse response { {}, std::move( batch.missing ) };
-	response.records.reserve( batch.records.size() );
-	for ( auto& entry : batch.records ) response.records.push_back( recordInfoResponse( std::move( entry ) ) );
-
+	auto response { co_await collectRecordMetadataBatch( db, body.value.record_ids ) };
 	co_return http::JsonResponse< RecordInfoBatchResponse > { std::move( response ) };
+}
+
+http::HTTPTask< RecordInfoBatchResponse > collectRecordMetadataBatch(
+	db::DBContext& db,
+	std::span< const RecordID > ids )
+{
+	// Share a lookup for repeated IDs, then replay the original request order.
+	struct Lookup
+	{
+		std::size_t index;
+		std::size_t remaining {};
+	};
+
+	std::unordered_map< RecordID, Lookup > lookups;
+	std::vector< RecordID > unique_ids;
+	unique_ids.reserve( ids.size() );
+	std::vector< runtime::Task< std::optional< metadata::RecordInfoEntry > > > tasks;
+	tasks.reserve( ids.size() );
+	for ( const auto id : ids )
+	{
+		const auto [ it, inserted ] { lookups.try_emplace( id, Lookup { tasks.size() } ) };
+		if ( inserted )
+		{
+			unique_ids.push_back( id );
+			tasks.push_back( metadata::collectRecordFields( id, db ) );
+		}
+		++it->second.remaining;
+	}
+
+	// Tag resolution depends only on IDs. Join both independent reads before replaying duplicates.
+	auto [ tags, entries ] = co_await folly::coro::collectAll(
+		metadata::collectBatchTags( db, unique_ids ),
+		folly::coro::collectAllWindowed( std::move( tasks ), metadata_concurrency ) );
+	for ( auto& entry : entries )
+	{
+		if ( !entry ) continue;
+		if ( auto it = tags.find( entry->record_id ); it != tags.end() ) entry->tags = std::move( it->second );
+	}
+
+	RecordInfoBatchResponse response {};
+	response.records.reserve( ids.size() );
+	for ( const auto id : ids )
+	{
+		auto& [ index, remaining ] { lookups.at( id ) };
+		auto& entry { entries[ index ] };
+		--remaining;
+		if ( !entry )
+			response.missing.push_back( id );
+		else if ( remaining == 0 )
+			response.records.push_back( recordInfoResponse( std::move( *entry ) ) );
+		else
+			response.records.push_back( recordInfoResponse( *entry ) );
+	}
+
+	co_return response;
 }
 
 http::HTTPTask< std::expected< filesystem::VerifiedRecordPath, http::Response > > recordFilePathForScan(
@@ -133,16 +243,16 @@ http::HTTPTask< std::expected< void, http::Response > > parseAndStoreRecordMetad
 	mime_bindings.bind( record_id );
 	const auto mime_rows {
 		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
+			.query(
+				//language=postgresql
+				R"SQL(
 					SELECT
 					    mime_id
 					FROM file_info
 					WHERE record_id = $1
 				)SQL",
-					 std::move( mime_bindings ) )
-				 .rows< std::optional< MimeID > >()
+				std::move( mime_bindings ) )
+			.rows< std::optional< MimeID > >()
 	};
 
 	if ( mime_rows.empty() )
@@ -187,10 +297,7 @@ http::HTTPTask< http::JsonResult< RecordInfoResponse > > scanRecordMetadata(
 	auto scanned { co_await parseAndStoreRecordMetadata( db, record_id ) };
 	if ( !scanned ) co_return std::move( scanned.error() );
 
-	auto batch { co_await metadata::collectRecordInfo( { record_id }, db ) };
-	if ( batch.records.empty() ) co_return http::Response::error( 404, "Record ID was not found" );
-
-	co_return http::JsonResponse< RecordInfoResponse > { recordInfoResponse( std::move( batch.records.front() ) ) };
+	co_return co_await singleRecordInfo( db, record_id );
 }
 
 } // namespace idhan::httpapi

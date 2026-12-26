@@ -1,99 +1,384 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='UTF-8'?>
 <ui version="4.0">
     <class>PTRDownloadWidget</class>
     <widget class="QWidget" name="PTRDownloadWidget">
-        <property name="geometry">
-            <rect>
-                <x>0</x>
-                <y>0</y>
-                <width>600</width>
-                <height>300</height>
-            </rect>
-        </property>
-        <property name="windowTitle">
-            <string>PTR Download</string>
-        </property>
-        <layout class="QVBoxLayout" name="verticalLayout">
+        <layout class="QVBoxLayout" name="rootLayout" stretch="0,0,0,0,0,1">
+            <property name="spacing">
+                <number>10</number>
+            </property>
             <item>
-                <widget class="QFrame" name="frame">
-                    <property name="frameShape">
-                        <enum>QFrame::Shape::StyledPanel</enum>
+                <layout class="QHBoxLayout" name="destination" stretch="0,1,0,0,0">
+                    <property name="spacing">
+                        <number>8</number>
                     </property>
-                    <layout class="QHBoxLayout" name="horizontalLayout">
-                        <item>
-                            <widget class="QLabel" name="label">
-                                <property name="text">
-                                    <string>Output Directory:</string>
-                                </property>
-                            </widget>
-                        </item>
-                        <item>
-                            <widget class="QLineEdit" name="directoryPath"/>
-                        </item>
-                        <item>
-                            <widget class="QToolButton" name="selectDirectory">
-                                <property name="text">
-                                    <string>...</string>
-                                </property>
-                            </widget>
-                        </item>
-                    </layout>
-                </widget>
-            </item>
-            <item>
-                <widget class="QLabel" name="statusLabel">
-                    <property name="text">
-                        <string>Ready</string>
-                    </property>
-                </widget>
-            </item>
-            <item>
-                <widget class="QProgressBar" name="progressBar">
-                    <property name="value">
-                        <number>0</number>
-                    </property>
-                </widget>
-            </item>
-            <item>
-                <layout class="QHBoxLayout" name="infoLayout">
                     <item>
-                        <widget class="QLabel" name="updateCountLabel">
+                        <widget class="QLabel" name="sourceLabel">
                             <property name="text">
-                                <string>Updates: --</string>
+                                <string>Save to</string>
                             </property>
                         </widget>
                     </item>
                     <item>
-                        <widget class="QLabel" name="fileCountLabel">
+                        <widget class="QLineEdit" name="directoryPath">
+                            <property name="placeholderText">
+                                <string>Choose a download directory</string>
+                            </property>
+                            <property name="clearButtonEnabled">
+                                <bool>true</bool>
+                            </property>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QToolButton" name="selectDirectory">
+                            <property name="toolTip">
+                                <string>Choose download folder</string>
+                            </property>
+                            <property name="accessibleName">
+                                <string>Choose download folder</string>
+                            </property>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QPushButton" name="downloadButton">
                             <property name="text">
-                                <string>Files: --</string>
+                                <string>Start download</string>
+                            </property>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QPushButton" name="cancelButton">
+                            <property name="text">
+                                <string>Cancel</string>
                             </property>
                         </widget>
                     </item>
                 </layout>
             </item>
             <item>
-                <widget class="QPushButton" name="downloadButton">
-                    <property name="enabled">
-                        <bool>false</bool>
-                    </property>
+                <widget class="QLabel" name="note">
                     <property name="text">
-                        <string>Download PTR Files</string>
+                        <string>Public Tag Repository · Existing files are reused. Start again to retry missing files.
+                        </string>
                     </property>
                 </widget>
             </item>
             <item>
-                <spacer name="verticalSpacer">
-                    <property name="orientation">
-                        <enum>Qt::Orientation::Vertical</enum>
+                <widget class="QFrame" name="progressPanel">
+                    <property name="card" stdset="0">
+                        <bool>true</bool>
                     </property>
-                    <property name="sizeHint" stdset="0">
-                        <size>
-                            <width>20</width>
-                            <height>40</height>
-                        </size>
+                    <layout class="QVBoxLayout" name="progressLayout">
+                        <property name="spacing">
+                            <number>12</number>
+                        </property>
+                        <item>
+                            <layout class="QHBoxLayout" name="statusRow" stretch="1,0">
+                                <property name="spacing">
+                                    <number>8</number>
+                                </property>
+                                <item>
+                                    <widget class="QLabel" name="statusLabel">
+                                        <property name="text">
+                                            <string>Ready to download</string>
+                                        </property>
+                                        <property name="wordWrap">
+                                            <bool>true</bool>
+                                        </property>
+                                    </widget>
+                                </item>
+                                <item>
+                                    <widget class="QLabel" name="timing">
+                                        <property name="text">
+                                            <string>Elapsed 0:00:00</string>
+                                        </property>
+                                        <property name="alignment">
+                                            <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                        </property>
+                                    </widget>
+                                </item>
+                            </layout>
+                        </item>
+                        <item>
+                            <layout class="QHBoxLayout" name="meters" stretch="1,1">
+                                <property name="spacing">
+                                    <number>22</number>
+                                </property>
+                                <item>
+                                    <layout class="QVBoxLayout" name="overall">
+                                        <property name="spacing">
+                                            <number>5</number>
+                                        </property>
+                                        <item>
+                                            <layout class="QHBoxLayout" name="overallLabels" stretch="0,1">
+                                                <property name="spacing">
+                                                    <number>8</number>
+                                                </property>
+                                                <item>
+                                                    <widget class="QLabel" name="overallTitle">
+                                                        <property name="text">
+                                                            <string>Download queue</string>
+                                                        </property>
+                                                    </widget>
+            </item>
+            <item>
+                <widget class="QLabel" name="fileCountLabel">
+                    <property name="text">
+                        <string>—</string>
                     </property>
-                </spacer>
+                    <property name="alignment">
+                        <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                    </property>
+                </widget>
+            </item>
+                                            </layout>
+                                        </item>
+                                        <item>
+                                            <widget class="QProgressBar" name="progressBar">
+                                                <property name="value">
+                                                    <number>0</number>
+                                                </property>
+                                                <property name="textVisible">
+                                                    <bool>false</bool>
+                                                </property>
+                                            </widget>
+                                        </item>
+                                    </layout>
+                                </item>
+                                <item>
+                                    <layout class="QVBoxLayout" name="transfer">
+                                        <property name="spacing">
+                                            <number>5</number>
+                                        </property>
+                                        <item>
+                                            <layout class="QHBoxLayout" name="transferLabels" stretch="0,1">
+                                                <property name="spacing">
+                                                    <number>8</number>
+                                                </property>
+                                                <item>
+                                                    <widget class="QLabel" name="transferTitle">
+                                                        <property name="text">
+                                                            <string>Current file</string>
+                                                        </property>
+                                                    </widget>
+                                                </item>
+                                                <item>
+                                                    <widget class="QLabel" name="byteCountLabel">
+                                                        <property name="text">
+                                                            <string>—</string>
+                                                        </property>
+                                                        <property name="alignment">
+                                                            <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                                                        </property>
+                                                    </widget>
+                                                </item>
+                                            </layout>
+                                        </item>
+                                        <item>
+                                            <widget class="QProgressBar" name="transferBar">
+                                                <property name="value">
+                                                    <number>0</number>
+                                                </property>
+                                                <property name="textVisible">
+                                                    <bool>false</bool>
+                                                </property>
+                                            </widget>
+                                        </item>
+                                    </layout>
+                                </item>
+                            </layout>
+                        </item>
+                    </layout>
+                </widget>
+            </item>
+            <item>
+                <layout class="QHBoxLayout" name="metrics" stretch="1,1,1,1">
+                    <property name="spacing">
+                        <number>8</number>
+                    </property>
+                    <item>
+                        <widget class="QFrame" name="updatesPanel">
+                            <property name="card" stdset="0">
+                                <bool>true</bool>
+                            </property>
+                            <layout class="QVBoxLayout" name="updatesLayout">
+                                <property name="spacing">
+                                    <number>4</number>
+                                </property>
+                                <item>
+                                    <widget class="QLabel" name="updatesTitle">
+                                        <property name="text">
+                                            <string>Update groups</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                                <item>
+                                    <widget class="QLabel" name="updatesValue">
+                                        <property name="text">
+                                            <string>—</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                            </layout>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QFrame" name="localPanel">
+                            <property name="card" stdset="0">
+                                <bool>true</bool>
+                            </property>
+                            <layout class="QVBoxLayout" name="localLayout">
+                                <property name="spacing">
+                                    <number>4</number>
+                                </property>
+                                <item>
+                                    <widget class="QLabel" name="localTitle">
+                                        <property name="text">
+                                            <string>Already local</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                                <item>
+                                    <widget class="QLabel" name="localValue">
+                                        <property name="text">
+                                            <string>—</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                            </layout>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QFrame" name="downloadedPanel">
+                            <property name="card" stdset="0">
+                                <bool>true</bool>
+                            </property>
+                            <layout class="QVBoxLayout" name="downloadedLayout">
+                                <property name="spacing">
+                                    <number>4</number>
+                                </property>
+                                <item>
+                                    <widget class="QLabel" name="downloadedTitle">
+                                        <property name="text">
+                                            <string>Downloaded</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                                <item>
+                                    <widget class="QLabel" name="downloadedValue">
+                                        <property name="text">
+                                            <string>—</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                            </layout>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QFrame" name="failedPanel">
+                            <property name="card" stdset="0">
+                                <bool>true</bool>
+                            </property>
+                            <layout class="QVBoxLayout" name="failedLayout">
+                                <property name="spacing">
+                                    <number>4</number>
+                                </property>
+                                <item>
+                                    <widget class="QLabel" name="failedTitle">
+                                        <property name="text">
+                                            <string>Failed</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                                <item>
+                                    <widget class="QLabel" name="failedValue">
+                                        <property name="text">
+                                            <string>—</string>
+                                        </property>
+                                    </widget>
+                                </item>
+                            </layout>
+                        </widget>
+                    </item>
+                </layout>
+            </item>
+            <item>
+                <layout class="QHBoxLayout" name="activity" stretch="0,1">
+                    <property name="spacing">
+                        <number>8</number>
+                    </property>
+                    <item>
+                        <widget class="QLabel" name="activityLabel">
+                            <property name="text">
+                                <string>Recent files</string>
+                            </property>
+                        </widget>
+                    </item>
+                    <item>
+                        <widget class="QLabel" name="activityNote">
+                            <property name="text">
+                                <string>Latest 100</string>
+                            </property>
+                            <property name="alignment">
+                                <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                            </property>
+                        </widget>
+                    </item>
+                </layout>
+            </item>
+            <item>
+                <widget class="QStackedWidget" name="historyStack">
+                    <widget class="QLabel" name="emptyHistory">
+                        <property name="text">
+                            <string>Verified files and download errors will appear here.</string>
+                        </property>
+                        <property name="alignment">
+                            <set>Qt::AlignCenter</set>
+                        </property>
+                    </widget>
+                    <widget class="QTableWidget" name="historyView">
+                        <property name="editTriggers">
+                            <set>QAbstractItemView::NoEditTriggers</set>
+                        </property>
+                        <property name="selectionMode">
+                            <enum>QAbstractItemView::SingleSelection</enum>
+                        </property>
+                        <property name="selectionBehavior">
+                            <enum>QAbstractItemView::SelectRows</enum>
+                        </property>
+                        <property name="alternatingRowColors">
+                            <bool>true</bool>
+                        </property>
+                        <property name="showGrid">
+                            <bool>false</bool>
+                        </property>
+                        <property name="wordWrap">
+                            <bool>false</bool>
+                        </property>
+                        <attribute name="verticalHeaderVisible">
+                            <bool>false</bool>
+                        </attribute>
+                        <column>
+                            <property name="text">
+                                <string>Time</string>
+                            </property>
+                        </column>
+                        <column>
+                            <property name="text">
+                                <string>File hash (SHA-256)</string>
+                            </property>
+                        </column>
+                        <column>
+                            <property name="text">
+                                <string>Size</string>
+                            </property>
+                        </column>
+                        <column>
+                            <property name="text">
+                                <string>Result</string>
+                            </property>
+                        </column>
+                    </widget>
+                </widget>
             </item>
         </layout>
     </widget>

@@ -35,10 +35,7 @@ static runtime::Task< std::expected< std::optional< ClusterMarker >, std::string
 		text.append( reinterpret_cast< const char* >( bytes.data() ), bytes.size() );
 	}
 
-	const auto marker_e { parseClusterMarker( text ) };
-	if ( !marker_e.has_value() ) co_return std::unexpected( marker_e.error() );
-
-	co_return marker_e.value();
+	co_return parseClusterMarker( text );
 }
 
 runtime::Task< std::expected< std::optional< ClusterMarker >, std::string > > readClusterMarker( const int root_fd )
@@ -68,7 +65,7 @@ runtime::Task< std::expected< std::optional< ClusterMarker >, std::string > > re
 	}
 
 	const int closed { co_await io.closeFile( static_cast< IOUring::NativeHandle >( file.release() ) ) };
-	if ( !marker_e.has_value() ) co_return std::unexpected( marker_e.error() );
+	if ( !marker_e ) co_return marker_e;
 
 	if ( closed < 0 )
 		co_return std::unexpected(

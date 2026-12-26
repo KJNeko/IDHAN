@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 
 #include "ptr/flatten/MappingEvent.hpp"
@@ -33,6 +34,7 @@ class BucketWriter
 
 	void write( const MappingEvent& event );
 
+	void writeBatch( std::size_t bucket, std::span< const MappingEvent > events );
 	void flush();
 
 	std::uint64_t written() const;
@@ -53,7 +55,6 @@ class BucketWriter
 
 	mutable std::vector< std::mutex > m_mutexes;
 
-	std::vector< FilePtr > m_files {};
 	std::vector< std::vector< MappingEvent > > m_buffers {};
 	std::vector< std::uint64_t > m_counts {};
 };

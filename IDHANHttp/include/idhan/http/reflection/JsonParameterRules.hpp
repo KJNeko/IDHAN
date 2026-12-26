@@ -55,7 +55,7 @@ std::vector< JsonParameterObject > jsonParameterRules( std::vector< std::string 
 		{
 			auto nested_path { path };
 			nested_path.emplace_back( requestFieldName< member >() );
-			using Field = [:std::meta::type_of( member ):];
+			using Field = typename ReflectedField< member >::Type;
 			for ( auto& rule : jsonParameterRules< Field >( std::move( nested_path ) ) )
 				mergeJsonRule( rules, std::move( rule ) );
 		}

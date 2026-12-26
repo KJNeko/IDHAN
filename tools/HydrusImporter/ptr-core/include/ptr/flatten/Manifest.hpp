@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 namespace idhan::hydrus::ptr
 {
 
+inline constexpr const char* COMPACT_LOCK_FILENAME { ".ptr-compact.lock" };
 inline constexpr const char* MANIFEST_FILENAME { "compact_manifest.json" };
 
 //! One chunk as listed in the manifest.
@@ -48,10 +50,12 @@ struct CompactManifest
 	//! Whether the run dropped terminal deletes instead of writing them.
 	bool discard_terminal_deletes { false };
 	std::vector< ChunkEntry > chunks {};
+	std::string tags_file {};
 	std::string relations_file {};
 	FlattenStats stats {};
 };
 
+CompactManifest parseManifest( std::istream& input, const std::filesystem::path& path );
 void writeManifest( const std::filesystem::path& dir, const CompactManifest& manifest );
 
 //! \throws std::runtime_error if the manifest is absent or unparseable.

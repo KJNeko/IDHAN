@@ -15,23 +15,54 @@
 
 namespace idhan::http
 {
-class RequestParameters
+using ParameterValues = std::span< const std::pair< std::string, std::string > >;
+
+struct ParameterView
 {
-	std::vector< std::pair< std::string, std::string > > m_values;
+	ParameterValues values;
 
-  public:
-
-	RequestParameters() : m_values {} {}
-
-	[[nodiscard]] static std::expected< RequestParameters, ParseError > parseQuery( std::string_view );
-	void append( std::string name, std::string value );
-	template < typename T >
-	[[nodiscard]] std::expected< T, ParseError > scalar( std::string_view ) const;
 	template < typename T >
 	[[nodiscard]] std::expected< std::optional< T >, ParseError > optional( std::string_view ) const;
 	template < typename T >
 	[[nodiscard]] std::expected< std::vector< T >, ParseError > vector( std::string_view ) const;
-	[[nodiscard]] std::span< const std::pair< std::string, std::string > > values() const noexcept;
+};
+
+class RequestParameters
+{
+	std::vector< std::pair< std::string, std::string > > m_values {};
+	std::size_t m_path_count {};
+
+  public:
+
+	[[nodiscard]] static std::expected< RequestParameters, ParseError > parseQuery( std::string_view );
+	void append( std::string name, std::string value );
+	void appendPathParameters( const RequestParameters& path );
+
+	[[nodiscard]] ParameterValues values() const noexcept { return m_values; }
+
+	[[nodiscard]] ParameterView query() const noexcept { return { values().first( m_values.size() - m_path_count ) }; }
+
+	template < typename T >
+	[[nodiscard]] std::expected< T, ParseError > scalar( std::string_view name ) const
+	{
+		auto value { optional< T >( name ) };
+		if ( !value ) return std::unexpected( std::move( value.error() ) );
+		if ( !*value ) return std::unexpected( ParseError { std::string { name }, "is required" } );
+
+		return std::move( **value );
+	}
+
+	template < typename T >
+	[[nodiscard]] std::expected< std::optional< T >, ParseError > optional( std::string_view name ) const
+	{
+		return ParameterView { values() }.optional< T >( name );
+	}
+
+	template < typename T >
+	[[nodiscard]] std::expected< std::vector< T >, ParseError > vector( std::string_view name ) const
+	{
+		return ParameterView { values() }.vector< T >( name );
+	}
 };
 
 template < typename T >
@@ -73,28 +104,10 @@ std::expected< T, ParseError > parseParameter( const std::string_view name, cons
 }
 
 template < typename T >
-std::expected< T, ParseError > RequestParameters::scalar( const std::string_view name ) const
+std::expected< std::optional< T >, ParseError > ParameterView::optional( const std::string_view name ) const
 {
 	const std::pair< std::string, std::string >* result {};
-	for ( const auto& value : m_values )
-	{
-		if ( value.first != name ) continue;
-
-		if ( result ) return std::unexpected( ParseError { std::string { name }, "must not be repeated" } );
-
-		result = &value;
-	}
-
-	if ( !result ) return std::unexpected( ParseError { std::string { name }, "is required" } );
-
-	return parseParameter< T >( name, result->second );
-}
-
-template < typename T >
-std::expected< std::optional< T >, ParseError > RequestParameters::optional( const std::string_view name ) const
-{
-	const std::pair< std::string, std::string >* result {};
-	for ( const auto& value : m_values )
+	for ( const auto& value : values )
 	{
 		if ( value.first != name ) continue;
 
@@ -112,10 +125,10 @@ std::expected< std::optional< T >, ParseError > RequestParameters::optional( con
 }
 
 template < typename T >
-std::expected< std::vector< T >, ParseError > RequestParameters::vector( const std::string_view name ) const
+std::expected< std::vector< T >, ParseError > ParameterView::vector( const std::string_view name ) const
 {
 	std::vector< T > result;
-	for ( const auto& value : m_values )
+	for ( const auto& value : values )
 	{
 		if ( value.first != name ) continue;
 

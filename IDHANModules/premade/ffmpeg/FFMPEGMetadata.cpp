@@ -38,46 +38,29 @@ std::expected< idhan::MetadataInfo, idhan::ModuleError > FFMPEGMetadata::parseFi
 
 	OpaqueInfo opaque_info { .m_file = &data.file, .m_cursor = 0 };
 
-	constexpr auto BUFFER_SIZE { 4096 };
-	// av_malloc, not new: avio takes ownership and frees it with av_free.
-	unsigned char* buffer_ptr { static_cast< unsigned char* >( av_malloc( BUFFER_SIZE ) ) };
-
-	const std::shared_ptr< AVIOContext > avio_context(
-		avio_alloc_context( buffer_ptr, BUFFER_SIZE, 0, &opaque_info, &readFunction, nullptr, seekFunction ),
-		[]( AVIOContext* ctx )
-		{
-			if ( ctx )
-			{
-				av_free( ctx->buffer );
-				av_free( ctx );
-			}
-		} );
-
+	const auto avio_context { makeAVIOContext( opaque_info ) };
 	if ( !avio_context )
 	{
-		av_free( buffer_ptr );
 		return std::unexpected( idhan::ModuleError( "Failed to allocate AVIO context" ) );
 	}
 
-	AVFormatContext* format_context { avformat_alloc_context() };
-	if ( !format_context )
+	AVFormatContext* format_context_raw { avformat_alloc_context() };
+	if ( !format_context_raw )
 	{
 		return std::unexpected( idhan::ModuleError( "Failed to allocate format context" ) );
 	}
 
-	format_context->pb = avio_context.get();
-	format_context->flags |= AVFMT_FLAG_CUSTOM_IO;
+	format_context_raw->pb = avio_context.get();
+	format_context_raw->flags |= AVFMT_FLAG_CUSTOM_IO;
 
-	if ( avformat_open_input( &format_context, "", nullptr, nullptr ) < 0 )
+	if ( avformat_open_input( &format_context_raw, "", nullptr, nullptr ) < 0 )
 	{
 		return std::unexpected( idhan::ModuleError( "Failed to open file" ) );
 	}
 
-	const auto format_context_p = std::shared_ptr< AVFormatContext >(
-		format_context, []( AVFormatContext* ctx ) { avformat_close_input( &ctx ); } );
-	format_context = format_context_p.get();
+	const std::unique_ptr< AVFormatContext, AVFormatContextDeleter > format_context { format_context_raw };
 
-	if ( avformat_find_stream_info( format_context, nullptr ) < 0 )
+	if ( avformat_find_stream_info( format_context.get(), nullptr ) < 0 )
 	{
 		return std::unexpected( idhan::ModuleError( "Failed to find stream info" ) );
 	}

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <queue>
 #include <string>
 
@@ -28,6 +29,21 @@ class logger;
 namespace idhan
 {
 class SHA256;
+
+struct StoredFileHistory
+{
+	std::string sha256;
+	std::int64_t import_time;
+	std::int64_t size;
+};
+
+struct DeletedFileHistory
+{
+	std::string sha256;
+	std::optional< std::int64_t > import_time;
+	std::int64_t delete_time;
+	std::int64_t size;
+};
 
 struct VersionInfo
 {
@@ -101,13 +117,28 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	QFuture< std::vector< RecordID > > createRecords( const std::vector< std::string >& hashes );
 
+	//! One ID per hash in input order. Zero means no file on disk.
+	QFuture< std::vector< RecordID > > storedRecords( const std::vector< std::string >& hashes );
+
+	//! Return zero for missing IDs, preserving input order.
+	QFuture< std::vector< RecordID > > lookupRecords( const std::vector< std::string >& hashes );
+
 	QFuture< RecordID > getRandomActiveRecord();
+
+	QFuture< std::int64_t > setImportTimes( const std::vector< std::pair< std::string, std::int64_t > >& import_times );
+
+	QFuture< std::int64_t > importStoredHistory( const std::vector< StoredFileHistory >& files );
+
+	QFuture< std::int64_t > importDeletedHistory( const std::vector< DeletedFileHistory >& files );
 
 	QFuture< VersionInfo > queryVersion();
 
 	QFuture< std::vector< TagID > > createTags( const std::vector< std::string >& tags );
 
 	QFuture< std::vector< TagID > > createTags( const std::vector< std::pair< std::string, std::string > >& tags );
+
+	//! Return zero for missing IDs, preserving input order.
+	QFuture< std::vector< TagID > > lookupTags( const std::vector< std::pair< std::string, std::string > >& tags );
 
 	QFuture< TagID > createTag( const std::string& namespace_text, const std::string& subtag_text );
 
@@ -157,10 +188,10 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
 	QFuture< void > setDuplicates( const std::vector< std::pair< RecordID, RecordID > >& pairs );
 
-	QFuture< void > createParentRelationship( TagDomainID tag_domian_id, TagID parent_id, TagID child_id );
+	QFuture< void > createParentRelationship( TagDomainID tag_domain_id, TagID parent_id, TagID child_id );
 
 	QFuture< void > createParentRelationship(
-		TagDomainID tag_domian_id,
+		TagDomainID tag_domain_id,
 		const std::vector< std::pair< TagID, TagID > >& pairs );
 
 	QFuture< void > createAliasRelationship( TagDomainID tag_domain_id, TagID aliased_id, TagID alias_id );
@@ -268,6 +299,26 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 
   private:
 
+	QFuture< std::int64_t > postHistory( const UrlVariant& path, const QJsonArray& records );
+
+	QFuture< std::vector< TagID > > requestTagIds(
+		const std::vector< std::pair< std::string, std::string > >& tags,
+		bool lookup_only );
+
+	QFuture< std::vector< RecordID > > requestRecordIds(
+		const std::vector< std::string >& hashes,
+		const QString& path );
+
+	QFuture< std::vector< TagID > > fetchRecordTagIds( const std::string& path, TagDomainID tag_domain_id );
+
+	QFuture< void > postRelationshipPairs(
+		TagDomainID tag_domain_id,
+		const std::vector< std::pair< TagID, TagID > >& pairs,
+		const QString& path,
+		const QString& first_key,
+		const QString& second_key,
+		void ( *logFailure )( const std::string& ) = nullptr );
+
 	void sendClientGet( UrlVariant url, IDHANResponseHandler&& responseHandler, IDHANErrorHandler&& errorHandler );
 
 	void sendClientPost(
@@ -285,14 +336,17 @@ class IDHAN_CLIENT_EXPORT IDHANClient
 };
 
 template < typename TPromise >
-auto defaultErrorHandler( TPromise&& promise )
+auto defaultErrorHandler(
+	TPromise&& promise,
+	void ( *logFailure )( const std::string& ) = []( const std::string& message ) { logging::error( "{}", message ); } )
 {
 	auto handler =
-		[ promise ]( QNetworkReply* reply, [[maybe_unused]] QNetworkReply::NetworkError error, std::string server_msg )
+		[ promise, logFailure ](
+			QNetworkReply* reply, [[maybe_unused]] QNetworkReply::NetworkError error, std::string server_msg )
 	{
 		const std::runtime_error exception { format_ns::format( "Server Message: {}", server_msg ) };
 
-		logging::error( server_msg );
+		logFailure( server_msg );
 
 		promise->setException( std::make_exception_ptr( exception ) );
 

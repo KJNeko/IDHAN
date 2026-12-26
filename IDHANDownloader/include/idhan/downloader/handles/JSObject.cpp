@@ -15,9 +15,7 @@ static std::expected< void, JSException > validatePrototype( const JSValueHandle
 {
 	if ( !prototype.context() ) return std::unexpected { JSException { "JavaScript prototype requires a context" } };
 
-	if ( prototype.isObject() ) return {};
-
-	if ( prototype.isNull() ) return {};
+	if ( prototype.isObject() || prototype.isNull() ) return {};
 
 	return std::unexpected {
 		JSException::typeError( prototype.context(), "JavaScript prototype must be an object or null" )
@@ -114,8 +112,11 @@ std::expected< std::vector< ScopedJSAtom >, JSException > JSObject::ownKeys() co
 
 	if ( status < 0 ) return std::unexpected { JSException::take( owner ) };
 
+
 	auto free_properties { [ ctx, count ]( JSPropertyEnum* entries ) { JS_FreePropertyEnum( ctx, entries, count ); } };
 	const std::unique_ptr< JSPropertyEnum[], decltype( free_properties ) > entries { properties, free_properties };
+
+
 	std::vector< ScopedJSAtom > keys;
 	keys.reserve( count );
 
@@ -177,29 +178,16 @@ std::expected< JSValueHandle, JSException > JSObject::getPrototype() const
 
 std::expected< JSMethod, JSException > JSObject::getMethod( JSAtom atom ) const
 {
-	return getProperty( atom ).and_then( [ this ]( JSValueHandle function )
-	                                     { return JSMethod::bind( duplicate(), std::move( function ) ); } );
+	auto function_e { getProperty( atom ) };
+	if ( !function_e ) return std::unexpected { std::move( function_e.error() ) };
+
+
+	return JSMethod::bind( duplicate(), std::move( *function_e ) );
 }
 
 std::expected< JSMethod, JSException > JSObject::getMethod( const char* name ) const
 {
 	return atomOf( name ).and_then( [ this ]( const ScopedJSAtom& atom ) { return getMethod( atom.get() ); } );
-}
-
-std::expected< void, JSException > JSObject::setProperty( const char* name, const JSValueHandle& value ) const
-{
-	auto runtime_e { requireSameRuntime( value ) };
-
-	if ( !runtime_e.has_value() ) return std::unexpected { std::move( runtime_e.error() ) };
-
-	return atomOf( name ).and_then(
-		[ this, &value ]( const ScopedJSAtom& atom )
-		{
-			return checkedStatus(
-				context(),
-				JS_SetProperty( context().get(), get(), atom.get(), value.dupValue() ),
-				"Failed to set JavaScript property" );
-		} );
 }
 
 std::expected< void, JSException > JSObject::defineProperty( JSAtom atom, const JSValueHandle& value, int flags ) const

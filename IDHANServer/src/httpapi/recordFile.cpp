@@ -6,13 +6,11 @@
 #include <fcntl.h>
 #include <format>
 #include <optional>
-#include <span>
-#include <vector>
 
 #include "IDHANTypes.hpp"
 #include "apiAuth.hpp"
+#include "db/fileInfo.hpp"
 #include "filesystem/recordFilePath.hpp"
-#include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
 #include "idhan/http/response/FileResponse.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
@@ -49,17 +47,13 @@ http::HTTPTask< http::Response > recordFileResponse(
 			.query(
 				//language=postgresql
 				R"SQL(
-					SELECT
-					    sha256,
-					    mime.name AS mime_name
-					FROM records
-					    JOIN file_info ON records.record_id = file_info.record_id
-					    LEFT JOIN mime ON file_info.mime_id = mime.mime_id
-					WHERE records.record_id = $1
+					SELECT mime_id
+					FROM file_info
+					WHERE record_id = $1
 					    AND file_info.cluster_id IS NOT NULL
 				)SQL",
 				std::move( bindings ) )
-			.rows< std::span< const std::byte >, std::optional< std::string > >()
+			.rows< std::optional< MimeID > >()
 	};
 
 	if ( rows.empty() )
@@ -98,7 +92,9 @@ http::HTTPTask< http::Response > recordFileResponse(
 			404, std::format( "Record {} has not been stored in any cluster", record_id ) );
 	}
 
-	const auto& [ sha256_bytes, mime_name ] { rows.row( 0 ) };
+	const auto [ mime_id ] { rows.row( 0 ) };
+	std::optional< std::string > mime_name;
+	if ( mime_id ) mime_name = co_await db::mimeName( db, *mime_id );
 
 	auto file_path_e { co_await filesystem::findPresentRecordFilePath( db, record_id ) };
 	if ( !file_path_e.has_value() ) co_return http::Response::error( 503, file_path_e.error() );
@@ -112,8 +108,7 @@ http::HTTPTask< http::Response > recordFileResponse(
 
 	auto& file_location { optional_file_path.value() };
 
-	const SHA256 sha256 { SHA256::fromBuffer( sha256_bytes ) };
-	const auto hex { sha256.hex() };
+	const auto hex { file_location.hash().hex() };
 	const auto file_path { file_location.path() };
 	const auto filename { file_path.filename().string() };
 

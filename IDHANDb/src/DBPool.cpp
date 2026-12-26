@@ -84,17 +84,31 @@ runtime::Task< DBTransaction > DBPool::transaction()
 		leases = m_available_transactions;
 	}
 
+	auto release = [ leases ]( std::shared_ptr< DBConnection > returned )
+	{
+		if ( !leases->try_enqueue( std::move( returned ) ) )
+			throw std::logic_error( "Database transaction lease was returned more than once" );
+	};
+
 	auto connection { co_await leases->dequeue() };
-	auto operation{
-		std::make_shared< DBOperation >(
-			//language=postgresql
-			R"SQL(
+	while ( connection->failed() )
+	{
+		// Keep a failed lease available to wake waiters if the entire pool is down.
+		if ( std::ranges::all_of( m_transactions, &DBConnection::failed ) )
+		{
+			release( std::move( connection ) );
+			throw std::runtime_error( "All PostgreSQL transaction connections have failed" );
+		}
+		connection = co_await leases->dequeue();
+	}
+	auto operation { std::make_shared< DBOperation >(
+		//language=postgresql
+		R"SQL(
 			BEGIN
 		)SQL",
-			DBBindings{},
-			QueryOptions{},
-			m_application_executor )
-	};
+		DBBindings {},
+		QueryOptions {},
+		m_application_executor ) };
 	operation->setStarter( [ connection ]( std::shared_ptr< DBOperation > queued )
 	                       { connection->enqueue( std::move( queued ) ); } );
 
@@ -104,16 +118,10 @@ runtime::Task< DBTransaction > DBPool::transaction()
 	}
 	catch ( ... )
 	{
-		if ( !leases->try_enqueue( std::move( connection ) ) )
-			throw std::logic_error( "Could not return a failed database transaction lease" );
+		release( std::move( connection ) );
 		throw;
 	}
 
-	auto release = [ leases ]( std::shared_ptr< DBConnection > returned )
-	{
-		if ( !leases->try_enqueue( std::move( returned ) ) )
-			throw std::logic_error( "Database transaction lease was returned more than once" );
-	};
 	co_return DBTransaction::create( std::move( connection ), m_application_executor, std::move( release ) );
 }
 
@@ -132,6 +140,7 @@ void DBPool::submit( std::shared_ptr< DBOperation > operation )
 		for ( std::size_t offset = 0; offset < m_normal.size(); ++offset )
 		{
 			const auto index { ( m_next_tie + offset ) % m_normal.size() };
+			if ( m_normal[ index ]->failed() ) continue;
 			const auto unfinished { m_normal[ index ]->stats().unfinished };
 			if ( unfinished >= minimum ) continue;
 
@@ -139,6 +148,8 @@ void DBPool::submit( std::shared_ptr< DBOperation > operation )
 			chosen = index;
 		}
 
+		if ( minimum == std::numeric_limits< std::size_t >::max() )
+			throw std::runtime_error( "All PostgreSQL connections have failed" );
 		selected = m_normal[ chosen ];
 		m_next_tie = ( chosen + 1 ) % m_normal.size();
 	}
@@ -155,6 +166,7 @@ runtime::Task<> DBPool::drain()
 		connections.insert( connections.end(), m_normal.begin(), m_normal.end() );
 		connections.insert( connections.end(), m_transactions.begin(), m_transactions.end() );
 	}
+	for ( const auto& connection : connections ) connection->stopAccepting();
 	for ( const auto& connection : connections ) co_await connection->drain();
 }
 

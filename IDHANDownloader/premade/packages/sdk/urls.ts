@@ -2,20 +2,23 @@ declare const idhan: {
 	parseHttpUrl(input: string): string | null;
 };
 
-/** Return the normalized absolute HTTP(S) URL, or null if the downloader cannot use it. */
-export function parseHttpUrl(input: string): string | null {
-	return idhan.parseHttpUrl(input);
+export function parseHttpUrl(input: string): URL | null {
+	const url = idhan.parseHttpUrl(input);
+	return url === null ? null : new URL(url);
 }
 
-/** Normalize and deduplicate absolute HTTP(S) URLs, skipping unsupported or malformed links. */
-export function collectHttpUrls(inputs: Iterable<string>): string[] {
-	const urls = new Set<string>();
+export function collectHttpUrls(inputs: Iterable<string>): URL[] {
+	const urls = new Map<string, URL>();
 	for (const input of inputs) {
 		const url = parseHttpUrl(input);
 		if (url !== null) {
-			urls.add(url);
+			urls.set(url.href, url);
 		}
 	}
 
-	return [...urls];
+	return [...urls.values()];
+}
+
+export function filename(url: URL): string {
+	return url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
 }

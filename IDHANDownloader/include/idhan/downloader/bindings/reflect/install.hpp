@@ -19,12 +19,12 @@
 #include "installMembers.hpp"
 #include "invokeMethod.hpp"
 #include "quickjs.h"
+#include "symbols.hpp"
 #include "traits.hpp"
 
 namespace idhan::js
 {
 
-// Register annotated free functions declared directly in the reflected namespace.
 template < std::meta::info scope >
 std::expected< void, JSException > installGlobalMethods( const std::shared_ptr< IDHANJSRuntime >& runtime )
 {
@@ -172,6 +172,19 @@ std::expected< void, JSException > installClassBindings( const std::shared_ptr< 
 	{
 		return installClassBindings< T >( runtime, allocJSObject< T > );
 	}
+}
+
+template < typename T >
+std::expected< void, JSException > tagPrototype( const std::shared_ptr< IDHANJSRuntime >& runtime )
+{
+	auto tag_e { wellKnownSymbol( runtime->sharedContext(), WellKnownSymbol::toStringTag ) };
+	if ( !tag_e.has_value() ) return std::unexpected { std::move( tag_e.error() ) };
+
+	auto prototype_e { runtime->getClassProto( BindingClassID< T >::class_id ) };
+	if ( !prototype_e.has_value() ) return std::unexpected { std::move( prototype_e.error() ) };
+
+	static constexpr auto name { std::define_static_string( std::meta::identifier_of( ^^T ) ) };
+	return prototype_e->defineTag( tag_e->get(), name );
 }
 
 } // namespace idhan::js

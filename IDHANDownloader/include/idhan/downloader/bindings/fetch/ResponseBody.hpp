@@ -40,17 +40,9 @@ class ResponseBody final : public js::fetch::ByteStreamSource
 
 	ResponseBody();
 
-	enum class PushResult
-	{
-		accepted,
-		full,
-		closed
-	};
-
-	std::function< void() > resume {};
 	std::function< void() > abort {};
 
-	PushResult push( std::span< const std::byte > bytes );
+	bool push( std::span< const std::byte > bytes );
 	folly::coro::Task< std::vector< std::byte > > read() override;
 	[[nodiscard]] folly::coro::Task< std::shared_ptr< js::Blob > > takeBlob( std::string type );
 	void finish(

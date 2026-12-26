@@ -1,10 +1,10 @@
 #include "ServerContext.hpp"
 #include "jobs/JobContext.hpp"
 #include "maintenance/HashMaintenance.hpp"
-#include "maintenance/TagCountMaintenance.hpp"
 #include "maintenance/ModuleMaintenance.hpp"
 #include "config/consumeFlag.hpp"
 
+#include <folly/executors/GlobalExecutor.h>
 #include <folly/coro/Task.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/SerialExecutor.h>
@@ -26,11 +26,14 @@
 #include "auth/authKeys.hpp"
 #include "idhan/SHA256.hpp"
 #include "db/ManagementConnection.hpp"
+#include "db/fileInfo.hpp"
 #include "downloader/ServerDownloadSessions.hpp"
 #include "events/ServerEvents.hpp"
 #include "embeddings/embeddings.hpp"
 #include "filesystem/ThumbnailCache.hpp"
 #include "idhan/io/IOUring.hpp"
+#include "httpapi/EventLogSink.hpp"
+#include "httpapi/EventSessions.hpp"
 #include "httpapi/apiAuth.hpp"
 #include "httpapi/clusters.hpp"
 #include "httpapi/downloadSession.hpp"
@@ -117,6 +120,12 @@ std::shared_ptr< spdlog::logger > ServerContext::createLogger( const ConnectionA
 		std::make_shared< spdlog::sinks::rotating_file_sink_mt >( log_path / "error.log", MiB * 16, 4, true ) ) };
 
 	error_file_logger->set_level( spdlog::level::warn );
+
+	auto& event_logger {
+		sinks.emplace_back( std::make_shared< httpapi::EventLogSink >( httpapi::EventSessions::global() ) )
+	};
+
+	event_logger->set_level( spdlog::level::trace );
 
 	if ( arguments.use_stdout )
 	{
@@ -224,6 +233,7 @@ void ServerContext::startReplacementStack()
 		db_executor,
 		[ this, recreate_markers = *marker_recovery ]() -> runtime::Task<>
 		{
+			co_await db::preloadMimes( *m_db_context );
 			co_await m_clusters->reloadClusters( *m_db_context, recreate_markers );
 			co_await embeddings::registerEmbeddingModels( *m_db_context );
 
@@ -236,7 +246,6 @@ void ServerContext::startReplacementStack()
 
 	m_module_maintenance = std::make_unique< maintenance::ModuleMaintenance >( *m_module_loader );
 	m_hash_maintenance = std::make_unique< maintenance::HashMaintenance >( *m_db_context, db_executor );
-	m_tag_count_maintenance = std::make_unique< maintenance::TagCountMaintenance >( *m_db_context, db_executor );
 
 	const bool downloader_enabled { config::getSilentDefault< bool >( "downloader", "enabled", true ) };
 	const auto parser_dir {
@@ -296,7 +305,7 @@ void ServerContext::startReplacementStack()
 
 	log::info( "IDHAN initialization finished" );
 	log::info( "Server available at http://localhost:{}", m_http_server->port() );
-	log::info( "{} on port {}", log::ready_marker, m_http_server->port() );
+	log::info( "==== IDHAN READY: accepting requests ==== on port {}", m_http_server->port() );
 }
 
 ServerContext::ServerContext( const ConnectionArguments& arguments ) :
@@ -308,9 +317,6 @@ ServerContext::ServerContext( const ConnectionArguments& arguments ) :
 
 	log::trace( "ServerContext constructor entered" );
 
-	spdlog::enable_backtrace( 32 );
-
-	log::trace( "Backtrace buffer enabled (32 entries)" );
 	log::trace( "Calling printCoreLocation" );
 	printCoreLocation();
 	log::trace( "printCoreLocation completed" );
@@ -329,7 +335,12 @@ ServerContext::ServerContext( const ConnectionArguments& arguments ) :
 
 	if ( getPurgeThumbnailsOnBoot() )
 	{
-		const auto deleted { filesystem::clearThumbnailCache( getThumbnailsPath() ) };
+		const auto deleted {
+			folly::coro::co_withExecutor(
+				folly::getGlobalCPUExecutor(), filesystem::clearThumbnailCache( getThumbnailsPath() ) )
+				.start()
+				.get()
+		};
 		if ( deleted )
 			log::info( "Purged {} cached thumbnails on boot", *deleted );
 		else
@@ -380,7 +391,6 @@ ServerContext::~ServerContext()
 	m_downloads.reset();
 	m_download_executor.reset();
 
-	m_tag_count_maintenance.reset();
 	m_hash_maintenance.reset();
 	m_module_maintenance.reset();
 	// Must match the key setupTempPath() created the directory under.

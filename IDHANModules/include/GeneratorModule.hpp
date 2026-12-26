@@ -27,7 +27,7 @@ class FGL_EXPORT GeneratorModuleI : public ModuleBase
 		std::array< std::byte, 256 / 8 > desired_hash,
 		ModuleSink& out ) = 0;
 
-	ModuleType type() override;
+	ModuleType type() final;
 };
 
 } // namespace idhan

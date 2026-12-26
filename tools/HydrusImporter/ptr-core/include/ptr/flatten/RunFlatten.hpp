@@ -32,11 +32,7 @@ struct FlattenCallbacks
 {
 	//! Polled frequently. Return true to stop early.
 	std::function< bool() > cancelled {};
-	//! Called once as each stage begins.
-	std::function< void( std::string_view ) > stage {};
-	//! (done, total, status text) within the current stage.
-	std::function< void( std::size_t, std::size_t, std::string_view ) > progress {};
-	//! Running counters, merged across scan and collapse. Fired at the same cadence as progress.
+	//! Snapshot at stage changes and at most four periodic updates per second.
 	std::function< void( const FlattenLiveStats& ) > statsUpdated {};
 };
 
@@ -63,14 +59,16 @@ struct FlattenOptions
 	unsigned collapse_thread_count { 0 }; //!< 0 picks defaultCollapseThreadCount()
 
 	//! See CollapseOptions::discard_terminal_deletes. Recorded in the manifest.
-	bool discard_terminal_deletes { false };
+	bool discard_terminal_deletes { true };
 };
 
 //! Scans, collapses, writes relations, and finally writes the manifest. Output is staged and moved
-//! into \p out_dir at the end, so a cancelled or failed run leaves it untouched.
-FlattenOutcome runFlatten( const std::filesystem::path& ptr_dir,
-                           const std::filesystem::path& out_dir,
-                           const FlattenCallbacks& callbacks,
+//! into \p out_dir at the end. Only a successful publish retires previous generations.
+//! The caller must exclude concurrent imports and flattens in this output directory.
+FlattenOutcome runFlatten(
+	const std::filesystem::path& ptr_dir,
+	const std::filesystem::path& out_dir,
+	const FlattenCallbacks& callbacks,
 	FlattenOptions options = {} );
 
 } // namespace idhan::hydrus::ptr

@@ -245,14 +245,6 @@ std::shared_ptr< fetch::ReadableStream > Blob::stream() const
 	return std::make_shared< fetch::ReadableStream >( source() );
 }
 
-static folly::coro::Task< std::string > readText( std::shared_ptr< fetch::ByteStreamSource > source )
-{
-	auto text { co_await fetch::readResponseText( std::move( source ) ) };
-	if ( text.starts_with( "\xef\xbb\xbf" ) ) text.erase( 0, 3 );
-
-	co_return text;
-}
-
 JSValueHandle Blob::arrayBuffer( const JSObject& receiver ) const
 {
 	const auto& context { receiver.context() };
@@ -262,7 +254,7 @@ JSValueHandle Blob::arrayBuffer( const JSObject& receiver ) const
 JSValueHandle Blob::text( const JSObject& receiver ) const
 {
 	const auto& context { receiver.context() };
-	return startPromise( context, readText( source() ) );
+	return startPromise( context, fetch::readResponseText( source() ) );
 }
 
 } // namespace idhan::js

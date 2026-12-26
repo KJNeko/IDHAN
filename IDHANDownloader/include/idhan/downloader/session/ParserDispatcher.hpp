@@ -1,18 +1,14 @@
 #pragma once
 
-#include <folly/coro/Baton.h>
 #include <folly/coro/Task.h>
 #include <json/json.h>
 
 #include <ada.h>
-#include <cstdint>
-#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 
 #include "idhan/downloader/GeneratorInvocation.hpp"
 #include "idhan/downloader/ParserInstance.hpp"
@@ -35,8 +31,6 @@ struct ParserDispatchSite
 	std::shared_ptr< ParserSite > native {};
 	js::JSValueHandle object {};
 	js::JSValueHandle parser {};
-	folly::coro::Baton ready {};
-	std::exception_ptr failure {};
 };
 
 class ParserDispatcher
@@ -55,10 +49,7 @@ class ParserDispatcher
 		const Json::Value& secrets );
 	folly::coro::Task<> configure( ParserDispatchSite& site );
 	folly::coro::Task< Sites::iterator > prepare( ada::url_aggregator domain, Json::Value options );
-	[[nodiscard]] js::JSValueHandle sessionFor(
-		const ParserDispatchSite& site,
-		const ada::url_aggregator& url,
-		std::optional< std::int64_t > last_run ) const;
+	[[nodiscard]] js::JSValueHandle sessionFor( const ParserDispatchSite& site, const ada::url_aggregator& url ) const;
 	folly::coro::Task< js::JSValueHandle > call(
 		const ada::url_aggregator& domain,
 		Json::Value options,
@@ -83,8 +74,8 @@ class ParserDispatcher
 	ParserDispatcher& operator=( const ParserDispatcher& ) = delete;
 
 	static void validateParameters( const ParserHandler& handler, const URLCaptures& params );
-	folly::coro::Task< bool > run( const URLMatch& match, const ada::url_aggregator& domain, Json::Value options );
-	folly::coro::Task< bool > run(
+	folly::coro::Task<> run( const URLMatch& match, const ada::url_aggregator& domain, Json::Value options );
+	folly::coro::Task<> run(
 		const GeneratorInvocation& invocation,
 		const ada::url_aggregator& domain,
 		Json::Value options );

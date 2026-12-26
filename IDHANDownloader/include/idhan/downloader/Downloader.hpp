@@ -3,7 +3,6 @@
 #include <folly/CancellationToken.h>
 
 #include <cstddef>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,12 +19,6 @@ namespace idhan::downloader
 
 class ParserHost;
 class Session;
-
-enum class UnmatchedURL
-{
-	return_unhandled,
-	import_directly
-};
 
 struct DownloaderState;
 struct UrlImport;
@@ -51,24 +44,15 @@ class Downloader
 	[[nodiscard]] RoutedURL route( GeneratorInvocation invocation ) const;
 	[[nodiscard]] std::shared_ptr< const RegisteredParser > nextParser( const RoutedURL& routed ) const;
 	[[nodiscard]] folly::Executor::KeepAlive< folly::SequencedExecutor > jsExecutor() const;
-	[[nodiscard]] folly::coro::Task< bool > runNext(
-		RoutedURL& routed,
-		const std::shared_ptr< ParserHost >& host,
-		UnmatchedURL unmatched ) const;
+	[[nodiscard]] folly::coro::Task< bool > runNext( RoutedURL& routed, const std::shared_ptr< ParserHost >& host )
+		const;
 	[[nodiscard]] folly::coro::Task< bool > runImport(
 		std::shared_ptr< ParserHost > host,
 		UrlImport job,
 		folly::CancellationToken cancellation ) const;
 
-	static folly::coro::Task< bool > runOnExecutor(
-		std::shared_ptr< DownloaderState > state,
-		std::string url,
-		std::shared_ptr< ParserHost > host,
-		UnmatchedURL unmatched );
-
   public:
 
-	Downloader( std::filesystem::path parser_dir, js::JSExecutors executors );
 	Downloader( std::shared_ptr< ParserRegistry > registry, js::JSExecutors executors );
 
 	[[nodiscard]] std::shared_ptr< network::NetworkContext > networkContext() const;
@@ -85,11 +69,6 @@ class Downloader
 
 	[[nodiscard]] URLIdentity identify( std::string_view url ) const;
 	[[nodiscard]] std::optional< ParserOAuth > oauthFor( std::string_view parser ) const;
-
-	[[nodiscard]] folly::coro::Task< bool > run(
-		std::string url,
-		std::shared_ptr< ParserHost > host,
-		UnmatchedURL unmatched = UnmatchedURL::return_unhandled ) const;
 };
 
 } // namespace idhan::downloader

@@ -1,0 +1,64 @@
+.history {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100dvh - 74px);
+    gap: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.history-chart {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    margin: 0;
+    gap: 6px;
+}
+
+.history-chart h3 {
+    margin: 0;
+}
+
+.history svg {
+    display: block;
+    flex: 1 0 220px;
+    min-height: 220px;
+    width: 100%;
+    background: #131518;
+    cursor: crosshair;
+}
+
+.history text {
+    fill: var(--muted);
+    font-size: 12px;
+}
+
+.history line {
+    stroke: var(--line);
+    shape-rendering: crispEdges;
+}
+
+.history line.cursor {
+    stroke: #abb2bc;
+    stroke-dasharray: 3 3;
+}
+
+.history label {
+    white-space: nowrap;
+}
+
+.history .legend {
+    gap: 6px 20px;
+}
+
+.history output {
+    margin-left: auto;
+    color: var(--muted);
+}
+
+.history input[type='number'] {
+    width: 9em;
+}
+
+.history input::placeholder {
+    color: var(--muted);
+}

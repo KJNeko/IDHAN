@@ -4,11 +4,7 @@
 #include <format>
 #include <utility>
 
-#include "EmbeddingModule.hpp"
-#include "GeneratorModule.hpp"
-#include "MetadataModule.hpp"
-#include "MimeModule.hpp"
-#include "ThumbnailerModule.hpp"
+#include "ModuleInterface.hpp"
 
 namespace idhan::runner
 {
@@ -20,15 +16,6 @@ using GetModulesFunc = std::vector< std::shared_ptr< IDHANModule > > ( * )( Modu
 	const char* const message { ::dlerror() };
 	return message != nullptr ? std::string { message } : std::string { "unknown dynamic loader error" };
 }
-
-ModuleLibrary::ModuleLibrary(
-	void* const handle,
-	void ( *const deinit )(),
-	std::vector< std::shared_ptr< IDHANModule > > modules ) :
-  m_handle( handle ),
-  m_deinit( deinit ),
-  m_modules( std::move( modules ) )
-{}
 
 ModuleLibrary::~ModuleLibrary()
 {
@@ -74,36 +61,55 @@ std::expected< ModuleLibrary, std::string > ModuleLibrary::load(
 	if ( handle == nullptr )
 		return std::unexpected( std::format( "dlopen of {} failed: {}", path.string(), dlError() ) );
 
-	const auto fail = [ handle ]( std::string message ) -> std::expected< ModuleLibrary, std::string >
-	{
-		::dlclose( handle );
-		return std::unexpected( std::move( message ) );
-	};
+	ModuleLibrary library {};
+	library.m_handle = handle;
 
 	::dlerror();
-	auto* const get_modules_func { reinterpret_cast< void* (*)() >( ::dlsym( handle, "getModulesFunc" ) ) };
+	auto* const get_modules_func { reinterpret_cast< void* ( * )() >( ::dlsym( handle, "getModulesFunc" ) ) };
 	if ( get_modules_func == nullptr )
-		return fail( std::format( "{} does not export getModulesFunc: {}", path.string(), dlError() ) );
+		return std::unexpected( std::format( "{} does not export getModulesFunc: {}", path.string(), dlError() ) );
 
 	auto* const init_func { reinterpret_cast< void ( * )() >( ::dlsym( handle, "init" ) ) };
 	auto* const deinit_func { reinterpret_cast< void ( * )() >( ::dlsym( handle, "deinit" ) ) };
 
-	if ( run_init && init_func != nullptr ) init_func();
-
-	auto* const factory { reinterpret_cast< GetModulesFunc >( get_modules_func() ) };
-	if ( factory == nullptr ) return fail( std::format( "{} returned a null module factory", path.string() ) );
-
-	auto modules { factory( std::move( callbacks ) ) };
-
-	if ( modules.empty() ) return fail( std::format( "{} exports no modules", path.string() ) );
-
-	for ( std::size_t i = 0; i < modules.size(); ++i )
+	// Catch exceptions while the library is still mapped. Even the exception's destructor
+	// may live in the plugin.
+	try
 	{
-		if ( modules[ i ] == nullptr )
-			return fail( std::format( "{} returned a null module at index {}", path.string(), i ) );
+		if ( run_init )
+		{
+			if ( init_func != nullptr ) init_func();
+			library.m_deinit = deinit_func;
+		}
+
+		auto* const factory { reinterpret_cast< GetModulesFunc >( get_modules_func() ) };
+		if ( factory == nullptr )
+			return std::unexpected( std::format( "{} returned a null module factory", path.string() ) );
+
+		library.m_modules = factory( std::move( callbacks ) );
+		if ( library.m_modules.empty() )
+			return std::unexpected( std::format( "{} exports no modules", path.string() ) );
+
+		for ( std::size_t i = 0; i < library.size(); ++i )
+		{
+			const auto& module { library.m_modules[ i ] };
+			if ( !module )
+				return std::unexpected( std::format( "{} returned a null module at index {}", path.string(), i ) );
+			if ( !matchesInterface( *module ) )
+				return std::unexpected(
+					std::format( "{} returned an invalid interface at index {}", path.string(), i ) );
+		}
+	}
+	catch ( const std::exception& error )
+	{
+		return std::unexpected( std::format( "Loading {} failed: {}", path.string(), error.what() ) );
+	}
+	catch ( ... )
+	{
+		return std::unexpected( std::format( "Loading {} failed with an unknown exception", path.string() ) );
 	}
 
-	return ModuleLibrary { handle, run_init ? deinit_func : nullptr, std::move( modules ) };
+	return library;
 }
 
 std::shared_ptr< IDHANModule > ModuleLibrary::at( const std::size_t index ) const

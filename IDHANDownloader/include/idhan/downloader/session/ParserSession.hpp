@@ -1,6 +1,7 @@
 #pragma once
 
 #include <folly/coro/Task.h>
+#include <json/json.h>
 
 #include <ada.h>
 #include <cstdint>
@@ -14,15 +15,36 @@
 #include "idhan/downloader/bindings/reflect/Method.hpp"
 #include "idhan/downloader/handles/JSObject.hpp"
 
-namespace idhan::js
-{
-class ImportableFile;
-}
-
 namespace idhan::downloader
 {
 
+class ParserHost;
 class ParserSite;
+struct UrlImport;
+
+struct DeadSubscriptionSignal
+{
+	[[= js::Getter( "reason" )]] std::string reason;
+};
+
+struct UnavailableSignal
+{
+	[[= js::Getter( "reason" )]] std::string reason;
+};
+
+class SessionSubscription
+{
+	std::shared_ptr< ParserHost > m_host;
+
+  public:
+
+	explicit SessionSubscription( const std::shared_ptr< ParserHost >& host ) : m_host( host ) {}
+
+	[[= js::Method( "dead" )]] DeadSubscriptionSignal dead( std::string reason ) const;
+	[[= js::Method( "setCheckpoint" )]] js::JSValueHandle setCheckpoint(
+		const js::JSObject& receiver,
+		js::JSValueHandle checkpoint ) const;
+};
 
 class ParserSession
 {
@@ -33,19 +55,13 @@ class ParserSession
 		std::string_view url,
 		std::optional< std::string > referer,
 		const js::JSValueHandle& headers = {} ) const;
-	[[nodiscard]] network::NetworkContext::Request requestFor( const js::JSObject& options ) const;
+	[[nodiscard]] UrlImport urlImport( js::JSValueHandle file, std::string name, Json::Value metadata ) const;
 
   public:
 
-	[[= js::Getter( "isSubscription" )]] bool m_is_subscription;
-
 	ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url );
 
-	[[= js::Method( "request" )]] js::JSValueHandle request( js::JSValueHandle options ) const;
-
-	[[= js::Method( "fetch" )]] js::JSValueHandle fetch(
-		js::JSValueHandle input,
-		std::optional< js::JSValueHandle > init ) const;
+	[[= js::Method( "unavailable" )]] UnavailableSignal unavailable( std::string reason ) const;
 
 	[[= js::Method( "delay" )]] folly::coro::Task<> delay( std::int64_t milliseconds ) const;
 

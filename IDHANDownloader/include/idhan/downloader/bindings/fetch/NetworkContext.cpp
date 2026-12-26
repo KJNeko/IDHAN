@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -54,6 +53,7 @@ static constexpr long too_many_requests { 429 };
 static constexpr std::chrono::seconds first_backoff { 1 };
 static constexpr std::chrono::seconds longest_backoff { 60 };
 static constexpr std::chrono::seconds longest_retry_after { std::chrono::years { 1 } };
+static constexpr unsigned max_timeout_retries { 3 };
 static constexpr std::chrono::seconds lane_linger { 60 };
 
 static std::int64_t curlMilliseconds( CURL* easy, const CURLINFO info )
@@ -158,11 +158,66 @@ static bool appendHeaderLine( std::unique_ptr< curl_slist, CurlHeaderListDeleter
 
 struct NetworkContext::Transfer
 {
-	Transfer( std::string url, std::string host ) : hostname( std::move( host ) ), response { .url = std::move( url ) }
+	Transfer( const BandwidthObserver& observer, std::string url, std::string host ) :
+	  bandwidth( observer ),
+	  hostname( std::move( host ) ),
+	  response { .url = std::move( url ) }
 	{}
 
-	[[nodiscard]] bool retriesRateLimit() const { return response.status == too_many_requests && !headers_sent; }
+	[[nodiscard]] bool prepareHeaders( const Request& request )
+	{
+		for ( const auto& [ name, value ] : request.headers )
+		{
+			if ( equalsIgnoreCase( name, "User-Agent" ) )
+			{
+				user_agent = value;
+				continue;
+			}
 
+
+			// A semicolon tells curl to send an empty field instead of suppressing it.
+			const auto line { value.empty() ? name + ";" : name + ": " + value };
+			if ( !appendHeaderLine( headers, line ) ) return false;
+		}
+
+
+		if ( !sendsBody( method ) ) return true;
+
+		// Suppress curl's default headers unless the caller supplied them.
+		if ( !request.hasHeader( "Content-Type" ) && !appendHeaderLine( headers, "Content-Type:" ) ) return false;
+		if ( !request.hasHeader( "Expect" ) && !appendHeaderLine( headers, "Expect:" ) ) return false;
+
+		return true;
+	}
+
+	// Decide before publishing headers. A retry must never expose its intermediate body.
+	[[nodiscard]] std::optional< std::chrono::milliseconds > retryDelay()
+	{
+		auto rule { std::ranges::find( retries, response.status, &HostLaneRetry::code ) };
+		if ( rule != retries.end() )
+		{
+			if ( rule->count == 0 ) return std::nullopt;
+
+			--rule->count;
+			return rule->wait;
+		}
+
+		if ( response.status == too_many_requests && retry_rate_limit ) return std::chrono::milliseconds::zero();
+
+		return std::nullopt;
+	}
+
+	void observe( const NetworkSample sample ) const noexcept
+	try
+	{
+		if ( bandwidth ) bandwidth( hostname, sample );
+	}
+	catch ( ... )
+	{
+		// Accounting failures must not interrupt a download.
+	}
+
+	const BandwidthObserver& bandwidth;
 	std::string hostname;
 	std::string method { "GET" };
 	std::vector< std::byte > body {};
@@ -179,6 +234,9 @@ struct NetworkContext::Transfer
 	std::chrono::steady_clock::time_point queued {};
 	std::chrono::steady_clock::time_point started {};
 	bool retry_rate_limit {};
+	std::vector< HostLaneRetry > retries {};
+	std::optional< std::chrono::milliseconds > retry_wait {};
+	unsigned timeout_retries { max_timeout_retries };
 	downloader::ProgressObserver progress {};
 	std::string request_id;
 	std::string request_url;
@@ -517,20 +575,14 @@ std::size_t NetworkContext::writeBody( char* bytes, std::size_t size, std::size_
 	const auto length { size * count };
 	if ( length == 0 ) return 0;
 
+	transfer.observe( { .bytes = length } );
 	try
 	{
 		const auto chunk { std::as_bytes( std::span { bytes, length } ) };
-		switch ( transfer.response.body->push( chunk ) )
-		{
-			case ResponseBody::PushResult::accepted:
-				transfer.reportBytes( length );
-				return length;
-			case ResponseBody::PushResult::full:
-				return CURL_WRITEFUNC_PAUSE;
-			case ResponseBody::PushResult::closed:
-				return 0;
-		}
-		return 0;
+		if ( !transfer.response.body->push( chunk ) ) return 0;
+
+		transfer.reportBytes( length );
+		return length;
 	}
 	catch ( ... )
 	{
@@ -557,12 +609,13 @@ std::size_t NetworkContext::writeHeader( char* bytes, std::size_t size, std::siz
 
 			if ( retry_after > 0 )
 				transfer.retry_after = std::min( std::chrono::seconds { retry_after }, longest_retry_after );
-
-			if ( transfer.retry_rate_limit ) return 0;
 		}
 
 		if ( transfer.response.status >= 200 || transfer.response.status == 101 )
 		{
+			transfer.retry_wait = transfer.retryDelay();
+			if ( transfer.retry_wait ) return 0;
+
 			logResponseTiming( transfer.easy.get(), transfer.response.status, transfer.method, transfer.response.url );
 			transfer.encoded_body =
 				transfer.progress
@@ -737,6 +790,11 @@ void NetworkContext::reportStats() const noexcept
 	{}
 }
 
+void NetworkContext::setBandwidthObserver( BandwidthObserver observer )
+{
+	runOnLoop( [ this, &observer ] { m_bandwidth = std::move( observer ); } );
+}
+
 void NetworkContext::setStatsObserver( downloader::ProgressObserver observer )
 {
 	runOnLoop(
@@ -770,6 +828,9 @@ void NetworkContext::enqueue( const std::shared_ptr< Transfer >& transfer ) noex
 		auto& lane { m_lanes[ transfer->lane ] };
 		if ( !lane )
 			lane = std::make_unique< HostLane >( *this, transfer->lane, transfer->hostname, assignment.policy );
+
+		if ( transfer->method == "GET" || transfer->method == "HEAD" )
+			transfer->retries = std::move( assignment.policy.retries );
 
 		transfer->queued = HostLane::Clock::now();
 		lane->waiting.push_back( transfer );
@@ -878,41 +939,43 @@ void NetworkContext::abandon( HostLane& lane ) noexcept
 
 bool NetworkContext::record( HostLane& lane, const std::shared_ptr< Transfer >& transfer ) noexcept
 {
-	const bool rate_limited { transfer->response.status == too_many_requests };
-	if ( !rate_limited )
-	{
-		if ( transfer->headers_sent ) lane.succeeded( transfer->started );
-
-		return false;
-	}
-
 	const auto now { HostLane::Clock::now() };
-	lane.rateLimited( now, transfer->retry_after );
-	const auto pause { std::chrono::duration_cast< std::chrono::milliseconds >( lane.paused_until - now ) };
-	spdlog::warn(
-		"Host lane {} was rate limited by {} (HTTP {}), pausing for {} ms",
-		lane.key,
-		transfer->response.url,
-		transfer->response.status,
-		pause.count() );
-
-	if ( spdlog::should_log( spdlog::level::debug ) )
+	if ( transfer->response.status == too_many_requests )
 	{
-		const auto retry_after { transfer->retry_after ? std::to_string( transfer->retry_after->count() ) : "none" };
-		const auto backoff { std::chrono::duration_cast< std::chrono::milliseconds >( lane.backoff ) };
-		spdlog::debug(
-			"Host lane {} rate limit backoff for {} {} (HTTP {}): pause {} ms, usable Retry-After (seconds) {}, "
-			"exponential backoff {} ms",
+		lane.rateLimited( now, transfer->retry_after );
+		const auto pause { std::chrono::duration_cast< std::chrono::milliseconds >( lane.paused_until - now ) };
+		spdlog::warn(
+			"Host lane {} was rate limited by {} (HTTP {}), pausing for {} ms",
 			lane.key,
-			transfer->method,
 			transfer->response.url,
 			transfer->response.status,
-			pause.count(),
-			retry_after,
-			backoff.count() );
-	}
+			pause.count() );
 
-	if ( !transfer->retriesRateLimit() ) return false;
+		if ( spdlog::should_log( spdlog::level::debug ) )
+		{
+			const auto retry_after {
+				transfer->retry_after ? std::to_string( transfer->retry_after->count() ) : "none"
+			};
+			const auto backoff { std::chrono::duration_cast< std::chrono::milliseconds >( lane.backoff ) };
+			spdlog::debug(
+				"Host lane {} rate limit backoff for {} {} (HTTP {}): pause {} ms, usable Retry-After (seconds) {}, "
+				"exponential backoff {} ms",
+				lane.key,
+				transfer->method,
+				transfer->response.url,
+				transfer->response.status,
+				pause.count(),
+				retry_after,
+				backoff.count() );
+		}
+	}
+	else if ( transfer->headers_sent )
+		lane.succeeded( transfer->started );
+
+	if ( transfer->headers_sent || !transfer->retry_wait ) return false;
+
+	lane.paused_until = std::max( lane.paused_until, now + *transfer->retry_wait );
+	transfer->retry_wait = {};
 
 	try
 	{
@@ -1014,12 +1077,34 @@ void NetworkContext::finish( const std::shared_ptr< Transfer >& transfer, CURLco
 
 void NetworkContext::remove( const std::shared_ptr< Transfer >& transfer, CURLcode result )
 {
+	const bool timed_out { result == CURLE_OPERATION_TIMEDOUT && !transfer->headers_sent };
+	const bool repeatable { transfer->method == "GET" || transfer->method == "HEAD" };
+	if ( timed_out && repeatable && transfer->timeout_retries > 0 )
+	{
+		--transfer->timeout_retries;
+		transfer->retry_wait = std::chrono::milliseconds::zero();
+
+		spdlog::warn(
+			"{} {} timed out, retrying ({} retries left)",
+			transfer->method,
+			transfer->response.url,
+			transfer->timeout_retries );
+	}
+
+	const auto elapsed { millisecondsSince( transfer->started ) };
+	// Returning zero from the header callback deliberately stops a retryable HTTP response.
+	transfer->observe(
+		{ .status = transfer->response.status,
+		  .duration_ms = elapsed,
+		  .failed = result != CURLE_OK && result != CURLE_ABORTED_BY_CALLBACK && !transfer->retry_wait,
+		  .canceled = result == CURLE_ABORTED_BY_CALLBACK } );
+
 	spdlog::debug(
 		"Transfer {} {} ended ({}) after {} ms",
 		transfer->method,
 		transfer->response.url,
 		curl_easy_strerror( result ),
-		millisecondsSince( transfer->started ) );
+		elapsed );
 	auto* easy { transfer->easy.get() };
 	curl_multi_remove_handle( m_multi, easy );
 	m_active.erase( easy );
@@ -1184,109 +1269,9 @@ void NetworkContext::setDraining( const bool draining )
 		} );
 }
 
-Json::Value NetworkContext::snapshotHostLanes()
-{
-	Json::Value state { Json::arrayValue };
-	runOnLoop(
-		[ this, &state ]
-		{
-			using namespace std::chrono;
-			const auto now { HostLane::Clock::now() };
-			const auto wall { duration_cast< milliseconds >( system_clock::now().time_since_epoch() ) };
-			const auto timestamp = [ now, wall ]( const HostLane::Clock::time_point time )
-			{ return Json::Int64 { ( wall + ceil< milliseconds >( time - now ) ).count() }; };
-
-			for ( const auto& [ key, lane ] : m_lanes )
-			{
-				Json::Value entry { Json::objectValue };
-				entry[ "host" ] = lane->hostname;
-				entry[ "idleUntil" ] = timestamp( lane->idleAt() );
-				entry[ "lastUsed" ] = timestamp( lane->last_used );
-				entry[ "pausedUntil" ] = lane->paused_until > now ? timestamp( lane->paused_until ) : Json::Int64 {};
-				entry[ "backoff" ] = Json::Int64 { duration_cast< milliseconds >( lane->backoff ).count() };
-				entry[ "starts" ] = Json::Value { Json::arrayValue };
-				if ( lane->policy.rate )
-				{
-					for ( const auto start : lane->starts )
-						if ( start + lane->policy.rate->window > now ) entry[ "starts" ].append( timestamp( start ) );
-				}
-
-				state.append( std::move( entry ) );
-			}
-		} );
-
-	return state;
-}
-
-void NetworkContext::restoreHostLanes( const Json::Value& state )
-{
-	if ( !state.isArray() ) throw std::invalid_argument { "Invalid saved downloader host state" };
-
-	runOnLoop(
-		[ this, &state ]
-		{
-			using namespace std::chrono;
-			const auto now { HostLane::Clock::now() };
-			const auto wall { duration_cast< milliseconds >( system_clock::now().time_since_epoch() ).count() };
-			const auto horizon { duration_cast< milliseconds >( longest_retry_after ).count() };
-			const auto time = [ now, wall, horizon ]( const Json::Int64 timestamp )
-			{
-				return now
-			         + milliseconds { std::clamp< Json::Int64 >( timestamp, wall - horizon, wall + horizon ) - wall };
-			};
-
-			for ( const auto& entry : state )
-			{
-				if ( !entry.isObject() ) throw std::invalid_argument { "Invalid saved downloader host" };
-
-				const auto& hostname { entry[ "host" ] };
-				const auto& idle { entry[ "idleUntil" ] };
-				const auto& last_used { entry[ "lastUsed" ] };
-				const auto& pause { entry[ "pausedUntil" ] };
-				const auto& backoff { entry[ "backoff" ] };
-				const auto& starts { entry[ "starts" ] };
-				if ( !hostname.isString() || !idle.isInt64() || !last_used.isInt64() || !pause.isInt64()
-			         || !backoff.isInt64() || !starts.isArray() )
-					throw std::invalid_argument { "Invalid saved downloader host fields" };
-
-				if ( idle.asInt64() <= wall ) continue;
-
-				const auto host { hostname.asString() };
-				const auto assignment { m_host_lanes.resolve( host ) };
-				if ( m_lanes.contains( assignment.key ) ) continue;
-
-				auto lane { std::make_unique< HostLane >( *this, assignment.key, host, assignment.policy ) };
-				lane->last_used = std::min( now, time( last_used.asInt64() ) );
-				if ( pause.asInt64() > wall ) lane->paused_until = time( pause.asInt64() );
-
-				lane->backoff = milliseconds { std::clamp< Json::Int64 >(
-					backoff.asInt64(), 0, duration_cast< milliseconds >( longest_backoff ).count() ) };
-				if ( lane->policy.rate )
-				{
-					for ( const auto& start : starts )
-					{
-						if ( !start.isInt64() ) throw std::invalid_argument { "Invalid saved downloader request time" };
-
-						const auto started { std::min( now, time( start.asInt64() ) ) };
-						if ( started + lane->policy.rate->window > now ) lane->starts.push_back( started );
-					}
-				}
-
-				const auto added { m_lanes.emplace( assignment.key, std::move( lane ) ).first };
-				advance( *added->second );
-			}
-			reportStats();
-		} );
-}
-
 void NetworkContext::shutdown()
 {
 	runOnLoop( [ this ] { close( CURLE_ABORTED_BY_CALLBACK ); } );
-}
-
-folly::coro::Task< std::expected< NetworkContext::Response, std::string > > NetworkContext::get( std::string url )
-{
-	return request( Request { .url = std::move( url ) } );
 }
 
 static std::int64_t unixSeconds()
@@ -1356,6 +1341,7 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto& token { co_await folly::coro::co_current_cancellation_token };
 	if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
 
+
 	const auto parsed_e { ada::parse< ada::url_aggregator >( request.url ) };
 	if ( !parsed_e.has_value() ) co_return std::unexpected { std::string { "Invalid request URL" } };
 
@@ -1363,54 +1349,31 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	const auto hostname { downloader::normalizeHostname( parsed.get_hostname() ) };
 	if ( hostname.empty() ) co_return std::unexpected { std::string { "Request URL has no hostname" } };
 
+
+	const auto referer_count { std::ranges::count_if(
+		request.headers, []( const auto& header ) { return equalsIgnoreCase( header.first, "Referer" ); } ) };
+	if ( referer_count > 1 ) co_return std::unexpected { std::string { "Multiple Referer headers" } };
+
+
 	appendBrowserCookies( request, parsed );
 
-	const auto transfer { std::make_shared< Transfer >( std::string { parsed.get_href() }, std::string { hostname } ) };
+
+	const auto transfer {
+		std::make_shared< Transfer >( m_bandwidth, std::string { parsed.get_href() }, std::string { hostname } )
+	};
 	transfer->method = std::move( request.method );
 	transfer->body = std::move( request.body );
 	transfer->preserve_user_agent = request.preserve_user_agent;
-	std::vector< std::string > header_lines {};
-	for ( const auto& [ name, value ] : request.headers )
-	{
-		if ( equalsIgnoreCase( name, "User-Agent" ) )
-		{
-			transfer->user_agent = value;
-			continue;
-		}
 
-		header_lines.push_back( name + ( value.empty() ? ";" : ": " + value ) );
+	if ( !transfer->prepareHeaders( request ) )
+	{
+		co_return std::unexpected { std::string { "Cannot allocate request headers" } };
 	}
 
-	if ( sendsBody( transfer->method ) && !request.hasHeader( "Content-Type" ) )
-		header_lines.emplace_back( "Content-Type:" );
-
-	if ( sendsBody( transfer->method ) && !request.hasHeader( "Expect" ) ) header_lines.emplace_back( "Expect:" );
-
-	for ( const auto& line : header_lines )
-	{
-		if ( !appendHeaderLine( transfer->headers, line ) )
-			co_return std::unexpected { std::string { "Cannot allocate request headers" } };
-	}
 
 	const auto context { shared_from_this() };
 	const std::weak_ptr< NetworkContext > weak_context { context };
 	const std::weak_ptr< Transfer > weak_transfer { transfer };
-
-	transfer->response.body->resume = [ weak_context, weak_transfer ]
-	{
-		const auto owner { weak_context.lock() };
-		const auto active { weak_transfer.lock() };
-		if ( !owner || !active ) return;
-
-		owner->loop()->runInEventBaseThreadAlwaysEnqueue(
-			[ self = owner.get(), active ]
-			{
-				if ( !active->easy ) return;
-
-				const auto result { curl_easy_pause( active->easy.get(), CURLPAUSE_CONT ) };
-				if ( result != CURLE_OK ) self->remove( active, result );
-			} );
-	};
 
 	transfer->response.body->abort = [ weak_context, weak_transfer ]
 	{
@@ -1420,6 +1383,7 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 
 		owner->loop()->runInEventBaseThreadAlwaysEnqueue( [ self = owner.get(), active ] { self->cancel( active ); } );
 	};
+
 
 	static std::atomic_uint64_t next_request_id {};
 	transfer->request_id = std::to_string( ++next_request_id );
@@ -1431,9 +1395,11 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 		transfer->report( "item.request.started" );
 	}
 
+
 	loop()->runInEventBaseThreadAlwaysEnqueue( [ this, transfer ] { enqueue( transfer ); } );
 	const folly::CancellationCallback cancellation { token, [ body = transfer->response.body ] { body->cancel(); } };
 	co_await transfer->headers_ready;
+
 
 	if ( token.isCancellationRequested() ) throw folly::OperationCancelled {};
 
@@ -1442,8 +1408,10 @@ folly::coro::Task< std::expected< NetworkContext::Response, std::string > > Netw
 	if ( transfer->header_result != CURLE_OK )
 		co_return std::unexpected { std::string { curl_easy_strerror( transfer->header_result ) } };
 
+
 	auto& response { transfer->response };
 	co_await keepResponseCookies( request, parsed, response.headers );
+
 
 	co_return Response {
 		.status = response.status,
@@ -1459,26 +1427,10 @@ NetworkContext::~NetworkContext()
 	shutdown();
 }
 
-static std::mutex global_ctx_mutex;
-static std::shared_ptr< NetworkContext > global_ctx;
-
-void deinit()
-{
-	std::shared_ptr< NetworkContext > context;
-	{
-		const std::lock_guard lock { global_ctx_mutex };
-		context = std::exchange( global_ctx, nullptr );
-	}
-
-	if ( context ) context->shutdown();
-}
-
 std::shared_ptr< NetworkContext > ctx()
 {
-	const std::lock_guard lock { global_ctx_mutex };
-	if ( !global_ctx ) global_ctx = std::make_shared< NetworkContext >();
-
-	return global_ctx;
+	static const auto context { std::make_shared< NetworkContext >() };
+	return context;
 }
 
 } // namespace idhan::network

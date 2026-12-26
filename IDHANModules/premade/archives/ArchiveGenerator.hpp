@@ -2,7 +2,7 @@
 #include "GeneratorModule.hpp"
 
 //! Generator that extracts a specific member file from an archive, addressed by its SHA-256 hash.
-class ArchiveGenerator : public idhan::GeneratorModuleI
+class ArchiveGenerator final : public idhan::GeneratorModuleI
 {
   public:
 
@@ -16,6 +16,8 @@ class ArchiveGenerator : public idhan::GeneratorModuleI
 
 	//! Each call opens its own libarchive handle, no shared state: safe to run concurrently
 	[[nodiscard]] bool threadSafe() override { return true; }
+
+	[[nodiscard]] idhan::ModuleResidency residency() override { return idhan::ModuleResidency::PERSISTENT; }
 
 	[[nodiscard]] std::vector< idhan::MimeID > handleableMimes() override;
 

@@ -1,0 +1,61 @@
+.network .toolbar small {
+    margin-left: auto;
+}
+
+.network h1 {
+    margin-right: 10px;
+}
+
+.network-controls {
+    margin: 10px 0;
+}
+
+.network-controls input {
+    max-width: 320px;
+}
+
+.network dl {
+    display: flex;
+    margin: 10px 0;
+    border: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.network dl > div {
+    flex: 1;
+    padding: 10px 14px;
+    border-right: 1px solid var(--line);
+}
+
+.network dt {
+    color: var(--muted);
+}
+
+.network dd {
+    margin: 4px 0 0;
+    font-size: 18px;
+}
+
+.network :is(th, td) {
+    text-align: right;
+    white-space: nowrap;
+    padding: 6px 8px;
+}
+
+.network :is(th, td):first-child {
+    text-align: left;
+    white-space: normal;
+}
+
+.network-share {
+    position: relative;
+    isolation: isolate;
+    width: 15%;
+}
+
+.network-share span {
+    position: absolute;
+    inset: 4px auto 4px 0;
+    background: var(--active);
+    z-index: -1;
+}

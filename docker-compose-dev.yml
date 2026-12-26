@@ -1,57 +1,18 @@
 services:
-  idhan-postgres-upgrade:
-    extends:
-      file: docker/postgres/compose.yml
-      service: idhan-postgres-upgrade
-
   idhan-postgres:
     extends:
       file: docker/postgres/compose.yml
       service: idhan-postgres
     ports:
       - "5432:5432"
-    # Parallel query puts its shared state (hash tables, tuple queues) in /dev/shm, which Docker
-    # defaults to 64MB. With the work_mem and max_parallel_workers set below that is far too small,
-    # and workers abort mid-query with "could not resize shared memory segment". Unrelated to
-    # shared_buffers, which is an anonymous mapping and does not consume /dev/shm.
-    shm_size: 1gb
-    # If you experienced with testing yourself, Configure using the tuning guide https://postgresqlco.nf/tuning-guide
-    # Baseline perf tuning for a typical home server/desktop (16GB RAM, 4 cores, SSD/NVMe) — stock
-    # Scale *_buffers/*_mem roughly with RAM.
-    command:
-      - postgres
-      - -c
-      - shared_preload_libraries=pg_stat_statements # required at startup for the pg_stat_statements extension
-      - -c
-      - shared_buffers=4GB # ~25% of RAM
-      - -c
-      - effective_cache_size=12GB # ~75% of RAM
-      - -c
-      - work_mem=64MB # per sort/hash; too low and queries spill to disk temp files
-      - -c
-      - maintenance_work_mem=1GB
-      - -c
-      - wal_buffers=16MB
-      - -c
-      - max_wal_size=4GB
-      - -c
-      - min_wal_size=128MB # Minimum reserved disk usage space for WAL
-      - -c
-      - random_page_cost=1.0 # assumes SSD/NVMe; set back to 4 for spinning disks
-      - -c
-      - max_worker_processes=12 # Set to 75% to 90% of available cores for best performance.
-      - -c
-      - max_parallel_workers_per_gather=4 # (Default) Raise only if you have actually observed a requirement for it
-      - -c
-      - max_parallel_workers=12 # Dependent on above values
 
   idhan-server:
     build:
       context: .
       args:
-        BUILD_JOBS: "${BUILD_JOBS:-4}"
         IDHAN_DISABLE_API_AUTH: "ON"
         CMAKE_BUILD_TYPE: "Debug"
+        FGL_SPLIT_DEBUG: "OFF"
     container_name: idhan-server
     environment:
       IDHAN_LOGGING_LEVEL: debug
@@ -77,7 +38,7 @@ services:
         condition: service_healthy
     volumes:
       - /media:/media
-    restart: unless-stopped
+    restart: "on-failure:2"
 
   hyshare:
     profiles: [ "hyshare" ]
@@ -90,8 +51,6 @@ services:
       - "3000:3000"
 
 volumes:
-  idhan_pg18:
-    name: ${IDHAN_SOURCE_POSTGRES_VOLUME:-${IDHAN_PG18_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_SOURCE_POSTGRES_MAJOR:-18}}}
-  idhan_pg19:
-    name: ${IDHAN_POSTGRES_VOLUME:-${IDHAN_PG19_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_POSTGRES_MAJOR:-19}}}
+  idhan_postgres:
+    name: ${IDHAN_POSTGRES_VOLUME:-${COMPOSE_PROJECT_NAME}_idhan_pg${IDHAN_POSTGRES_MAJOR:-18}_data}
   idhan_thumbnails:

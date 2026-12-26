@@ -17,9 +17,9 @@ namespace idhan::network
 ResponseBody::ResponseBody() : m_stream( IDHAN_DOWNLOAD_BUFFER_BYTES ), m_chunks( m_stream.chunks() )
 {}
 
-ResponseBody::PushResult ResponseBody::push( const std::span< const std::byte > bytes )
+bool ResponseBody::push( const std::span< const std::byte > bytes )
 {
-	return m_stream.push( bytes ) ? PushResult::accepted : PushResult::closed;
+	return m_stream.push( bytes );
 }
 
 folly::coro::Task< std::unique_ptr< folly::IOBuf > > ResponseBody::nextChunk()

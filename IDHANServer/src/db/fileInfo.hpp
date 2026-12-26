@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,10 @@ namespace idhan::db
 {
 class DBContext;
 class DBTransaction;
+
+runtime::Task<> preloadMimes( DBContext& db );
+[[nodiscard]] std::span< const MimeID > preloadedMimeIds();
+[[nodiscard]] runtime::Task< std::optional< std::string > > mimeName( DBContext& db, MimeID mime_id );
 
 struct UrlRecordLookup
 {
@@ -49,7 +54,13 @@ struct ClusterRecordFile
 	DBContext& db,
 	const SHA256& hash );
 
-[[nodiscard]] runtime::Task< std::vector< SHA256 > > storedRecordHashesForUrls(
+struct UrlFileStatus
+{
+	SHA256 hash;
+	bool deleted;
+};
+
+[[nodiscard]] runtime::Task< std::vector< UrlFileStatus > > fileStatusesForUrls(
 	DBContext& db,
 	std::vector< std::string > urls );
 

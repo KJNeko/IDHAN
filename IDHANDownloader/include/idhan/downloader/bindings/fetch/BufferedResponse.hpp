@@ -21,4 +21,24 @@ class ByteStreamSource;
 
 [[nodiscard]] folly::coro::Task< ArrayBufferBytes > readArrayBuffer( std::shared_ptr< ByteStreamSource > source );
 
+struct JsonText
+{
+	std::string text;
+};
+
+JSValue convertFromNative( JSContext* ctx, JsonText&& body );
+
+[[nodiscard]] folly::coro::Task< JsonText > readJson( std::shared_ptr< ByteStreamSource > source );
+
+struct Uint8ArrayBytes
+{
+	std::vector< std::byte > bytes;
+};
+
+JSValue convertFromNative( JSContext* ctx, Uint8ArrayBytes&& body );
+
+[[nodiscard]] folly::coro::Task< Uint8ArrayBytes > readUint8Array( std::shared_ptr< ByteStreamSource > source );
+
+[[nodiscard]] std::shared_ptr< ByteStreamSource > emptySource();
+
 } // namespace idhan::js::fetch

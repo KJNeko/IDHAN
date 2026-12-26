@@ -15,16 +15,13 @@ class PTRHistoryModel final : public QAbstractTableModel
 
 	enum Column
 	{
-		UpdateIndex = 0,
+		Step,
 		FileCount,
-		RecordsCreated,
-		TagsCreated,
-		MappingsAdded,
-		MappingsRemoved,
-		ParentsAdded,
-		ParentsRemoved,
-		AliasesAdded,
-		AliasesRemoved,
+		Records,
+		Tags,
+		Mappings,
+		Parents,
+		Aliases,
 		ColumnCount
 	};
 

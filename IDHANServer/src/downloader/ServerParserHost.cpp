@@ -1,5 +1,7 @@
 #include "ServerParserHost.hpp"
 
+#include <folly/coro/Sleep.h>
+
 #include <format>
 #include <map>
 #include <mutex>
@@ -10,17 +12,20 @@
 #include "db/downloadSessions.hpp"
 #include "db/downloaderCookies.hpp"
 #include "db/downloaderSecrets.hpp"
+#include "db/fileAnnotations.hpp"
 #include "db/fileInfo.hpp"
 #include "db/records.hpp"
 #include "db/subscriptionRecommendations.hpp"
-#include "db/subscriptionValues.hpp"
 #include "db/subscriptions.hpp"
 #include "filesystem/hashFile.hpp"
 #include "filesystem/recordFilePath.hpp"
+#include "httpapi/DownloaderStateFeed.hpp"
 #include "httpapi/ImportBody.hpp"
+#include "httpapi/helpers.hpp"
 #include "httpapi/records.hpp"
 #include "httpapi/tagHelpers.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/db/DBError.hpp"
 #include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/session/ParserHost.hpp"
@@ -39,8 +44,8 @@ static runtime::Task<> associateUrls(
 	const RecordID record,
 	const Json::Value& metadata,
 	const std::string& direct_url,
-	const std::optional< std::chrono::system_clock::time_point > posted_at,
-	const std::optional< std::chrono::system_clock::time_point > source_time )
+	const std::optional< std::int64_t > posted_at,
+	const std::optional< std::int64_t > source_time )
 {
 	std::vector< helpers::CanonicalUrl > urls;
 	std::vector< std::string > post_urls;
@@ -52,30 +57,24 @@ static runtime::Task<> associateUrls(
 
 		return std::move( *url );
 	};
-	const auto append = [ &urls, &canonicalize ]( const Json::Value& value, const std::string_view field )
-	{
-		if ( !value.isString() ) return;
 
-		urls.push_back( canonicalize( value.asString(), field ) );
-	};
+	const auto& post { metadata[ "postUrl" ] };
+	if ( post.isString() )
+	{
+		auto url { canonicalize( post.asString(), "metadata.postUrl" ) };
+		if ( url.type == URLType::post ) post_urls.push_back( url.url );
+		urls.push_back( std::move( url ) );
+	}
 
 	const auto& associated { metadata[ "urls" ] };
 	if ( associated.isArray() )
 	{
 		for ( const auto& entry : associated )
 		{
-			if ( !entry.isObject() || !entry[ "url" ].isString() ) continue;
+			if ( !entry.isString() ) continue;
 
-			auto url { canonicalize( entry[ "url" ].asString(), "metadata.urls[].url" ) };
-			if ( url.type == URLType::post ) post_urls.push_back( url.url );
-			urls.push_back( std::move( url ) );
+			urls.push_back( canonicalize( entry.asString(), "metadata.urls[]" ) );
 		}
-	}
-
-	const auto& discovered { metadata[ "discoveredUrls" ] };
-	if ( discovered.isArray() )
-	{
-		for ( const auto& entry : discovered ) append( entry, "metadata.discoveredUrls[]" );
 	}
 
 	std::string canonical_direct;
@@ -93,9 +92,9 @@ static runtime::Task<> associateUrls(
 
 	db::DBBindings bindings {};
 	bindings.bind( canonical_direct );
-	bindings.bind( filesystem::toMicroseconds( source_time ) );
+	bindings.bind( source_time );
 	bindings.bind( std::move( post_urls ) );
-	bindings.bind( filesystem::toMicroseconds( posted_at ) );
+	bindings.bind( posted_at );
 	co_await db
 		.query(
 			//language=postgresql
@@ -143,10 +142,9 @@ static runtime::Task<> associateTags(
 
 	if ( pairs.empty() ) co_return;
 
-	auto ids_e { co_await httpapi::createTagsFromPairs( std::move( pairs ), db ) };
-	if ( !ids_e.has_value() ) throw std::runtime_error { "Could not create downloaded file tags" };
+	auto ids { co_await httpapi::resolveTagPairs( std::move( pairs ), db ) };
+	httpapi::deduplicateIds( ids );
 
-	const auto& ids { *ids_e };
 	const auto tag_domain { co_await httpapi::ensureTagDomain( domain, db ) };
 	if ( !tag_domain ) throw std::runtime_error { "Could not create downloaded file tag domain: " + domain };
 
@@ -158,6 +156,20 @@ static runtime::Task<> associateDomainTags( db::DBContext& db, const RecordID re
 	if ( !tags.isObject() ) co_return;
 
 	for ( const auto& domain : tags.getMemberNames() ) co_await associateTags( db, record, domain, tags[ domain ] );
+}
+
+static runtime::Task<> associateAnnotations( db::DBContext& db, const RecordID record, const Json::Value& metadata )
+{
+	const auto& annotations { metadata[ "annotations" ] };
+	if ( annotations.isNull() ) co_return;
+
+	const auto& post_url { metadata[ "postUrl" ] };
+	if ( !post_url.isString() ) throw std::invalid_argument { "Annotations require metadata.postUrl" };
+
+	auto canonical { helpers::canonicalizeUrl( post_url.asString() ) };
+	if ( !canonical ) throw std::invalid_argument { "Invalid URL in metadata.postUrl" };
+
+	co_await db::replaceFileAnnotations( db, record, std::move( *canonical ), annotations );
 }
 
 struct ServerParserValues
@@ -225,9 +237,9 @@ class ServerParserHost final : public ParserHost
 	ServerParserFollow m_follow;
 	ServerParserImport m_queue_import;
 	Json::Value m_inherited_tags;
-	bool m_is_subscription;
-	bool m_recommends_subscriptions;
+	std::optional< ParserSubscriptionRun > m_run;
 	std::optional< SubscriptionID > m_subscription;
+	ServerParserRecordLinked m_record_linked;
 	ProgressObserver m_progress;
 	std::shared_ptr< const ParserAuthorization > m_authorization;
 
@@ -251,9 +263,9 @@ class ServerParserHost final : public ParserHost
 		ServerParserFollow follow,
 		ServerParserImport queue_import,
 		Json::Value inherited_tags,
-		const bool is_subscription,
-		const bool recommends_subscriptions,
+		const std::optional< ParserSubscriptionRun > run,
 		const std::optional< SubscriptionID > subscription,
+		ServerParserRecordLinked record_linked,
 		ProgressObserver progress,
 		std::shared_ptr< const ParserAuthorization > authorization ) :
 	  m_db( db ),
@@ -263,45 +275,34 @@ class ServerParserHost final : public ParserHost
 	  m_follow( std::move( follow ) ),
 	  m_queue_import( std::move( queue_import ) ),
 	  m_inherited_tags( std::move( inherited_tags ) ),
-	  m_is_subscription( is_subscription ),
-	  m_recommends_subscriptions( recommends_subscriptions ),
+	  m_run( run ),
 	  m_subscription( subscription ),
+	  m_record_linked( std::move( record_linked ) ),
 	  m_progress( std::move( progress ) ),
 	  m_authorization( std::move( authorization ) )
 	{}
-
-	[[nodiscard]] bool isSubscription() const override { return m_is_subscription; }
 
 	folly::coro::Task< bool > seenUrl( std::string url ) override
 	{
 		co_return co_await db::downloadSessionSeenUrl( m_db, m_item, helpers::urlSpellings( url ) );
 	}
 
-	[[nodiscard]] bool hasSubscriptionValues() const override { return m_subscription.has_value(); }
-
-	folly::coro::Task< std::optional< std::int64_t > > subscriptionLastRun() override
+	folly::coro::Task< std::optional< ParserSubscription > > loadSubscription() override
 	{
-		if ( !m_subscription ) co_return std::nullopt;
+		if ( !m_run || !m_subscription ) co_return std::nullopt;
 
-		co_return co_await db::subscriptionLastRun( m_db, *m_subscription );
+		ParserSubscription subscription { m_run->last_run, "{}" };
+		if ( m_run->incremental )
+			subscription.checkpoint = co_await db::subscriptionCheckpoint( m_db, *m_subscription );
+
+		co_return subscription;
 	}
 
-	folly::coro::Task< std::optional< std::string > > loadSubscriptionValue( std::string key ) override
+	folly::coro::Task<> setSubscriptionCheckpoint( std::string json ) override
 	{
-		co_return co_await db::subscriptionValue( m_db, *m_subscription, std::move( key ) );
-	}
+		if ( !m_run || !m_subscription ) throw std::logic_error { "Only a subscription root can save progress" };
 
-	folly::coro::Task<> storeSubscriptionValue(
-		std::string key,
-		std::string json,
-		const std::optional< std::chrono::seconds > lifetime ) override
-	{
-		co_await db::storeSubscriptionValue( m_db, *m_subscription, std::move( key ), std::move( json ), lifetime );
-	}
-
-	folly::coro::Task< bool > eraseSubscriptionValue( std::string key ) override
-	{
-		co_return co_await db::eraseSubscriptionValue( m_db, *m_subscription, std::move( key ) );
+		co_await db::setSubscriptionCheckpoint( m_db, *m_subscription, std::move( json ) );
 	}
 
 	folly::coro::Task< Json::Value > secrets( std::string hostname ) override
@@ -365,6 +366,41 @@ class ServerParserHost final : public ParserHost
 		return m_values->entries.erase( { parser, key } ) != 0;
 	}
 
+	folly::coro::Task<> rememberReferer( const std::string& target, const std::string& referer )
+	{
+		auto parsed { parseHttpUrl( referer ) };
+		if ( !parsed.get_username().empty() || !parsed.get_password().empty() )
+			throw std::invalid_argument { "A stored referer cannot contain credentials" };
+
+		parsed.set_hash( "" );
+		const auto registry { helpers::urlClassRegistry() };
+		const auto destination { helpers::identifyUrl( target, registry ) };
+		const auto source { helpers::identifyUrl( parsed.get_href(), registry ) };
+		if ( !destination || !source || source->url == destination->url )
+			throw std::invalid_argument { "Invalid required referer" };
+
+		const std::vector< helpers::CanonicalUrl > urls { *destination, *source };
+		const std::vector< RecordID > no_records;
+		co_await httpapi::mapRecordUrls( m_db, no_records, urls );
+
+		db::DBBindings bindings;
+		bindings.bind( destination->url );
+		bindings.bind( source->url );
+		co_await m_db
+			.query(
+				R"SQL(
+					INSERT INTO url_referers (target_url_id, referer_url_id)
+					SELECT target.url_id, source.url_id
+					FROM urls AS target CROSS JOIN urls AS source
+					WHERE target.url = $1 AND source.url = $2
+					ON CONFLICT (target_url_id) DO UPDATE
+					SET referer_url_id = EXCLUDED.referer_url_id
+					WHERE url_referers.referer_url_id <> EXCLUDED.referer_url_id
+				)SQL",
+				std::move( bindings ) )
+			.result();
+	}
+
 	folly::coro::Task<> follow( std::string url, Json::Value tags ) override
 	{
 		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( url ) ) ) co_return;
@@ -383,13 +419,18 @@ class ServerParserHost final : public ParserHost
 		co_return ( co_await inspectUrlImport( m_db, url ) ).lookup;
 	}
 
-	folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( const UrlImport& job ) override
+	folly::coro::Task< std::shared_ptr< QueuedImport > > queueUrlImport( UrlImport job ) override
 	{
+		if ( job.required_referer ) co_await rememberReferer( job.request.url, *job.required_referer );
+
+
 		if ( co_await db::downloadSessionHasLinkedUrl( m_db, m_item, helpers::urlSpellings( job.request.url ) ) )
 		{
-			if ( co_await reuseUrlImport( job.request.url, job.metadata, importPostTime( job.metadata ) ) )
+			const auto posted_at { importPostTime( job.metadata ) };
+			if ( co_await reuseUrlImport( job.request.url, job.metadata, posted_at ) )
 				co_return QueuedImport::settled( { .state = ImportState::completed } );
 		}
+
 
 		Json::Value headers { Json::arrayValue };
 		for ( const auto& [ name, value ] : job.request.headers )
@@ -400,11 +441,14 @@ class ServerParserHost final : public ParserHost
 			headers.append( std::move( header ) );
 		}
 
+
 		Json::Value stored { Json::objectValue };
 		stored[ "headers" ] = std::move( headers );
-		stored[ "filename" ] = job.filename;
-		stored[ "metadata" ] = job.metadata;
-		co_return co_await m_queue_import( job.request.url, m_inherited_tags, std::move( stored ) );
+		stored[ "filename" ] = std::move( job.filename );
+		stored[ "metadata" ] = std::move( job.metadata );
+
+
+		co_return co_await m_queue_import( std::move( job.request.url ), m_inherited_tags, std::move( stored ) );
 	}
 
 	folly::coro::Task< bool > reuseUrlImport(
@@ -465,7 +509,7 @@ class ServerParserHost final : public ParserHost
 		const auto& imported { imported_e.value() };
 		if ( imported.status == Failed ) throw std::runtime_error { "Downloaded file has an unrecognized MIME type" };
 
-		if ( imported.status == Deleted ) throw std::runtime_error { "Downloaded file was previously deleted" };
+		if ( imported.status == Deleted ) throw PreviouslyDeletedFile {};
 
 		co_return co_await finishImport(
 			imported.record_id,
@@ -477,6 +521,68 @@ class ServerParserHost final : public ParserHost
 	}
 };
 
+static runtime::Task<> retryImportWrite( const RecordID record, auto write )
+{
+	constexpr int max_attempts = 3;
+	for ( int attempt = 1;; ++attempt )
+	{
+		try
+		{
+			co_await write();
+			co_return;
+		}
+		catch ( const db::DBQueryError& error )
+		{
+			const auto& detail { error.diagnostics() };
+			// PostgreSQL also uses 57014 for explicit cancellation.
+			const bool timeout { detail.sqlstate == "57014" && detail.message.contains( "statement timeout" ) };
+			if ( attempt == max_attempts || ( !timeout && detail.sqlstate != "40001" && detail.sqlstate != "40P01" ) )
+				throw;
+
+			log::warn(
+				"Retrying import for record {} after {} (attempt {} of {})",
+				record,
+				detail.message,
+				attempt + 1,
+				max_attempts );
+		}
+		co_await folly::coro::sleep( std::chrono::seconds { attempt } );
+	}
+}
+
+static runtime::Task<> applyImportMetadata( db::DBContext& db, const db::ImportMetadata& data )
+{
+	// All writes are idempotent. Keep the payload until every step succeeds.
+	co_await retryImportWrite(
+		data.record,
+		[ & ]() -> runtime::Task<>
+		{
+			co_await associateUrls( db, data.record, data.metadata, data.source_url, data.posted_us, data.source_us );
+			co_await associateDomainTags( db, data.record, data.metadata[ "tags" ] );
+			co_await associateAnnotations( db, data.record, data.metadata );
+			co_await db::addSubscriptionRecommendations( db, data.record, data.metadata[ "recommendedSubscriptions" ] );
+			co_await db::completeImportMetadata( db, data.id );
+		} );
+}
+
+runtime::Task<> resumeImportMetadata( db::DBContext& db, const SessionUrlID item )
+{
+	const auto pending { co_await db::pendingImportMetadata( db, item ) };
+	if ( pending.empty() ) throw std::runtime_error { "Pending import metadata disappeared during recovery" };
+
+	for ( const auto& data : pending )
+	{
+		auto path {
+			co_await filesystem::findPresentRecordFilePath( db, data.record, filesystem::MissingRecordPolicy::keep )
+		};
+		if ( !path ) throw std::runtime_error { path.error() };
+		if ( !*path ) throw std::runtime_error { std::format( "Imported record {} is missing", data.record ) };
+
+		(void)co_await ( **path ).close();
+		co_await applyImportMetadata( db, data );
+	}
+}
+
 folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	const RecordID record,
 	const bool existing,
@@ -485,42 +591,58 @@ folly::coro::Task< ImportOutcome > ServerParserHost::finishImport(
 	const std::optional< std::chrono::system_clock::time_point > posted_at,
 	const std::optional< std::chrono::system_clock::time_point > source_time )
 {
-	const bool linked { co_await db::addDownloadSessionRecord( m_db, m_item, record, existing ) };
-	ImportOutcome outcome { .existing = existing || !linked, .record_id = record };
+	auto& tags { metadata[ "tags" ] };
+	if ( m_inherited_tags.isObject() )
+	{
+		for ( const auto& domain : m_inherited_tags.getMemberNames() )
+		{
+			const auto& inherited { std::as_const( m_inherited_tags )[ domain ] };
+			if ( !inherited.isArray() ) continue;
 
+			for ( const auto& tag : inherited ) tags[ domain ].append( tag );
+		}
+	}
+
+	db::ImportMetadata data {
+		.id = 0,
+		.record = record,
+		.metadata = std::move( metadata ),
+		.source_url = source_url,
+		.posted_us = filesystem::toMicroseconds( posted_at ),
+		.source_us = filesystem::toMicroseconds( source_time )
+	};
+	bool linked {};
+	co_await retryImportWrite(
+		record,
+		[ & ]() -> runtime::Task<>
+		{
+			const auto saved { co_await db::addDownloadSessionRecord( m_db, m_item, data, existing ) };
+			data.id = saved.id;
+			linked = saved.linked;
+		} );
+
+	if ( linked && m_subscription )
+	{
+		try
+		{
+			co_await m_record_linked( *m_subscription );
+			httpapi::DownloaderStateFeed::global().publishSubscriptionRecord( m_session, *m_subscription, record );
+		}
+		catch ( const std::exception& error )
+		{
+			log::warn( "Could not publish subscription record {}: {}", record, error.what() );
+		}
+	}
+
+	ImportOutcome outcome { .existing = existing || !linked, .record_id = record };
 	try
 	{
-		auto& tags { metadata[ "tags" ] };
-		if ( m_inherited_tags.isObject() )
-		{
-			for ( const auto& domain : m_inherited_tags.getMemberNames() )
-			{
-				const auto& inherited { std::as_const( m_inherited_tags )[ domain ] };
-				if ( !inherited.isArray() ) continue;
-
-				for ( const auto& tag : inherited ) tags[ domain ].append( tag );
-			}
-		}
-
-		co_await associateUrls( m_db, record, metadata, source_url, posted_at, source_time );
-		co_await associateDomainTags( m_db, record, tags );
+		co_await applyImportMetadata( m_db, data );
 	}
 	catch ( const std::exception& error )
 	{
 		outcome.metadata_error = std::format( "Import metadata for record {}: {}", record, error.what() );
 	}
-
-	if ( !m_recommends_subscriptions ) co_return outcome;
-
-	try
-	{
-		co_await db::addSubscriptionRecommendations( m_db, record, metadata[ "recommendedSubscriptions" ] );
-	}
-	catch ( const std::exception& error )
-	{
-		log::warn( "Could not save subscription recommendations for record {}: {}", record, error.what() );
-	}
-
 	co_return outcome;
 }
 
@@ -537,9 +659,9 @@ std::shared_ptr< ParserHost > createServerParserHost(
 	ServerParserFollow follow,
 	ServerParserImport queue_import,
 	Json::Value inherited_tags,
-	const bool is_subscription,
-	const bool recommends_subscriptions,
+	const std::optional< ParserSubscriptionRun > run,
 	const std::optional< SubscriptionID > subscription,
+	ServerParserRecordLinked record_linked,
 	ProgressObserver progress,
 	std::shared_ptr< const ParserAuthorization > authorization )
 {
@@ -551,9 +673,9 @@ std::shared_ptr< ParserHost > createServerParserHost(
 		std::move( follow ),
 		std::move( queue_import ),
 		std::move( inherited_tags ),
-		is_subscription,
-		recommends_subscriptions,
+		run,
 		subscription,
+		std::move( record_linked ),
 		std::move( progress ),
 		std::move( authorization ) );
 }

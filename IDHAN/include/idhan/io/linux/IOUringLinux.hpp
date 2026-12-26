@@ -139,7 +139,9 @@ class IOUringLinux final : public IOUring
 	runtime::Task< void > write( NativeHandle handle, std::span< const std::byte > data, std::size_t offset ) override;
 
 	runtime::Task< int > removeFile( std::filesystem::path path ) override;
+	runtime::Task< int > removeFileAt( int directory, std::filesystem::path path ) override;
 	runtime::Task< int > openFile( std::filesystem::path path, int flags, unsigned int mode ) override;
+	runtime::Task< int > openFileAt( int directory, std::filesystem::path path, int flags, unsigned int mode ) override;
 	runtime::Task< int > closeFile( NativeHandle handle ) override;
 	runtime::Task< int > syncFile( NativeHandle handle ) override;
 	runtime::Task< int > reserveFile( NativeHandle handle, std::size_t offset, std::size_t size ) override;
@@ -149,10 +151,12 @@ class IOUringLinux final : public IOUring
 
 	runtime::Task< std::expected< std::filesystem::file_status, int > > fileStatus( std::filesystem::path path )
 		override;
+	runtime::Task< std::expected< std::filesystem::file_status, int > > fileStatusAt(
+		int directory,
+		std::filesystem::path path,
+		int flags ) override;
 
   private:
-
-	runtime::Task< int > removePath( std::filesystem::path path, int flags );
 
 	static bool opUnsupported( int result );
 

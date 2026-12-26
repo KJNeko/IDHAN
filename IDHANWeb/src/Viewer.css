@@ -1,0 +1,268 @@
+.media {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    aspect-ratio: 1;
+    overflow: hidden;
+    background: #080b0e;
+    position: relative;
+}
+
+.media img,
+.media video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.viewer {
+    padding: 0;
+    margin: 0;
+    color: inherit;
+    background: var(--panel);
+    border: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    overflow: hidden;
+    font-variant-numeric: tabular-nums;
+}
+
+.viewer[open],
+.viewer-stage,
+.viewer-panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+body:has(.viewer[open]) {
+    overflow: hidden;
+}
+
+.viewer .row {
+    margin: 0;
+    gap: 5px;
+}
+
+.viewer .viewer-head,
+.viewer-panel > .row,
+.viewer-stage > .row {
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--line);
+}
+
+.viewer-head b {
+    margin-right: 4px;
+}
+
+.viewer-head button:last-child {
+    margin-left: auto;
+}
+
+.viewer-main {
+    display: grid;
+    grid-template-columns: 1fr clamp(340px, 30vw, 475px);
+    flex: 1;
+    min-height: 0;
+}
+
+.viewer-stage {
+    background: #080b0e;
+}
+
+.viewer-stage > .row {
+    background: var(--panel);
+    border-bottom: 0;
+    border-top: 1px solid var(--line);
+}
+
+.viewer-stage .media {
+    container-type: size;
+    flex: 1;
+    min-height: 0;
+    aspect-ratio: auto;
+}
+
+.viewer-stage .media audio {
+    max-width: 95%;
+}
+
+.viewer-panel {
+    border-left: 1px solid var(--line);
+    overflow-wrap: anywhere;
+}
+
+.viewer-panel > .row button {
+    flex: auto;
+    padding-inline: 4px;
+}
+
+.viewer-stage > .row button[aria-pressed='true'],
+.viewer-panel button[aria-pressed='true'] {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.viewer-scroll {
+    overflow-y: auto;
+    padding: 6px;
+    overscroll-behavior: contain;
+}
+
+.viewer-scroll h3 {
+    margin: 8px 0 4px;
+    font-size: 13px;
+}
+
+.viewer-scroll h3:first-child {
+    margin-top: 0;
+}
+
+.viewer-scroll table {
+    width: 100%;
+    table-layout: fixed;
+    margin-bottom: 5px;
+}
+
+.viewer-scroll th,
+.viewer-scroll td {
+    padding: 2px 5px;
+    vertical-align: top;
+    text-align: left;
+    white-space: normal;
+}
+
+.viewer-scroll th {
+    width: 35%;
+    color: var(--muted);
+    font-weight: normal;
+}
+
+.viewer-scroll th::first-letter {
+    text-transform: uppercase;
+}
+
+.viewer-scroll code {
+    font-size: 12px;
+}
+
+.viewer-scroll .viewer-tags {
+    gap: 2px;
+}
+
+.viewer-tags button {
+    background: none;
+    color: var(--accent);
+    height: auto;
+    min-height: 0;
+    padding: 1px 4px;
+    white-space: normal;
+}
+
+.viewer-tags .viewer-subscription {
+    max-width: 100%;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.viewer-entry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    border-bottom: 1px solid var(--line);
+    padding: 3px 0;
+}
+
+.viewer-entry p {
+    white-space: pre-wrap;
+    margin: 0;
+}
+
+.viewer-entry small {
+    margin-right: 5px;
+}
+
+.viewer-entry div button {
+    white-space: normal;
+    height: auto;
+}
+
+.viewer-scroll input,
+.viewer-scroll textarea {
+    width: 100%;
+    min-width: 0;
+    margin: 4px 0;
+}
+
+.viewer-scroll textarea {
+    height: auto;
+    resize: vertical;
+}
+
+.viewer-matches {
+    margin-top: 5px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 3px;
+}
+
+.viewer-matches button {
+    display: block;
+    padding: 0;
+    overflow: hidden;
+    height: auto;
+}
+
+.viewer-delete {
+    color: #ffa6a0;
+}
+
+.stored-tags {
+    margin: 8px 0;
+}
+
+.stored-tags h4 {
+    margin: 0 0 5px;
+    color: var(--muted);
+}
+
+.stored-tag {
+    position: relative;
+    display: flex;
+    max-width: 100%;
+    background: #2b2f34;
+    border: 1px solid #484e55;
+}
+
+.stored-tag button {
+    border: 0;
+    background: transparent;
+}
+
+.stored-tag > button {
+    white-space: normal;
+}
+
+.stored-tag .stored-tag-remove {
+    position: absolute;
+    inset: 0 0 0 auto;
+    background: #2b2f34;
+    color: #ff817c;
+    width: min(18px, 50%);
+    height: 100%;
+    padding: 0;
+    font-weight: bold;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .stored-tag:not(:hover, :focus-within) .stored-tag-remove:enabled {
+        opacity: 0;
+        pointer-events: none;
+    }
+}

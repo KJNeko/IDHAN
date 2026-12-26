@@ -23,12 +23,22 @@ struct HydrusServiceQuery
 
 struct HydrusTagSearchQuery
 {
+	http::possiblyMissing< std::string > tag_service_key;
+	http::possiblyMissing< std::string > file_service_key;
+	http::possiblyMissing< std::string > file_service_keys;
+	http::possiblyMissing< std::string > deleted_file_service_key;
+	http::possiblyMissing< std::string > deleted_file_service_keys;
 	http::possiblyMissing< std::string > search;
 	http::possiblyMissing< std::string > tag_display_type;
 };
 
 struct HydrusFileSearchQuery
 {
+	http::possiblyMissing< std::string > tag_service_key;
+	http::possiblyMissing< std::string > file_service_key;
+	http::possiblyMissing< std::string > file_service_keys;
+	http::possiblyMissing< std::string > deleted_file_service_key;
+	http::possiblyMissing< std::string > deleted_file_service_keys;
 	http::possiblyMissing< std::string > tags;
 	http::possiblyMissing< std::uint64_t > file_sort_type;
 	http::possiblyMissing< bool > file_sort_asc;

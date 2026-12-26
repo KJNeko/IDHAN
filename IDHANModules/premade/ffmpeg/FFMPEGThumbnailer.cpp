@@ -2,7 +2,6 @@
 
 #include <vips/vips.h>
 
-#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -15,21 +14,8 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavformat/avio.h>
 #include <libavutil/imgutils.h>
-#include <libavutil/mem.h>
 #include <libswscale/swscale.h>
 }
-
-struct AVFormatContextDeleter
-{
-	void operator()( AVFormatContext* ctx ) const
-	{
-		if ( ctx )
-		{
-			avformat_close_input( &ctx );
-			avformat_free_context( ctx );
-		}
-	}
-};
 
 struct AVCodecContextDeleter
 {
@@ -75,18 +61,6 @@ struct SwsContextDeleter
 	}
 };
 
-struct AVIOContextDeleter
-{
-	void operator()( AVIOContext* ctx ) const
-	{
-		if ( ctx )
-		{
-			av_free( ctx->buffer );
-			av_free( ctx );
-		}
-	}
-};
-
 std::string_view FFMPEGThumbnailer::name()
 {
 	return "FFMPEGThumbnailer";
@@ -102,25 +76,15 @@ std::vector< idhan::MimeID > FFMPEGThumbnailer::handleableMimes()
 	return ffmpeg_handleable_mimes;
 }
 
-std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::createThumbnailRaw(
+std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::render(
 	idhan::ModuleCallData& data,
 	std::size_t width,
-	std::size_t height )
+	std::size_t height,
+	idhan::ThumbnailFormat format )
 {
 	OpaqueInfo opaque_info { .m_file = &data.file, .m_cursor = 0 };
 
-	constexpr auto BUFFER_SIZE { 4096 };
-	auto* buffer_ptr { static_cast< std::byte* >( av_malloc( BUFFER_SIZE ) ) };
-
-	std::unique_ptr< AVIOContext, AVIOContextDeleter > avio_context( avio_alloc_context(
-		reinterpret_cast< unsigned char* >( buffer_ptr ),
-		BUFFER_SIZE,
-		0,
-		&opaque_info,
-		&readFunction,
-		nullptr,
-		seekFunction ) );
-
+	const auto avio_context { makeAVIOContext( opaque_info ) };
 	if ( !avio_context )
 	{
 		return std::unexpected( idhan::ModuleError( "Failed to allocate AVIO context" ) );
@@ -166,7 +130,7 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::cre
 
 	const auto& stream { format_context->streams[ video_stream_index ] };
 	const auto duration { av_rescale_q( format_context->duration, AV_TIME_BASE_Q, stream->time_base ) };
-	const auto target_timestamp{ duration / 10 };
+	const auto target_timestamp { duration / 10 };
 
 	if ( av_seek_frame( format_context.get(), video_stream_index, target_timestamp, AVSEEK_FLAG_BACKWARD ) < 0 )
 	{
@@ -263,7 +227,7 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::cre
 		return std::unexpected( idhan::ModuleError( "Failed to allocate RGB frame buffer" ) );
 	}
 
-	sws_scale(
+	const int rows = sws_scale(
 		sws_context.get(),
 		frame->data,
 		frame->linesize,
@@ -272,39 +236,25 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > FFMPEGThumbnailer::cre
 		rgb_frame->data,
 		rgb_frame->linesize );
 
-	const size_t packed_line_size = static_cast< std::size_t >( rgb_frame->width ) * 3;
-	const size_t packed_size = packed_line_size * static_cast< std::size_t >( rgb_frame->height );
-	std::vector< unsigned char > packed_data( packed_size );
+	if ( rows != rgb_frame->height ) return std::unexpected( idhan::ModuleError { "Failed to convert video frame" } );
 
-	for ( int y = 0; y < rgb_frame->height; ++y )
+	const auto row_bytes { static_cast< std::size_t >( rgb_frame->width ) * 3 };
+	const auto size { row_bytes * static_cast< std::size_t >( rgb_frame->height ) };
+	const auto stride { static_cast< std::size_t >( rgb_frame->linesize[ 0 ] ) };
+	const auto* pixels { rgb_frame->data[ 0 ] };
+	std::vector< unsigned char > packed {};
+	if ( stride != row_bytes )
 	{
-		std::memcpy(
-			packed_data.data() + ( static_cast< std::size_t >( y ) * packed_line_size ),
-			rgb_frame->data[ 0 ] + ( y * rgb_frame->linesize[ 0 ] ),
-			packed_line_size );
+		packed.resize( size );
+		for ( std::size_t row = 0; row < static_cast< std::size_t >( rgb_frame->height ); ++row )
+			std::memcpy( packed.data() + row * row_bytes, pixels + row * stride, row_bytes );
+		pixels = packed.data();
 	}
 
-	idhan::VipsImagePtr image { vips_image_new_from_memory(
-		packed_data.data(), packed_size, rgb_frame->width, rgb_frame->height, 3, VIPS_FORMAT_UCHAR ) };
+	idhan::VipsImagePtr image {
+		vips_image_new_from_memory( pixels, size, rgb_frame->width, rgb_frame->height, 3, VIPS_FORMAT_UCHAR )
+	};
 	if ( !image ) return std::unexpected( idhan::ModuleError( "Failed to create image from frame" ) );
 
-	const float source_aspect { static_cast< float >( rgb_frame->width ) / static_cast< float >( rgb_frame->height ) };
-	const float target_aspect { static_cast< float >( width ) / static_cast< float >( height ) };
-
-	if ( target_aspect > source_aspect )
-		width = static_cast< std::size_t >( static_cast< float >( height ) * source_aspect );
-	else
-		height = static_cast< std::size_t >( static_cast< float >( width ) / source_aspect );
-
-	VipsImage* resized_raw { nullptr };
-	if ( vips_resize(
-			 image.get(),
-			 &resized_raw,
-			 static_cast< double >( width ) / static_cast< double >( vips_image_get_width( image.get() ) ),
-			 nullptr )
-	     != 0 )
-		return std::unexpected( idhan::ModuleError( "Failed to resize frame image" ) );
-	idhan::VipsImagePtr resized { resized_raw };
-
-	return idhan::ThumbnailInfo { std::move( resized ) };
+	return resizeRgb( image.get(), width, height, format );
 }

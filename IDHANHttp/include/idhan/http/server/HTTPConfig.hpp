@@ -7,6 +7,12 @@
 
 namespace idhan::http
 {
+struct WebSocketLimits
+{
+	std::size_t max_message_size { 1024 * 1024 };
+	std::chrono::milliseconds ping_interval { std::chrono::seconds { 20 } };
+};
+
 struct HTTPConfig
 {
 	std::string ipv4_listen { "127.0.0.1" }, ipv6_listen { "::1" };
@@ -21,6 +27,7 @@ struct HTTPConfig
 	std::uint32_t max_concurrent_streams { 100 };
 	std::uint32_t stream_receive_window { 1U << 20 }, connection_receive_window { 16U << 20 };
 	int zstd_level { 3 }, gzip_level { 4 };
+	WebSocketLimits websocket {};
 	[[nodiscard]] static HTTPConfig defaults();
 	void validate() const;
 };

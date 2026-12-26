@@ -6,6 +6,7 @@
 #include <json/json.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <map>
@@ -37,6 +38,17 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 {
   public:
 
+	// A body chunk contributes bytes. An ended attempt contributes its outcome, even on retry.
+	struct NetworkSample
+	{
+		std::size_t bytes {};
+		long status {};
+		std::int64_t duration_ms {};
+		bool failed {};
+		bool canceled {};
+	};
+
+	using BandwidthObserver = std::function< void( const std::string&, NetworkSample ) >;
 	using UserAgentOverrides = std::map< std::string, std::string, std::less<> >;
 
 	struct ConnectionLimits
@@ -75,9 +87,9 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	NetworkContext( const NetworkContext& ) = delete;
 	NetworkContext& operator=( const NetworkContext& ) = delete;
 
-	folly::coro::Task< std::expected< Response, std::string > > get( std::string url );
 	folly::coro::Task< std::expected< Response, std::string > > request( Request request );
 
+	void setBandwidthObserver( BandwidthObserver observer );
 	void setStatsObserver( downloader::ProgressObserver observer );
 	void setHostLanes( HostLanes lanes );
 	void addHostLanes( HostLanes lanes );
@@ -85,8 +97,6 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	void setUserAgentOverrides( UserAgentOverrides overrides );
 	void setDefaultUserAgent( std::string user_agent );
 	void setDraining( bool draining );
-	[[nodiscard]] Json::Value snapshotHostLanes();
-	void restoreHostLanes( const Json::Value& state );
 	void shutdown();
 
   private:
@@ -132,12 +142,12 @@ class NetworkContext : public std::enable_shared_from_this< NetworkContext >
 	UserAgentOverrides m_user_agent_overrides {};
 	std::string m_default_user_agent { "IDHANDownloader" };
 	ConnectionLimits m_connection_limits;
+	BandwidthObserver m_bandwidth {};
 	downloader::ProgressObserver m_stats {};
 	bool m_draining {};
 	folly::ScopedEventBaseThread m_event_base { "DownloaderCurl" };
 };
 
-void deinit();
 std::shared_ptr< NetworkContext > ctx();
 
 } // namespace idhan::network

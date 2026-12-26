@@ -1,14 +1,14 @@
 #include "ptr/PTRFileParser.hpp"
 
+#include <json/json.h>
+#include <spdlog/spdlog.h>
+
 #include <fstream>
+#include <simdjson.h>
 #include <stdexcept>
 #include <string>
-
+#include <utility>
 #include <zlib.h>
-
-#include <json/json.h>
-
-#include <spdlog/spdlog.h>
 
 #include "ptr/PTRConstants.hpp"
 
@@ -40,7 +40,7 @@ std::vector< char > readFile( const std::filesystem::path& path )
 	return data;
 }
 
-Json::Value decompressToJson( const std::vector< char >& compressed_data )
+static std::vector< char > decompress( const std::vector< char >& compressed_data )
 {
 	spdlog::trace( "Decompressing {} bytes of zlib data", compressed_data.size() );
 
@@ -75,7 +75,8 @@ Json::Value decompressToJson( const std::vector< char >& compressed_data )
 		}
 
 		ret = inflate( &strm, Z_NO_FLUSH );
-	} while ( ret == Z_OK );
+	}
+	while ( ret == Z_OK );
 
 	decompressed.resize( strm.total_out );
 	inflateEnd( &strm );
@@ -88,14 +89,17 @@ Json::Value decompressToJson( const std::vector< char >& compressed_data )
 
 	spdlog::trace( "Decompressed to {} bytes", decompressed.size() );
 
-	const std::string json_str( decompressed.data(), decompressed.size() );
+	return decompressed;
+}
 
+static Json::Value parseJson( const std::vector< char >& decompressed )
+{
 	Json::Value root;
 	Json::CharReaderBuilder reader_builder;
 	std::string parse_errors;
 
 	const auto stream = std::unique_ptr< Json::CharReader >( reader_builder.newCharReader() );
-	if ( !stream->parse( json_str.data(), json_str.data() + json_str.size(), &root, &parse_errors ) )
+	if ( !stream->parse( decompressed.data(), decompressed.data() + decompressed.size(), &root, &parse_errors ) )
 	{
 		spdlog::error( "JSON parse error: {}", parse_errors );
 		throw std::runtime_error( "JSON parse error: " + parse_errors );
@@ -104,155 +108,95 @@ Json::Value decompressToJson( const std::vector< char >& compressed_data )
 	return root;
 }
 
-DefinitionsUpdate parseDefinitionsUpdate( const Json::Value& serialisable_info )
+Json::Value decompressToJson( const std::vector< char >& compressed_data )
+{
+	return parseJson( decompress( compressed_data ) );
+}
+
+static int integer( simdjson::dom::element value )
+{
+	const auto number = value.get_int64().value();
+	if ( !std::in_range< int >( number ) ) throw std::runtime_error( "PTR integer out of range" );
+	return static_cast< int >( number );
+}
+
+//! Hydrus encodes blocks, actions and rows as [integer, payload] pairs.
+template < typename Visit >
+static void visitPairs( simdjson::dom::element list, Visit visit )
+{
+	if ( !list.is_array() ) return;
+	for ( const auto entry : list.get_array().value() )
+	{
+		if ( !entry.is_array() || entry.get_array().value().size() < 2 ) continue;
+		visit( integer( entry.at( 0 ).value() ), entry.at( 1 ).value() );
+	}
+}
+
+static DefinitionsUpdate parseDefinitionsUpdate( simdjson::dom::element info )
 {
 	DefinitionsUpdate result;
-
-	if ( !serialisable_info.isArray() )
-	{
-		spdlog::warn( "Definitions update serialisable_info is not an array" );
-		return result;
-	}
-
-	for ( const auto& entry : serialisable_info )
-	{
-		if ( !entry.isArray() || entry.size() < 2 ) continue;
-
-		const auto definition_type = entry[ 0 ].asInt();
-		const auto& definitions = entry[ 1 ];
-
-		if ( !definitions.isArray() ) continue;
-
-		if ( definition_type == DEFINITIONS_TYPE_HASHES )
+	visitPairs(
+		info,
+		[ & ]( int type, auto rows )
 		{
-			spdlog::trace( "Parsing hash definitions block" );
-			for ( const auto& def : definitions )
-			{
-				if ( !def.isArray() || def.size() < 2 ) continue;
-				const auto hash_id = def[ 0 ].asInt();
-				const auto hash_hex = def[ 1 ].asString();
-				spdlog::trace( "  hash_id={} -> {}", hash_id, hash_hex );
-				result.hash_ids_to_hashes.emplace( hash_id, hash_hex );
-			}
-		}
-		else if ( definition_type == DEFINITIONS_TYPE_TAGS )
-		{
-			spdlog::trace( "Parsing tag definitions block" );
-			for ( const auto& def : definitions )
-			{
-				if ( !def.isArray() || def.size() < 2 ) continue;
-				const auto tag_id = def[ 0 ].asInt();
-				auto tag = def[ 1 ].asString();
-
-				if ( tag.find( '\0' ) != std::string::npos )
+			if ( type != DEFINITIONS_TYPE_HASHES && type != DEFINITIONS_TYPE_TAGS ) return;
+			const bool hashes = type == DEFINITIONS_TYPE_HASHES;
+			auto& entries = hashes ? result.hash_ids_to_hashes : result.tag_ids_to_tags;
+			if ( rows.is_array() ) entries.reserve( entries.size() + rows.get_array().value().size() );
+			visitPairs(
+				rows,
+				[ & ]( int id, auto text )
 				{
-					spdlog::warn(
-						"PTR data corruption: tag definition tag_id={} contains a null byte (0x00); stripping it",
-						tag_id );
-					std::erase( tag, '\0' );
-				}
-
-				spdlog::trace( "  tag_id={} -> {}", tag_id, tag );
-				result.tag_ids_to_tags.emplace( tag_id, std::move( tag ) );
-			}
-		}
-	}
-
-	spdlog::debug(
-		"Parsed definitions: {} hashes, {} tags",
-		result.hash_ids_to_hashes.size(),
-		result.tag_ids_to_tags.size() );
-
+					std::string value( text.get_string().value() );
+					if ( !hashes ) std::erase( value, '\0' );
+					entries.emplace( id, std::move( value ) );
+				} );
+		} );
 	return result;
 }
 
-ContentUpdate parseContentUpdate( const Json::Value& serialisable_info )
+static ContentUpdate parseContentUpdate( simdjson::dom::element info )
 {
 	ContentUpdate result;
-
-	if ( !serialisable_info.isArray() )
-	{
-		spdlog::warn( "Content update serialisable_info is not an array" );
-		return result;
-	}
-
-	for ( const auto& content_entry : serialisable_info )
-	{
-		if ( !content_entry.isArray() || content_entry.size() < 2 ) continue;
-
-		const auto content_type = content_entry[ 0 ].asInt();
-		const auto& actions_to_datas = content_entry[ 1 ];
-
-		if ( !actions_to_datas.isArray() ) continue;
-
-		for ( const auto& action_entry : actions_to_datas )
+	visitPairs(
+		info,
+		[ & ]( int type, auto actions )
 		{
-			if ( !action_entry.isArray() || action_entry.size() < 2 ) continue;
-
-			const auto action = action_entry[ 0 ].asInt();
-			if ( action != CONTENT_UPDATE_ADD && action != CONTENT_UPDATE_DELETE ) continue;
-
-			const bool is_delete = ( action == CONTENT_UPDATE_DELETE );
-
-			const auto& data_rows = action_entry[ 1 ];
-			if ( !data_rows.isArray() ) continue;
-
-			switch ( content_type )
-			{
-				case CONTENT_TYPE_MAPPINGS:
+			if ( type != CONTENT_TYPE_MAPPINGS && type != CONTENT_TYPE_TAG_PARENTS
+		         && type != CONTENT_TYPE_TAG_SIBLINGS )
+				return;
+			visitPairs(
+				actions,
+				[ & ]( int action, auto rows )
 				{
-					for ( const auto& row : data_rows )
-					{
-						if ( !row.isArray() || row.size() < 2 ) continue;
-						ContentUpdateMapping mapping;
-						mapping.tag_id = row[ 0 ].asInt();
-						const auto& hash_ids = row[ 1 ];
-						if ( hash_ids.isArray() )
+					if ( action != CONTENT_UPDATE_ADD && action != CONTENT_UPDATE_DELETE ) return;
+					const bool remove = action == CONTENT_UPDATE_DELETE;
+					visitPairs(
+						rows,
+						[ & ]( int id, auto payload )
 						{
-							for ( const auto& hid : hash_ids )
-								mapping.hash_ids.push_back( hid.asInt() );
-						}
-						if ( is_delete )
-							result.mappings_delete.push_back( std::move( mapping ) );
-						else
-							result.mappings_add.push_back( std::move( mapping ) );
-					}
-					break;
-				}
-				case CONTENT_TYPE_TAG_PARENTS:
-				{
-					for ( const auto& row : data_rows )
-					{
-						if ( !row.isArray() || row.size() < 2 ) continue;
-						const auto child_id = row[ 0 ].asInt();
-						const auto parent_id = row[ 1 ].asInt();
-						if ( is_delete )
-							result.tag_parents_delete.emplace_back( child_id, parent_id );
-						else
-							result.tag_parents_add.emplace_back( child_id, parent_id );
-					}
-					break;
-				}
-				case CONTENT_TYPE_TAG_SIBLINGS:
-				{
-					for ( const auto& row : data_rows )
-					{
-						if ( !row.isArray() || row.size() < 2 ) continue;
-						const auto bad_id = row[ 0 ].asInt();
-						const auto good_id = row[ 1 ].asInt();
-						if ( is_delete )
-							result.tag_siblings_delete.emplace_back( bad_id, good_id );
-						else
-							result.tag_siblings_add.emplace_back( bad_id, good_id );
-					}
-					break;
-				}
-				default:
-					break;
-			}
-		}
-	}
-
+							if ( type == CONTENT_TYPE_MAPPINGS )
+							{
+								if ( !payload.is_array() ) return;
+								const auto hashes = payload.get_array().value();
+								auto& mappings = remove ? result.mappings_delete : result.mappings_add;
+								auto& mapping = mappings.emplace_back( id, std::vector< int > {} );
+								mapping.hash_ids.reserve( hashes.size() );
+								for ( const auto hash : hashes ) mapping.hash_ids.push_back( integer( hash ) );
+							}
+							else if ( type == CONTENT_TYPE_TAG_PARENTS )
+							{
+								auto& parents = remove ? result.tag_parents_delete : result.tag_parents_add;
+								parents.emplace_back( id, integer( payload ) );
+							}
+							else
+							{
+								auto& aliases = remove ? result.tag_siblings_delete : result.tag_siblings_add;
+								aliases.emplace_back( id, integer( payload ) );
+							}
+						} );
+				} );
+		} );
 	return result;
 }
 
@@ -322,35 +266,28 @@ MetadataUpdate parseMetadataCacheJson( const Json::Value& root )
 	return result;
 }
 
-ParsedUpdate parseUpdateJson( const Json::Value& root )
-{
-	if ( !root.isArray() || root.size() < 3 )
-		throw std::runtime_error( "Invalid update format: expected array of 3 elements" );
-
-	const auto serialisable_type = root[ 0 ].asInt();
-	const auto version = root[ 1 ].asInt();
-	(void)version; // unused for now, could be used for version migration
-
-	const auto& serialisable_info = root[ 2 ];
-
-	switch ( serialisable_type )
-	{
-		case SERIALISABLE_TYPE_DEFINITIONS_UPDATE:
-			return ParsedUpdate( parseDefinitionsUpdate( serialisable_info ) );
-		case SERIALISABLE_TYPE_CONTENT_UPDATE:
-			return ParsedUpdate( parseContentUpdate( serialisable_info ) );
-		case SERIALISABLE_TYPE_METADATA:
-			return ParsedUpdate( parseMetadataUpdate( serialisable_info ) );
-		default:
-			throw std::runtime_error(
-				"Unknown serialisable type: " + std::to_string( serialisable_type ) );
-	}
-}
-
 ParsedUpdate parseUpdateBytes( const std::vector< char >& compressed_data )
 {
-	const auto root = decompressToJson( compressed_data );
-	return parseUpdateJson( root );
+	auto data = decompress( compressed_data );
+	const auto length = data.size();
+	data.resize( length + simdjson::SIMDJSON_PADDING );
+	// Each scan lane owns its parser. No string views escape the typed conversion.
+	thread_local simdjson::dom::parser parser;
+	const auto root = parser.parse( data.data(), length, false ).value();
+	const auto type = integer( root.at( 0 ).value() );
+	const auto info = root.at( 2 ).value();
+	switch ( type )
+	{
+		case SERIALISABLE_TYPE_DEFINITIONS_UPDATE:
+			return parseDefinitionsUpdate( info );
+		case SERIALISABLE_TYPE_CONTENT_UPDATE:
+			return parseContentUpdate( info );
+		case SERIALISABLE_TYPE_METADATA:
+			data.resize( length );
+			return parseMetadataUpdate( parseJson( data )[ 2 ] );
+		default:
+			throw std::runtime_error( "Unknown serialisable type: " + std::to_string( type ) );
+	}
 }
 
 ParsedUpdate parseUpdateFile( const std::filesystem::path& path )

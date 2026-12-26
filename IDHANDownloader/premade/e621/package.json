@@ -3,5 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "idhanParser": "index.ts"
+  "idhanParser": "index.ts",
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "scripts": {
+    "generate:api": "openapi-ts",
+    "prebuild": "npm run generate:api",
+    "build": "tsc"
+  }
 }

@@ -5,15 +5,12 @@ export const urlClasses = [
 		id: "twitter",
 		version: 1,
 		hosts: ["x.com", "twitter.com"],
-		sortQueryParameters: true,
 		url_patterns: [
 			{
 				name: "Status page",
 				type: "post",
 				patterns: [
-					// status ID, e.g. https://x.com/example/status/123.
 					{pathname: "/:user/status/:id(\\d+)"},
-					// Media, e.g. https://x.com/example/status/123/photo/1.
 					{pathname: "/:user/status/:id(\\d+)/:rest*"},
 				]
 			}
@@ -23,13 +20,12 @@ export const urlClasses = [
 		id: "twitter-media",
 		version: 1,
 		hosts: ["pbs.twimg.com", "video.twimg.com"],
-		sortQueryParameters: true,
 		requestRate: {requests: 1, seconds: 2},
 		url_patterns: [
 			{
 				name: "Media",
 				type: "file",
-				// "format" and "name" select the encoding and size, e.g. https://pbs.twimg.com/media/ID?format=jpg&name=orig.
+				// The query selects image format and size.
 				keepQuery: true,
 				patterns: [
 					{hostname: "pbs.twimg.com", pathname: "/media/:name"},

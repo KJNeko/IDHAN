@@ -28,6 +28,11 @@ struct MethodEndpoint
 using Get = MethodEndpoint< proxygen::HTTPMethod::GET >;
 using Post = MethodEndpoint< proxygen::HTTPMethod::POST >;
 
+struct WebSocketEndpoint
+{
+	AnnotationText path;
+};
+
 consteval bool isEndpointAnnotation( const std::meta::info annotation )
 {
 	const auto type { std::meta::dealias( std::meta::remove_cvref( std::meta::type_of( annotation ) ) ) };
@@ -36,6 +41,11 @@ consteval bool isEndpointAnnotation( const std::meta::info annotation )
 	if ( type == std::meta::dealias( ^^Get ) ) return true;
 
 	return type == std::meta::dealias( ^^Post );
+}
+
+consteval bool isWebSocketEndpointAnnotation( const std::meta::info annotation )
+{
+	return std::meta::dealias( std::meta::remove_cvref( std::meta::type_of( annotation ) ) ) == ^^WebSocketEndpoint;
 }
 
 consteval bool isAnnotationSpecialization( const std::meta::info annotation, const std::meta::info annotation_template )

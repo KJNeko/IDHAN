@@ -1,7 +1,6 @@
 #include "JSValueHandle.hpp"
 
 #include <cassert>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -28,10 +27,6 @@ class JSStringBuffer
 
 	[[nodiscard]] const char* get() const { return m_buffer; }
 };
-
-JSValueHandle::JSValueHandle( const std::shared_ptr< IDHANJSRuntime >& runtime ) :
-  JSValueHandle( runtime->sharedContext() )
-{}
 
 JSValueHandle::JSValueHandle( const std::shared_ptr< IDHANJSRuntime >& runtime, const JSValue value ) :
   JSValueHandle( runtime->sharedContext(), value )
@@ -67,11 +62,6 @@ JSValueHandle& JSValueHandle::operator=( JSValueHandle&& other ) noexcept
 	m_context = std::move( other.m_context );
 	m_value = other.release();
 	return *this;
-}
-
-bool JSValueHandle::isBool() const
-{
-	return JS_IsBool( m_value );
 }
 
 bool JSValueHandle::isException() const

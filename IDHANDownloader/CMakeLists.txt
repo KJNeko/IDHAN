@@ -22,33 +22,3 @@ target_include_directories(IDHANDownloader SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/de
 # including direct filesystem and process access, which parser scripts must not have.
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ParserAssets.cmake)
-
-if (BUILD_IDHAN_QUICKJS_TESTER)
-	AddFGLExecutable(IDHANQuickJSTester ${CMAKE_CURRENT_SOURCE_DIR}/quickjs-tester)
-	target_link_libraries(IDHANQuickJSTester PRIVATE IDHANDownloader Folly::folly_executors_serial_executor Folly::folly_coro_sleep spdlog::spdlog)
-	add_custom_target(IDHANQuickJSTesterAssets
-			COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:IDHANQuickJSTester>"
-			COMMAND ${CMAKE_COMMAND} -E copy_if_different
-			"${CMAKE_CURRENT_SOURCE_DIR}/quickjs-tester/test.js"
-			"$<TARGET_FILE_DIR:IDHANQuickJSTester>/test.js"
-			VERBATIM)
-	add_dependencies(IDHANQuickJSTester IDHANQuickJSTesterAssets)
-endif ()
-
-if (BUILD_IDHAN_DOWNLOADER_TESTER)
-	AddFGLExecutable(IDHANDownloaderScriptTester ${CMAKE_CURRENT_SOURCE_DIR}/tester)
-	target_compile_definitions(IDHANDownloaderScriptTester PRIVATE IDHAN_DOWNLOADER_PARSER_DIR="${IDHAN_DOWNLOADER_PARSER_DIR}")
-	target_link_libraries(IDHANDownloaderScriptTester PRIVATE IDHANDownloader IDHAN IDHANRuntime
-			Folly::folly_executors_serial_executor spdlog::spdlog)
-	add_custom_target(IDHANDownloaderScriptTesterSecrets
-			COMMAND ${CMAKE_COMMAND}
-			"-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/secrets.json"
-			"-DDESTINATION=$<TARGET_FILE_DIR:IDHANDownloaderScriptTester>/secrets.json"
-			-P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageTesterSecrets.cmake"
-			VERBATIM)
-	add_dependencies(IDHANDownloaderScriptTester IDHANDownloaderAssets IDHANDownloaderScriptTesterSecrets)
-endif ()
-
-if (IDHAN_DOWNLOADER_BUILD_TESTS)
-	add_subdirectory(tests)
-endif ()

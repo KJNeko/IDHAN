@@ -44,11 +44,7 @@ std::expected< Argument, ParseError > decodeRequestArgument( RequestContext& con
 	else
 	{
 		using T = typename Traits::Value;
-		auto parameters_e { RequestParameters::parseQuery( context.message().getQueryStringAsStringPiece() ) };
-		if ( !parameters_e.has_value() ) return std::unexpected( std::move( parameters_e.error() ) );
-
-		const auto& parameters { parameters_e.value() };
-		auto value_e { decodeParameters< T >( parameters ) };
+		auto value_e { decodeParameters< T >( context.parameters() ) };
 		if ( !value_e.has_value() ) return std::unexpected( std::move( value_e.error() ) );
 
 		return Argument { std::move( value_e.value() ) };

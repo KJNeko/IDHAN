@@ -44,8 +44,24 @@ static constexpr Option
 static constexpr Option
 	force_start { "force_start", "Forces IDHAN to start even if it thinks it shouldn't", "on/off", "false", "true" };
 
+static constexpr Option db_maintenance_before_launch {
+	"db-maintenance-before-launch",
+	"Run database-wide VACUUM and ANALYZE before migrations",
+	"on/off",
+	"false",
+	"true"
+};
+
 static constexpr auto options { std::to_array< Option >(
-	{ log_level, pg_user, pg_host, use_stdout, pg_schema, pg_extension_schema, config_location, force_start } ) };
+	{ log_level,
+	  pg_user,
+	  pg_host,
+	  use_stdout,
+	  pg_schema,
+	  pg_extension_schema,
+	  config_location,
+	  force_start,
+	  db_maintenance_before_launch } ) };
 
 void applyCLISettings(
 	const std::string_view group,
@@ -149,6 +165,13 @@ int main( int argc, char** argv )
 
 	parser.process( argc, argv );
 
+	const auto maintenance { config::parseBool( parser.value( db_maintenance_before_launch ) ) };
+	if ( !maintenance )
+	{
+		spdlog::error( "Expected on or off for --db-maintenance-before-launch" );
+		return EXIT_FAILURE;
+	}
+
 	if ( parser.isSet( config_location ) )
 	{
 		const std::filesystem::path location { parser.value( config_location ) };
@@ -173,6 +196,7 @@ int main( int argc, char** argv )
 
 	idhan::ConnectionArguments arguments {};
 	arguments.log_level = level;
+	arguments.db_maintenance_before_launch = *maintenance;
 
 	if ( arguments.schema != idhan::db::DEFAULT_SCHEMA ) spdlog::info( "Using database schema: {}", arguments.schema );
 

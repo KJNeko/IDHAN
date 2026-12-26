@@ -1,7 +1,6 @@
 export {};
 
-// QuickJS receives this global from IDHAN before evaluating a parser module.
-// These declarations describe the injected API; they emit no JavaScript.
+// IDHAN injects URLPattern into QuickJS.
 declare global {
 	interface URLPatternInit {
 		baseURL?: string;

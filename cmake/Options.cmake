@@ -13,8 +13,6 @@ if (IDHAN_DOWNLOADER_BUFFER_KB LESS 16)
 endif ()
 math(EXPR IDHAN_DOWNLOAD_BUFFER_BYTES "${IDHAN_DOWNLOADER_BUFFER_KB} * 1024")
 
-option(IDHAN_DOWNLOADER_BUILD_TESTS "Build the downloader GoogleTest suites" OFF)
-
 option(BUILD_IDHAN_TESTS "Builds the GoogleTest C++ suites" OFF)
 
 option(BUILD_IDHAN_CLIENT "Builds the shared library for the IDHANClient" ON)
@@ -31,8 +29,6 @@ option(IDHAN_ENABLE_TRACE "Enable trace log level" ${IDHAN_TRACE_DEFAULT})
 
 option(BUILD_IDHAN_TOOLS "Builds all tools" ON)
 option(BUILD_HYDRUS_IMPORTER "Builds the hydrus importer" ON)
-option(BUILD_IDHAN_DOWNLOADER_TESTER "Builds the downloader script testing program" OFF)
-option(BUILD_IDHAN_QUICKJS_TESTER "Builds the standalone QuickJS feature testing program" OFF)
 
 function(idhan_require_option DEPENDENT DEPENDENCY)
 	if (${DEPENDENT} AND NOT ${DEPENDENCY})
@@ -52,8 +48,6 @@ while (IDHAN_OPTIONS_CHANGED)
 	idhan_require_option(BUILD_IDHAN_DOCS BUILD_IDHAN_SERVER)
 	idhan_require_option(BUILD_IDHAN_SERVER BUILD_IDHAN_HTTP)
 	idhan_require_option(BUILD_IDHAN_SERVER BUILD_IDHAN_DOWNLOADER)
-	idhan_require_option(BUILD_IDHAN_DOWNLOADER_TESTER BUILD_IDHAN_DOWNLOADER)
-	idhan_require_option(BUILD_IDHAN_QUICKJS_TESTER BUILD_IDHAN_DOWNLOADER)
 	idhan_require_option(BUILD_HYDRUS_IMPORTER BUILD_IDHAN_CLIENT)
 	idhan_require_option(BUILD_IDHAN_TOOLS BUILD_IDHAN_CLIENT)
 endwhile ()

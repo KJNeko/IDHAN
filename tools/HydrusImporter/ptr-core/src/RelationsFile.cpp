@@ -1,17 +1,12 @@
 #include "ptr/flatten/RelationsFile.hpp"
 
-#include <zlib.h>
-
 #include <algorithm>
-#include <cstring>
 #include <format>
 #include <fstream>
+#include <ranges>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
-
-#include "ptr/flatten/CollapseChain.hpp"
 
 namespace idhan::hydrus::ptr
 {
@@ -23,18 +18,6 @@ void appendPod( std::vector< std::byte >& out, const T& value )
 	out.insert( out.end(), bytes, bytes + sizeof( T ) );
 }
 
-template < typename T >
-T takePod( const std::vector< std::byte >& body, std::size_t& offset, const char* const what )
-{
-	if ( offset + sizeof( T ) > body.size() )
-		throw std::runtime_error( std::format( "Relations file truncated while reading {}", what ) );
-
-	T value {};
-	std::memcpy( &value, body.data() + offset, sizeof( T ) );
-	offset += sizeof( T );
-	return value;
-}
-
 bool relationLess( const RelationEvent& x, const RelationEvent& y )
 {
 	if ( x.a != y.a ) return x.a < y.a;
@@ -43,85 +26,70 @@ bool relationLess( const RelationEvent& x, const RelationEvent& y )
 	return x.op < y.op;
 }
 
-
-std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events )
+std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events, RelationKind kind )
 {
 	std::ranges::sort( events, relationLess );
 
 	std::vector< CollapsedRelation > out;
 
-	std::size_t start { 0 };
-	while ( start < events.size() )
+	const auto sameSource = []( const auto& x, const auto& y ) { return x.a == y.a; };
+	const auto sameTarget = []( const auto& x, const auto& y ) { return x.b == y.b; };
+	for ( const auto source : events | std::views::chunk_by( sameSource ) )
 	{
-		std::size_t end { start };
-		while ( end < events.size() && events[ end ].a == events[ start ].a && events[ end ].b == events[ start ].b )
-			++end;
+		// Replacing an alias retires the old target even if the replacement is later deleted.
+		// Keep removals for every retired pair so existing domains can be updated too.
+		std::uint16_t latest_add {};
+		if ( kind == RelationKind::Alias )
+			for ( const auto& event : source )
+				if ( static_cast< EventOp >( event.op ) == EventOp::Add )
+					latest_add = std::max( latest_add, event.update_index );
 
-		std::vector< MappingEvent > chain;
-		chain.reserve( end - start );
-		for ( std::size_t i = start; i < end; ++i )
-			chain
-				.push_back( MappingEvent { events[ i ].a, events[ i ].b, events[ i ].update_index, events[ i ].op, 0 } );
-
-		if ( const auto collapsed = collapseChain( chain ); collapsed.has_value() )
-			out.push_back( CollapsedRelation { events[ start ].a, events[ start ].b, collapsed->op } );
-
-		start = end;
+		const auto first = out.size();
+		for ( const auto pair : source | std::views::chunk_by( sameTarget ) )
+		{
+			// Delete sorts last for a pair at the same update index.
+			const auto& last = pair.back();
+			auto op = static_cast< EventOp >( last.op );
+			if ( kind == RelationKind::Alias && op == EventOp::Add )
+			{
+				if ( last.update_index < latest_add )
+					op = EventOp::Delete;
+				else
+				{
+					// For simultaneous adds retain the highest target ID, as in the prior batch order.
+					for ( auto i = first; i < out.size(); ++i ) out[ i ].op = EventOp::Delete;
+				}
+			}
+			out.push_back( { last.a, last.b, op } );
+		}
 	}
 
 	return out;
 }
 
-RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
-                                       const std::vector< CollapsedRelation >& parents,
-                                       const std::vector< CollapsedRelation >& siblings,
+RelationsFileStats writeRelationsFile(
+	const std::filesystem::path& path,
+	const std::vector< CollapsedRelation >& parents,
+	const std::vector< CollapsedRelation >& siblings,
 	const TagLookup& lookup,
-	TagUsageSet* const usage )
+	TagUsageSet& usage )
 {
 	RelationsFileStats stats {};
 
-	std::vector< std::uint32_t > distinct;
-	for ( const auto* const list : { &parents, &siblings } )
-	{
-		for ( const auto& relation : *list )
-		{
-			distinct.push_back( relation.a );
-			distinct.push_back( relation.b );
-		}
-	}
-	std::ranges::sort( distinct );
-	distinct.erase( std::ranges::unique( distinct ).begin(), distinct.end() );
-
-	std::vector< ChunkStringEntry > strings;
-	std::unordered_map< std::uint32_t, std::uint32_t > id_to_index;
-	strings.reserve( distinct.size() );
-	id_to_index.reserve( distinct.size() );
-
-	for ( const auto tag_id : distinct )
-	{
-		const auto text = lookup( tag_id );
-		if ( !text.has_value() ) continue;
-
-		id_to_index.emplace( tag_id, static_cast< std::uint32_t >( strings.size() ) );
-		strings.push_back( ChunkStringEntry { tag_id, std::string( *text ) } );
-
-		if ( usage != nullptr ) usage->mark( tag_id );
-	}
-
 	const auto encode = [ & ]( const std::vector< CollapsedRelation >& list, std::uint64_t& counter )
 	{
-		std::vector< RelationRecord > out;
+		std::vector< CollapsedRelation > out;
 		out.reserve( list.size() );
 		for ( const auto& relation : list )
 		{
-			const auto a = id_to_index.find( relation.a );
-			const auto b = id_to_index.find( relation.b );
-			if ( a == id_to_index.end() || b == id_to_index.end() )
+			if ( !lookup( relation.a ) || !lookup( relation.b ) )
 			{
 				++stats.missing_definitions;
 				continue;
 			}
-			out.push_back( RelationRecord { a->second, b->second, relation.op } );
+			usage.mark( relation.a );
+			usage.mark( relation.b );
+			out.push_back( relation );
 			++counter;
 		}
 		return out;
@@ -132,14 +100,6 @@ RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
 
 	std::vector< std::byte > body;
 
-	for ( const auto& entry : strings )
-	{
-		appendPod( body, entry.ptr_tag_id );
-		appendPod( body, static_cast< std::uint32_t >( entry.tag.size() ) );
-		const auto* const bytes = reinterpret_cast< const std::byte* >( entry.tag.data() );
-		body.insert( body.end(), bytes, bytes + entry.tag.size() );
-	}
-
 	appendPod( body, static_cast< std::uint32_t >( encoded_parents.size() ) );
 	appendPod( body, static_cast< std::uint32_t >( encoded_siblings.size() ) );
 
@@ -147,30 +107,20 @@ RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
 	{
 		for ( const auto& record : *list )
 		{
-			appendPod( body, record.a_index );
-			appendPod( body, record.b_index );
+			appendPod( body, record.a );
+			appendPod( body, record.b );
 			appendPod( body, static_cast< std::uint8_t >( record.op ) );
 		}
 	}
 
-	uLongf bound = ::compressBound( static_cast< uLong >( body.size() ) );
-	std::vector< std::byte > compressed( bound == 0 ? 1 : bound );
-	if ( ::compress2(
-			 reinterpret_cast< Bytef* >( compressed.data() ),
-			 &bound,
-			 reinterpret_cast< const Bytef* >( body.data() ),
-			 static_cast< uLong >( body.size() ),
-			 Z_DEFAULT_COMPRESSION )
-	     != Z_OK )
-		throw std::runtime_error( "zlib compress2 failed while writing the relations file" );
-	compressed.resize( bound );
+	const auto compressed = compressPayload( body );
 
 	ChunkHeader header {};
 	header.magic = RELATIONS_MAGIC;
 	header.version = CHUNK_FORMAT_VERSION;
 	header.body_size = body.size();
 	header.record_count = static_cast< std::uint32_t >( encoded_parents.size() + encoded_siblings.size() );
-	header.string_count = static_cast< std::uint32_t >( strings.size() );
+	header.tag_capacity = usage.capacity();
 
 	std::ofstream file { path, std::ios::binary | std::ios::trunc };
 	if ( !file ) throw std::runtime_error( std::format( "Failed to open {} for writing", path.string() ) );
@@ -178,6 +128,7 @@ RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
 	file.write( reinterpret_cast< const char* >( &header ), sizeof( header ) );
 	file.write(
 		reinterpret_cast< const char* >( compressed.data() ), static_cast< std::streamsize >( compressed.size() ) );
+	file.close();
 	if ( !file ) throw std::runtime_error( std::format( "Failed to write {}", path.string() ) );
 
 	return stats;

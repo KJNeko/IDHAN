@@ -19,7 +19,13 @@ struct CollapsedRelation
 	EventOp op;
 };
 
-std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events );
+enum class RelationKind
+{
+	Parent,
+	Alias
+};
+
+std::vector< CollapsedRelation > collapseRelations( std::vector< RelationEvent > events, RelationKind kind );
 
 struct RelationsFileStats
 {
@@ -28,24 +34,19 @@ struct RelationsFileStats
 	std::uint64_t missing_definitions { 0 };
 };
 
-struct RelationRecord
-{
-	std::uint32_t a_index { 0 };
-	std::uint32_t b_index { 0 };
-	EventOp op { EventOp::Add };
-};
-
 struct RelationsFile
 {
-	std::vector< ChunkStringEntry > strings {};
-	std::vector< RelationRecord > parents {};
-	std::vector< RelationRecord > siblings {};
+	std::vector< CollapsedRelation > parents {};
+	std::vector< CollapsedRelation > siblings {};
 };
 
-RelationsFileStats writeRelationsFile( const std::filesystem::path& path,
-                                       const std::vector< CollapsedRelation >& parents,
-                                       const std::vector< CollapsedRelation >& siblings,
+RelationsFile readRelationsFile( const std::filesystem::path& path );
+
+RelationsFileStats writeRelationsFile(
+	const std::filesystem::path& path,
+	const std::vector< CollapsedRelation >& parents,
+	const std::vector< CollapsedRelation >& siblings,
 	const TagLookup& lookup,
-	TagUsageSet* usage = nullptr );
+	TagUsageSet& usage );
 
 } // namespace idhan::hydrus::ptr

@@ -11,7 +11,6 @@
 
 #include "IDHANTypes.hpp"
 #include "SearchFetch.hpp"
-#include "core/search/SearchStats.hpp"
 #include "core/search/SearchTypes.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
@@ -82,8 +81,7 @@ class SearchQuery
 	{
 		DontCare = 0,
 		HasTags,
-		NoTags,
-		HasCount
+		NoTags
 	} m_has_tags_search { TagCountSearchType::DontCare };
 
 	enum class ArchiveSearchType
@@ -198,9 +196,6 @@ class SearchQuery
 	std::vector< TagID > m_negative_tags {};
 	std::vector< NamespaceID > m_namespace_ids {};
 
-	std::unordered_map< TagID, std::string > m_tag_names {};
-	std::unordered_map< NamespaceID, std::string > m_namespace_names {};
-
 	struct WildcardGroup
 	{
 		std::vector< TagID > tag_ids {};
@@ -210,14 +205,10 @@ class SearchQuery
 	std::vector< WildcardGroup > m_positive_wildcards {};
 	std::vector< WildcardGroup > m_negative_wildcards {};
 
-	[[nodiscard]] static std::string wildcardLabel( char sign, const WildcardGroup& group, std::size_t index );
-
 	HydrusDisplayType m_display_mode { HydrusDisplayType::DEFAULT };
-	bool m_include_deleted { false };
+	bool m_include_deleted { true };
 
 	[[nodiscard]] std::optional< std::size_t > effectiveLimit() const;
-
-	std::shared_ptr< idhan::search::SearchStats > m_stats {};
 
 	[[nodiscard]] runtime::Task< std::expected< std::unordered_map< std::string, TagID >, http::Response > >
 		resolveTags( db::DBContext& db, std::vector< std::string > tags );
@@ -226,18 +217,11 @@ class SearchQuery
 
 	SearchQuery() = default;
 
-	[[nodiscard]] runtime::Task< idhan::search::Set > evaluate(
-		db::DBContext& db,
-		std::vector< TagDomainID > tag_domain_ids,
-		bool want_hashes );
-
 	[[nodiscard]] runtime::Task< SearchResults > query(
 		db::DBContext& db,
 		std::vector< TagDomainID > tag_domain_ids,
 		bool return_ids = true,
 		bool return_hashes = false );
-
-	[[nodiscard]] const std::shared_ptr< idhan::search::SearchStats >& stats() const noexcept { return m_stats; }
 
 	void setSortType( SortType type );
 
@@ -263,15 +247,14 @@ class SearchQuery
 	static constexpr std::string_view wildcard_tag_query {
 		//language=postgresql
 		R"SQL(
-			SELECT
-			    tag_id
-			FROM tags
-			WHERE tag_text LIKE fold_tag_text ($1)
+			SELECT input.ord, tags.tag_id
+			FROM unnest($1::text[]) WITH ORDINALITY AS input(pattern, ord)
+			JOIN tags ON tags.tag_text LIKE fold_tag_text(input.pattern)
 		)SQL"
 	};
 
-	void addPositiveWildcard( std::vector< TagID > tag_ids, std::string pattern = {} );
-	void addNegativeWildcard( std::vector< TagID > tag_ids, std::string pattern = {} );
+	void addPositiveWildcard( std::vector< TagID > tag_ids, std::string pattern );
+	void addNegativeWildcard( std::vector< TagID > tag_ids, std::string pattern );
 
 	void addPositiveTags( std::vector< TagID > tag_ids );
 	void addNegativeTags( std::vector< TagID > tag_ids );

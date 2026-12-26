@@ -1,6 +1,5 @@
 import type {ParameterDefinitions} from "./url-class.js";
 
-/** Declared by the author; the decorated accessor must have the matching type and initializer. */
 export type OptionDefinition =
 	{
 		readonly description: string
@@ -31,7 +30,6 @@ export type OptionMetadata = OptionDefinition & {
 };
 
 export interface GeneratorMetadata {
-	/** Stable operation ID referenced by URL classes. */
 	readonly id: string;
 	readonly method: string;
 	readonly parameters: ParameterDefinitions;
@@ -39,12 +37,11 @@ export interface GeneratorMetadata {
 }
 
 export interface DiscoveryInput {
-	/** Original absolute URL that no ordinary URL-class pattern accepted. */
 	readonly url: string;
 }
 
 export interface DiscoveryResult {
-	/** Origin to associate with the hook's URL class before retrying the original URL. */
+	/** The host associates this origin with the discovered URL class. */
 	readonly origin: string;
 }
 
@@ -53,13 +50,13 @@ export interface DiscoveryMetadata {
 	readonly method: string;
 }
 
-/** Server-managed refresh-token exchange. Credentials are read from the exact configured hostname. */
+/** Credentials must match the exact configured hostname. */
 export interface OAuthMetadata {
 	readonly tokenUrl: string;
 	readonly credentialsHost: string;
 	readonly defaultClientId?: string;
 	readonly defaultClientSecret?: string;
-	/** Public, plain-text instructions for configuring this provider's credentials. */
+	/** Public plain text. */
 	readonly setupInstructions?: string;
 	readonly headers?: Readonly<Record<string, string>>;
 	readonly tokenParameters?: Readonly<Record<string, string>>;
@@ -81,11 +78,6 @@ export interface OAuthMetadata {
 	};
 }
 
-/**
- * @parser publishes this object as the default-exported class's static `metadata` property.
- * QuickJS reads module.default.metadata and JSON-serializes that object for IDHAN.
- * Discovery requires module evaluation but never constructs a parser or a Session.
- */
 export interface ParserMetadata {
 	readonly formatVersion: 1;
 	readonly sdkVersion: string;
@@ -93,22 +85,20 @@ export interface ParserMetadata {
 	readonly version: number;
 	readonly options: readonly OptionMetadata[];
 	readonly handlers: readonly GeneratorMetadata[];
-	/** Invoked for unrecognized URLs before automatic file inspection, not as generators. */
 	readonly discoveries: readonly DiscoveryMetadata[];
-	/** These cookies apply to the session's current host. */
 	readonly cookies?: readonly {
 		readonly name: string;
 		readonly value: string
 	}[];
 	readonly sensitiveQuery?: readonly string[];
-	/** With <parser id>.oauth enabled, the server supplies access_token before starting work. */
+	/** When enabled, the server supplies access_token before dispatch. */
 	readonly oauth?: OAuthMetadata;
 }
 
 export interface GeneratorInput<Params> {
-	/** Absolute origin, including scheme and any non-default port. */
+	/** Origin including scheme and port. */
 	domain: string;
 	params: Params;
-	/** Absent for a direct generator invocation from a client UI. */
+	/** Absent for direct generator calls. */
 	url?: string;
 }

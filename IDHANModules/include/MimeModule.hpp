@@ -23,7 +23,7 @@ class FGL_EXPORT MimeModuleI : public ModuleBase
 
 	[[nodiscard]] virtual std::expected< MimeID, ModuleError > parseMime( ModuleCallData& data ) = 0;
 
-	ModuleType type() override;
+	ModuleType type() final;
 };
 
 } // namespace idhan

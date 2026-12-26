@@ -1,7 +1,5 @@
 #include "ParserSession.hpp"
 
-#include <folly/String.h>
-#include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/Sleep.h>
 
 #include <algorithm>
@@ -20,15 +18,12 @@
 #include "idhan/downloader/IDHANJSRuntime.hpp"
 #include "idhan/downloader/ParserRegistry.hpp"
 #include "idhan/downloader/bindings/conversions/convertFromNative.hpp"
-#include "idhan/downloader/bindings/fetch/ReadableStream.hpp"
 #include "idhan/downloader/bindings/fetch/fetch.hpp"
 #include "idhan/downloader/bindings/file/Blob.hpp"
 #include "idhan/downloader/bindings/file/ImportableFile.hpp"
-#include "idhan/downloader/bindings/promise/completePromise.hpp"
 #include "idhan/downloader/bindings/promise/startPromise.hpp"
 #include "idhan/downloader/bindings/reflect/BindingHandle.hpp"
-#include "idhan/downloader/bindings/reflect/readOption.hpp"
-#include "idhan/io/IOUring.hpp"
+#include "idhan/downloader/bindings/url/URL.hpp"
 
 namespace idhan::downloader
 {
@@ -40,53 +35,41 @@ static std::shared_ptr< network::NetworkContext > networkOf( const std::shared_p
 	return js::IDHANJSRuntime::fromContext( context.get() )->networkContext();
 }
 
-static JSValue convertFromNative( JSContext* ctx, TextResponse&& result )
-{
-	const auto context { js::IDHANJSRuntime::fromContext( ctx )->sharedContext() };
-	const auto object { js::requireJS( js::JSObject::create( context ) ) };
-	const auto headers { js::requireJS( js::JSObject::create( context ) ) };
-	for ( const auto& [ name, value ] : result.response.headers )
-	{
-		std::string key { name };
-		folly::toLowerAscii( key );
-		js::requireJS( headers.defineProperty( key.c_str(), stringValue( context, value ) ) );
-	}
-
-	js::requireJS( object.defineProperty( "headers", headers ) );
-	js::requireJS(
-		object.defineProperty( "status", js::JSValueHandle { context, JS_NewInt64( ctx, result.response.status ) } ) );
-	js::requireJS( object.defineProperty( "url", stringValue( context, result.response.url ) ) );
-	js::requireJS( object.defineProperty( "body", stringValue( context, result.text ) ) );
-	return object.dupValue();
-}
-
 static JSValue convertFromNative( JSContext* ctx, ImportOutcome&& outcome )
 {
 	js::JSValueHandle object { ctx, JS_NewObject( ctx ) };
 	if ( object.isException() ) return object.release();
+
 
 	const int defined {
 		JS_DefinePropertyValueStr( ctx, object.get(), "existing", JS_NewBool( ctx, outcome.existing ), JS_PROP_C_W_E )
 	};
 	if ( defined < 0 ) return JS_EXCEPTION;
 
+
 	return object.release();
 }
 
-static std::expected< std::optional< std::string >, js::JSException > optionalStringProperty(
-	const char* name,
-	const js::JSValueHandle& value )
+static std::optional< std::string > urlText( const js::JSValueHandle& value )
 {
-	if ( value.isUndefined() ) return std::nullopt;
+	if ( value.isString() ) return js::requireJS( value.toString() );
 
-	if ( !value.isString() ) throw std::invalid_argument { std::string { "Expected a string property " } + name };
 
-	return value.toString();
+	if ( const auto* url = js::bindingHandle< ::URL >( value.get() ) ) return std::string { url->m_instance->href() };
+
+
+	return std::nullopt;
 }
 
-static std::optional< std::string > stringProperty( const js::JSObject& object, const char* name )
+static std::optional< std::string > urlProperty( const js::JSObject& object, const char* name )
 {
-	return js::requireJS( js::readOption( object, name, optionalStringProperty, name ) );
+	const auto value { js::requireJS( object.getProperty( name ) ) };
+	auto url { urlText( value ) };
+	if ( !url && !value.isUndefined() )
+		throw std::invalid_argument { std::format( "Expected a URL property {}", name ) };
+
+
+	return url;
 }
 
 static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile(
@@ -99,9 +82,16 @@ static folly::coro::Task< std::shared_ptr< js::ImportableFile > > downloadToFile
 
 ParserSession::ParserSession( std::shared_ptr< ParserSite > site, ada::url_aggregator url ) :
   m_site( std::move( site ) ),
-  m_url( std::move( url ) ),
-  m_is_subscription( m_site->host()->isSubscription() )
+  m_url( std::move( url ) )
 {}
+
+UnavailableSignal ParserSession::unavailable( std::string reason ) const
+{
+	if ( reason.empty() ) throw std::invalid_argument { "An unavailable item requires a reason" };
+
+
+	return { std::move( reason ) };
+}
 
 static std::string parserUrlSpelling(
 	const std::string_view url,
@@ -109,6 +99,7 @@ static std::string parserUrlSpelling(
 	const std::string_view field )
 {
 	if ( tryParseHttpUrl( url ) ) return std::string { url };
+
 
 	return std::string { parseHttpUrl( url, &base, field ).get_href() };
 }
@@ -119,46 +110,17 @@ network::NetworkContext::Request ParserSession::requestFor(
 	const js::JSValueHandle& headers ) const
 {
 	network::NetworkContext::Request request { .url = parserUrlSpelling( url, m_url, "parser request URL" ) };
-	if ( referer ) addHeader( request, "Referer", std::move( *referer ) );
-
 	js::requireJS( js::fetch::appendHeaders( request, headers ) );
+	if ( referer )
+	{
+		if ( request.hasHeader( "Referer" ) ) throw std::invalid_argument { "Multiple Referer headers" };
+		addHeader( request, "Referer", std::move( *referer ) );
+	}
+
+
 	m_site->authorize( request );
 	request.progress = m_site->host()->progressObserver();
 	return request;
-}
-
-network::NetworkContext::Request ParserSession::requestFor( const js::JSObject& options ) const
-{
-	const auto url { stringProperty( options, "url" ) };
-	if ( !url ) throw std::invalid_argument { "A request requires a url" };
-
-	auto referer { stringProperty( options, "referer" ) };
-	const auto headers { js::requireJS( options.getProperty( "headers" ) ) };
-	return requestFor( *url, std::move( referer ), headers );
-}
-
-js::JSValueHandle ParserSession::request( js::JSValueHandle options ) const
-{
-	const auto object { objectOf( std::move( options ) ) };
-	const auto& context { object.context() };
-	const bool allow_errors { js::requireJS( object.getProperty( "allowHttpErrors" ) ).toBool() };
-	auto request { requestFor( object ) };
-	request.preserve_user_agent = js::requireJS( object.getProperty( "preserveUserAgent" ) ).toBool();
-	auto task { requestText( networkOf( context ), std::move( request ), allow_errors ) };
-	return js::startPromise( context, std::move( task ) );
-}
-
-js::JSValueHandle ParserSession::fetch( js::JSValueHandle input, std::optional< js::JSValueHandle > init ) const
-{
-	const auto& context { input.context() };
-	auto request_e { js::fetch::fetchRequest( input, init ) };
-	if ( !request_e.has_value() )
-		return js::completePromise( context, std::unexpected { std::move( request_e.error() ) } );
-
-	auto& request { *request_e };
-	request.url = parseHttpUrl( request.url, &m_url, "parser fetch URL" ).get_href();
-	m_site->authorize( request );
-	return js::fetch::startFetch( context, std::move( request ) );
 }
 
 folly::coro::Task<> ParserSession::delay( const std::int64_t milliseconds ) const
@@ -171,23 +133,28 @@ static void requireDomainTags( const Json::Value& tags )
 {
 	if ( tags.isNull() ) return;
 
+
 	if ( !tags.isObject() ) throw std::invalid_argument { "Tags must be an object of string arrays keyed by domain" };
+
 
 	for ( const auto& domain : tags.getMemberNames() )
 	{
 		if ( domain.empty() ) throw std::invalid_argument { "A tag domain must not be empty" };
 
-		if ( domain.find( '\0' ) != std::string::npos )
-			throw std::invalid_argument { "A tag domain contains a NUL byte" };
+
+		if ( domain.contains( '\0' ) ) throw std::invalid_argument { "A tag domain contains a NUL byte" };
+
 
 		const auto& values { tags[ domain ] };
 		if ( !values.isArray() ) throw std::invalid_argument { "Tags for domain " + domain + " must be an array" };
+
 
 		for ( const auto& tag : values )
 		{
 			if ( !tag.isString() ) throw std::invalid_argument { "Tags for domain " + domain + " must be strings" };
 
-			if ( tag.asString().find( '\0' ) != std::string::npos )
+
+			if ( tag.asString().contains( '\0' ) )
 				throw std::invalid_argument { "A tag for domain " + domain + " contains a NUL byte" };
 		}
 	}
@@ -198,13 +165,44 @@ static void requireText( const Json::Value& value, const std::string_view field 
 	if ( !value.isString() || value.asString().empty() )
 		throw std::invalid_argument { std::format( "{} must be a non-empty string", field ) };
 
+
 	if ( value.asString().contains( '\0' ) )
 		throw std::invalid_argument { std::format( "{} contains a NUL byte", field ) };
+}
+
+static void requireAnnotations( const Json::Value& annotations )
+{
+	if ( annotations.isNull() ) return;
+
+
+	if ( !annotations.isArray() ) throw std::invalid_argument { "annotations must be an array" };
+
+
+	for ( const auto& annotation : annotations )
+	{
+		if ( !annotation.isObject() ) throw std::invalid_argument { "An annotation must be an object" };
+
+
+		for ( const auto* field : { "top_left_x", "top_left_y", "width", "height" } )
+		{
+			if ( !annotation[ field ].isInt() )
+				throw std::invalid_argument { std::format( "An annotation's {} must be a 32-bit integer", field ) };
+		}
+
+
+		const auto& text { annotation[ "text" ] };
+		if ( !text.isString() ) throw std::invalid_argument { "An annotation's text must be a string" };
+
+
+		if ( text.asString().contains( '\0' ) )
+			throw std::invalid_argument { "An annotation's text contains a NUL byte" };
+	}
 }
 
 static Json::Value recommendedSubscriptions( const Json::Value& recommendations, const ParserSite& site )
 {
 	if ( !recommendations.isArray() ) throw std::invalid_argument { "recommendedSubscriptions must be an array" };
+
 
 	const std::string origin { site.origin().get_origin() };
 	Json::Value resolved { Json::arrayValue };
@@ -213,12 +211,15 @@ static Json::Value recommendedSubscriptions( const Json::Value& recommendations,
 		if ( !recommendation.isObject() )
 			throw std::invalid_argument { "A recommended subscription must be an object" };
 
+
 		const auto& generator { recommendation[ "generator" ] };
 		requireText( generator, "A recommended subscription's generator" );
+
 
 		const auto& params { recommendation[ "params" ] };
 		if ( !params.isObject() )
 			throw std::invalid_argument { "A recommended subscription's params must be an object" };
+
 
 		Json::Value parameters { Json::objectValue };
 		for ( const auto& name : params.getMemberNames() )
@@ -237,10 +238,12 @@ static Json::Value recommendedSubscriptions( const Json::Value& recommendations,
 				};
 		}
 
+
 		Json::Value entry { Json::objectValue };
 		entry[ "generator" ] = generatorKey( site.parser(), generator.asString() );
 		entry[ "origin" ] = origin;
 		entry[ "params" ] = std::move( parameters );
+
 
 		const auto& label { recommendation[ "label" ] };
 		if ( !label.isNull() )
@@ -249,8 +252,10 @@ static Json::Value recommendedSubscriptions( const Json::Value& recommendations,
 			entry[ "label" ] = label;
 		}
 
+
 		resolved.append( std::move( entry ) );
 	}
+
 
 	return resolved;
 }
@@ -258,24 +263,44 @@ static Json::Value recommendedSubscriptions( const Json::Value& recommendations,
 js::JSValueHandle ParserSession::queueFollow( js::JSValueHandle options ) const
 {
 	const auto context { options.context() };
-	std::optional< std::string > url;
+	auto url { urlText( options ) };
 	Json::Value tags;
-	if ( options.isString() )
-		url = js::requireJS( options.toString() );
-	else
+	if ( !url )
 	{
 		const auto object { objectOf( std::move( options ) ) };
-		url = stringProperty( object, "url" );
+		url = urlProperty( object, "url" );
 		tags = jsonFromJS( js::requireJS( object.getProperty( "tags" ) ) );
 	}
 
+
 	if ( !url ) throw std::invalid_argument { "A follow requires a url" };
+
 
 	requireDomainTags( tags );
 	auto target { parserUrlSpelling( *url, m_url, "queueFollow URL" ) };
 	const auto& host { m_site->host() };
 	auto task { host->follow( std::move( target ), std::move( tags ) ) };
 	return js::startPromise( context, std::move( task ), host );
+}
+
+DeadSubscriptionSignal SessionSubscription::dead( std::string reason ) const
+{
+	if ( reason.empty() ) throw std::invalid_argument { "A dead subscription requires a reason" };
+	return { std::move( reason ) };
+}
+
+js::JSValueHandle SessionSubscription::setCheckpoint( const js::JSObject& receiver, js::JSValueHandle checkpoint ) const
+{
+	if ( !checkpoint.isObject() || js::requireJS( checkpoint.isArray() ) )
+		throw std::invalid_argument { "The checkpoint must be a JSON object" };
+
+
+	const auto json { js::requireJS( checkpoint.stringifyJson() ) };
+	if ( json.isUndefined() ) throw std::invalid_argument { "The checkpoint must be JSON serializable" };
+
+
+	auto task { m_host->setSubscriptionCheckpoint( js::requireJS( json.toString() ) ) };
+	return js::startPromise( receiver.context(), std::move( task ), m_host );
 }
 
 js::JSValueHandle ParserSession::seenUrl( const js::JSObject& receiver, std::string url ) const
@@ -306,16 +331,33 @@ js::JSValueHandle ParserSession::downloadFile(
 	return js::startPromise( context, std::move( task ) );
 }
 
-static folly::coro::Task< std::shared_ptr< QueuedImport > > submitUrlImport(
-	std::shared_ptr< network::NetworkContext > network,
-	std::shared_ptr< ParserHost > host,
-	UrlImport job )
+UrlImport ParserSession::urlImport( js::JSValueHandle file, std::string name, Json::Value metadata ) const
 {
-	if ( auto queued { co_await host->queueUrlImport( job ) } ) co_return queued;
+	UrlImport job { {}, std::move( name ), std::move( metadata ) };
+	if ( const auto url { urlText( file ) } )
+	{
+		job.request = requestFor( *url, std::nullopt );
+		return job;
+	}
 
-	const auto& cancellation { co_await folly::coro::co_current_cancellation_token };
-	co_await importUrl( std::move( network ), std::move( host ), std::move( job ), cancellation );
-	co_return QueuedImport::settled( { .state = ImportState::completed } );
+
+	const auto options { objectOf( std::move( file ) ) };
+	auto referer { urlProperty( options, "referer" ) };
+	const auto option { js::requireJS( options.getProperty( "refererRequired" ) ) };
+	const bool required { option.isUndefined() ? referer.has_value() : option.toBool() };
+	if ( required && !referer ) throw std::invalid_argument { "refererRequired needs a referer URL" };
+
+
+	const auto url { urlProperty( options, "url" ) };
+	if ( !url ) throw std::invalid_argument { "A request requires a url" };
+
+
+	const auto headers { js::requireJS( options.getProperty( "headers" ) ) };
+	job.request = requestFor( *url, referer, headers );
+	if ( required ) job.required_referer = std::move( referer );
+
+
+	return job;
 }
 
 js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValueHandle metadata ) const
@@ -324,13 +366,18 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 	auto description { jsonFromJS( metadata ) };
 	if ( !description.isObject() ) throw std::invalid_argument { "Import metadata must be an object" };
 
+
 	requireDomainTags( std::as_const( description )[ "tags" ] );
+	requireAnnotations( std::as_const( description )[ "annotations" ] );
 	if ( const auto& recommended { std::as_const( description )[ "recommendedSubscriptions" ] }; !recommended.isNull() )
 		description[ "recommendedSubscriptions" ] = recommendedSubscriptions( recommended, *m_site );
+
 
 	const auto& filename { description[ "filename" ] };
 	std::string name { filename.isString() ? filename.asString() : "" };
 	const auto& host { m_site->host() };
+
+
 	std::shared_ptr< js::Blob > blob;
 	if ( const auto* blob_handle = js::bindingHandle< js::Blob >( file.get() ) )
 	{
@@ -341,17 +388,19 @@ js::JSValueHandle ParserSession::importFile( js::JSValueHandle file, js::JSValue
 		const auto& source { file_handle->m_instance };
 		if ( !filename.isString() ) name = source->name();
 
+
 		blob = source->finish();
 	}
 	else
 	{
-		auto request { file.isString() ? requestFor( js::requireJS( file.toString() ), std::nullopt ) :
-		                                 requestFor( objectOf( std::move( file ) ) ) };
-		auto task { submitUrlImport(
-			networkOf( context ), host, { std::move( request ), std::move( name ), std::move( description ) } ) };
+		auto job { urlImport( std::move( file ), std::move( name ), std::move( description ) ) };
+		auto task { host->queueUrlImport( std::move( job ) ) };
 		return js::startPromise( context, std::move( task ), host );
 	}
+
+
 	if ( !blob ) throw std::invalid_argument { "The file has no contents" };
+
 
 	auto task {
 		importChecked( host, ParserImport { std::move( blob ), std::move( name ), std::move( description ) } )

@@ -2,6 +2,7 @@
 
 #include <QtConcurrentRun>
 
+#include "TagIdCache.hpp"
 #include "hydrus_constants.hpp"
 #include "sqlitehelper/Query.hpp"
 #include "sqlitehelper/Transaction.hpp"
@@ -99,7 +100,7 @@ std::unordered_map< HashID, RecordID > HydrusImporter::mapHydrusRecords( std::ve
 	for ( const auto& hash : hashes_map | std::views::values ) hashes.emplace_back( hash );
 
 	auto& client { idhan::IDHANClient::instance() };
-	auto created_records { client.createRecords( hashes ) };
+	auto created_records { resolveRecords( client, hashes ) };
 
 	created_records.waitForFinished();
 

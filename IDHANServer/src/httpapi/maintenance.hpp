@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -20,6 +21,61 @@ class DBContext;
 
 namespace idhan::httpapi
 {
+
+struct CacheStatsQuery
+{
+	http::possiblyMissing< bool > include_thumbnail_size;
+};
+
+struct LookupCacheStats
+{
+	std::string display_name;
+	bool enabled;
+	std::size_t entries;
+	std::size_t used_bytes;
+	std::size_t capacity_bytes;
+	std::optional< std::size_t > allocated_bytes;
+	std::uint64_t hits;
+	std::uint64_t misses;
+	std::optional< double > hit_rate;
+	std::uint64_t insertions;
+	std::uint64_t evictions;
+};
+
+struct ThumbnailCacheStats
+{
+	bool writes_enabled;
+	std::vector< std::size_t > cacheable_sizes;
+	std::optional< std::size_t > entries;
+	std::optional< std::uint64_t > used_bytes;
+	std::uint64_t hits;
+	std::uint64_t misses;
+	std::optional< double > hit_rate;
+	std::uint64_t writes;
+};
+
+struct CacheStatsResponse
+{
+	std::map< std::string, LookupCacheStats > caches;
+	ThumbnailCacheStats thumbnails;
+};
+
+// clang-format off
+[[= http::Get{"/stats/cache"}]]
+[[= http::Summary{"Read server cache statistics"}]]
+[[= http::Description{"Counters cover this server process. Hit rates are fractions from 0 to 1, or null before the first lookup. ID sets report live ID bytes and allocated storage. Other lookup caches estimate used bytes and return null for allocated_bytes. Set include_thumbnail_size=true to scan disk for thumbnail entries and bytes."}]]
+[[= http::Group{"Maintenance"}]]
+[[= http::Output< http::ErrorResponse >{500}]]
+http::HTTPTask< http::JsonResult< CacheStatsResponse > > cacheStats( http::Query< CacheStatsQuery > query );
+// clang-format on
+
+// clang-format off
+[[= http::Get{"/stats/cache.html"}]]
+[[= http::Summary{"View cache usage and hit rates"}]]
+[[= http::Group{"Maintenance"}]]
+[[= http::Output< http::ErrorResponse >{500}]]
+http::HTTPTask< http::EncodedResult< std::string, "text/html" > > cacheStatsPage( http::Query< CacheStatsQuery > query );
+// clang-format on
 
 struct ParseMimeQuery
 {

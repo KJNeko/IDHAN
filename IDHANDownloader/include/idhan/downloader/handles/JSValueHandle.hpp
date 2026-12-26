@@ -41,7 +41,6 @@ class JSValueHandle
 
 	explicit JSValueHandle( std::shared_ptr< JSContext > context );
 	JSValueHandle( std::shared_ptr< JSContext > context, JSValue value );
-	explicit JSValueHandle( const std::shared_ptr< IDHANJSRuntime >& runtime );
 	JSValueHandle( const std::shared_ptr< IDHANJSRuntime >& runtime, JSValue value );
 	JSValueHandle( JSContext* context, JSValue value );
 	~JSValueHandle();
@@ -56,7 +55,6 @@ class JSValueHandle
 	[[nodiscard]] JSValue dupValue() const;
 	[[nodiscard]] JSValue release() noexcept;
 
-	[[nodiscard]] bool isBool() const;
 	[[nodiscard]] bool isException() const;
 	[[nodiscard]] bool isUndefined() const;
 	[[nodiscard]] bool isNull() const;

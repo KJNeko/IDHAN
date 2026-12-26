@@ -26,7 +26,8 @@
 #include "apiVersion.hpp"
 #include "db/downloaderCookies.hpp"
 #include "db/fileInfo.hpp"
-#include "db/urlTypes.hpp"
+#include "db/records.hpp"
+#include "helpers.hpp"
 #include "hyapi/constants/header-names.hpp"
 #include "hyapi/constants/hydrus_version.hpp"
 #include "hyapi/services/Services.hpp"
@@ -35,6 +36,7 @@
 #include "hydrus/HydrusConstants_gen.hpp"
 #include "idhan/SHA256.hpp"
 #include "idhan/db/DBContext.hpp"
+#include "idhan/downloader/HttpUrl.hpp"
 #include "idhan/downloader/ParserRegistry.hpp"
 #include "idhan/downloader/bindings/fetch/HttpSyntax.hpp"
 #include "jsonBody.hpp"
@@ -43,7 +45,6 @@
 #include "search/SearchQuery.hpp"
 #include "tags.hpp"
 #include "thumbnail.hpp"
-#include "urls/UrlDomain.hpp"
 #include "urls/UrlNormalization.hpp"
 
 namespace idhan::httpapi
@@ -549,6 +550,8 @@ static http::HTTPTask< http::Response > searchFiles(
 	simdjson::dom::array hashes {};
 	if ( json[ "hashes" ].get( hashes ) == simdjson::SUCCESS )
 	{
+		std::vector< SHA256 > parsed;
+		parsed.reserve( hashes.size() );
 		for ( const simdjson::dom::element entry : hashes )
 		{
 			std::string_view entry_hash {};
@@ -556,11 +559,12 @@ static http::HTTPTask< http::Response > searchFiles(
 				co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
 			const auto sha256 { SHA256::fromHex( entry_hash ) };
 			if ( !sha256 ) co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
-			const auto record_id { co_await findRecord( *sha256, db ) };
-			if ( !record_id ) co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
-			records.emplace_back( *record_id );
+			parsed.push_back( *sha256 );
 		}
-		co_return records;
+
+		auto ids { co_await db::recordsForHashes( parsed, db ) };
+		if ( !ids ) co_return std::unexpected( http::Response::error( 400, "Invalid SHA256" ) );
+		co_return std::move( *ids );
 	}
 
 	std::int64_t record_id_value {};
@@ -588,57 +592,6 @@ static http::HTTPTask< http::Response > searchFiles(
 			400, "Unable to extract record ids: None of the expected hydrus `files` json members were identified" ) );
 }
 
-[[nodiscard]] static http::HTTPTask< std::expected< UrlID, http::Response > > findOrCreateHydrusUrl(
-	db::DBContext& db,
-	const std::string& url )
-{
-	db::DBBindings find_bindings {};
-	find_bindings.bind( url );
-	const auto existing {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    url_id
-					FROM urls
-					WHERE url = $1
-				)SQL",
-					 std::move( find_bindings ) )
-				 .rows< UrlID >()
-	};
-	if ( !existing.empty() ) co_return std::get< 0 >( existing.row( 0 ) );
-
-	db::DBBindings insert_bindings {};
-	insert_bindings.bind( url );
-	insert_bindings.bind( helpers::extractDomain( url ) );
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					WITH domain AS (
-					    INSERT INTO url_domains (url_domain)
-					    VALUES ($2)
-					    ON CONFLICT (url_domain) DO SELECT
-					    RETURNING url_domain_id
-					)
-					INSERT INTO urls (url, url_domain_id)
-					SELECT $1, url_domain_id FROM domain
-					ON CONFLICT (url) DO SELECT
-					RETURNING url_id
-				)SQL",
-				std::move( insert_bindings ) )
-			.rows< UrlID >()
-	};
-
-	if ( rows.empty() )
-		co_return std::unexpected(
-			http::Response::error( 500, std::format( "Was unable to create or find url {}", url ) ) );
-
-	co_return std::get< 0 >( rows.row( 0 ) );
-}
-
 static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::RequestContext context )
 {
 	auto body_e { readValidatedJsonBody( context ) };
@@ -657,7 +610,8 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 
 	auto records_e { co_await extractRecordIDsFromFilesJson( db, root ) };
 	if ( !records_e ) co_return std::move( records_e.error() );
-	const auto& records { *records_e };
+	auto& records { *records_e };
+	deduplicateIds( records );
 
 	std::vector< std::string > urls_to_add {};
 	std::vector< std::string > urls_to_delete {};
@@ -710,32 +664,7 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 		co_return http::Response::error( helpers::httpStatus( error ), error.message );
 	}
 
-	const auto& normalized_add { normalized_add_e.value() };
-	for ( const auto& [ url, type ] : normalized_add )
-	{
-		auto url_id_e { co_await findOrCreateHydrusUrl( db, url ) };
-		if ( !url_id_e ) co_return std::move( url_id_e.error() );
-
-		for ( const auto record_id : records )
-		{
-			db::DBBindings bindings {};
-			bindings.bind( record_id );
-			bindings.bind( *url_id_e );
-			co_await db
-				.query(
-					//language=postgresql
-					R"SQL(
-						INSERT INTO url_mappings (record_id, url_id)
-						    VALUES ($1, $2)
-						ON CONFLICT
-						    DO NOTHING
-					)SQL",
-					std::move( bindings ) )
-				.result();
-		}
-	}
-
-	co_await db::applyUrlTypes( db, normalized_add );
+	co_await mapRecordUrls( db, records, *normalized_add_e );
 
 	auto& delete_spellings { delete_spellings_e.value() };
 	if ( !delete_spellings.empty() )
@@ -750,7 +679,7 @@ static http::HTTPTask< http::Response > associateUrl( db::DBContext& db, http::R
 					DELETE FROM url_mappings m USING urls u
 					WHERE u.url = ANY ($1::text[])
 					    AND m.url_id = u.url_id
-					    AND m.record_id = ANY ($2::integer[])
+					    AND m.record_id = ANY ($2::bigint[])
 				)SQL",
 				std::move( bindings ) )
 			.result();
@@ -786,14 +715,17 @@ static http::HTTPTask< http::JsonResult< HydrusUrlFilesResponse > > getUrlFiles(
 	auto canonical { canonicalRequestUrl( url, helpers::urlClassRegistry() ) };
 	if ( !canonical ) co_return std::move( canonical.error() );
 
-	const auto hashes {
-		co_await db::storedRecordHashesForUrls( db, helpers::urlSpellings( std::string_view { url } ) )
-	};
+	const auto statuses { co_await db::fileStatusesForUrls( db, helpers::urlSpellings( std::string_view { url } ) ) };
 	HydrusUrlFilesResponse response { .normalised_url = std::move( *canonical ), .url_file_statuses = {} };
-	for ( const auto& hash : hashes )
+	response.url_file_statuses.reserve( statuses.size() );
+	for ( const auto& [ hash, deleted ] : statuses )
 	{
-		// Hydrus status 2 means the file is already imported.
-		response.url_file_statuses.push_back( { 2, hash.hex(), "Already in the database" } );
+		if ( deleted )
+			response.url_file_statuses.push_back(
+				{ hydrus::gen_constants::STATUS_DELETED, hash.hex(), "Previously deleted" } );
+		else
+			response.url_file_statuses.push_back(
+				{ hydrus::gen_constants::STATUS_SUCCESSFUL_BUT_REDUNDANT, hash.hex(), "Already in the database" } );
 	}
 	co_return http::JsonResponse< HydrusUrlFilesResponse > { std::move( response ) };
 }
@@ -893,6 +825,27 @@ static http::HTTPTask< http::JsonResult< HydrusAddedUrlResponse > > addUrl( http
 	co_return http::JsonResponse< HydrusAddedUrlResponse > { { "URL queued for download", std::move( *canonical ) } };
 }
 
+static std::optional< ParserInfo > importableUrl( const std::string& url, ParserRegistry& registry )
+{
+	if ( !downloadServiceAvailable() ) return std::nullopt;
+
+	const auto parsed { downloader::tryParseHttpUrl( url ) };
+	if ( !parsed ) return std::nullopt;
+
+	auto match { registry.tryParseUrl( *parsed ) };
+	if ( !match ) return std::nullopt;
+
+	const auto& generator { match->match.generator };
+	if ( generator )
+	{
+		if ( !match->registered || !match->registered->manifest.findHandler( *generator ) ) return std::nullopt;
+	}
+	else if ( match->match.identity.type != downloader::URLType::file )
+		return std::nullopt;
+
+	return match;
+}
+
 static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQuery > parameters )
 {
 	if ( !parameters.value.url ) co_return http::Response::error( 400, "Must provide url parameter" );
@@ -902,13 +855,8 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 	auto canonical { canonicalRequestUrl( url, registry ) };
 	if ( !canonical ) co_return std::move( canonical.error() );
 
-	std::optional< ParserInfo > match;
-	if ( registry )
-	{
-		match = registry->tryParseUrl( url );
-		if ( !match && *canonical != url ) match = registry->tryParseUrl( *canonical );
-	}
-
+	// Hydrus Companion uses url_type alone to decide whether a URL is recognized.
+	const auto match { registry ? importableUrl( url, *registry ) : std::nullopt };
 	const auto type { match ? match->match.identity.type : downloader::URLType::unknown };
 	auto hydrus_type { static_cast< std::uint64_t >( hydrus::gen_constants::URL_TYPE_UNKNOWN ) };
 	std::string_view type_name { "unknown url" };
@@ -930,15 +878,12 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 			break;
 	}
 
-	const bool can_parse { match && match->registered };
-	const std::string_view match_name { match ? std::string_view { match->match.url_class } : "unknown url" };
-	const std::string_view cannot_parse_reason {
-		match ? "no parser registered for this URL class" : "unknown url class"
-	};
+	const bool can_parse { match && match->match.generator.has_value() };
+	const std::string_view match_name { match ? std::string_view { match->match.identity.url_class } : "unknown url" };
 
 	simdjson::builder::string_builder builder;
 	builder.start_object();
-	builder.append_key_value( "request_url", url );
+	builder.append_key_value( "request_url", match ? match->match.identity.normalized : url );
 	builder.append_comma();
 	builder.append_key_value( "normalised_url", *canonical );
 	builder.append_comma();
@@ -949,8 +894,12 @@ static http::HTTPTask< http::Response > getUrlInfo( http::Query< HydrusUrlInfoQu
 	builder.append_key_value( "match_name", match_name );
 	builder.append_comma();
 	builder.append_key_value( "can_parse", can_parse );
-	builder.append_comma();
-	builder.append_key_value( "cannot_parse_reason", can_parse ? std::string_view {} : cannot_parse_reason );
+	if ( !can_parse )
+	{
+		const std::string_view reason { match ? "direct file url" : "unknown url class" };
+		builder.append_comma();
+		builder.append_key_value( "cannot_parse_reason", reason );
+	}
 	co_return hyResponse( builder );
 }
 

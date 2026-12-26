@@ -28,6 +28,6 @@ class FGL_EXPORT MetadataModuleI : public ModuleBase
 
 	[[nodiscard]] virtual std::expected< MetadataInfo, ModuleError > parseFile( ModuleCallData& data ) = 0;
 
-	ModuleType type() override;
+	ModuleType type() final;
 };
 } // namespace idhan

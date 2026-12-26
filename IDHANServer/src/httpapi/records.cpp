@@ -3,17 +3,19 @@
 #include <folly/coro/Collect.h>
 #include <folly/io/IOBuf.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <format>
-#include <limits>
+#include <ranges>
 #include <simdjson.h>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "apiAuth.hpp"
+#include "caching/recordCaches.hpp"
 #include "db/records.hpp"
 #include "db/urlTypes.hpp"
-#include "idhan/io/IOUring.hpp"
 #include "filesystem/recordFilePath.hpp"
 #include "helpers.hpp"
 #include "idValidation.hpp"
@@ -21,6 +23,7 @@
 #include "idhan/db/DBContext.hpp"
 #include "idhan/db/DBTransaction.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
+#include "idhan/io/IOUring.hpp"
 #include "jsonBody.hpp"
 #include "logging/log.hpp"
 #include "recordValidator.hpp"
@@ -87,12 +90,21 @@ static runtime::Task< std::vector< RecordID > > massCreateRecord(
 			.query(
 				//language=postgresql
 				R"SQL(
-					INSERT INTO records (sha256)
-					SELECT DISTINCT input.sha256
-					FROM UNNEST($1) AS input (sha256)
-					ORDER BY input.sha256
-					ON CONFLICT (sha256) DO SELECT
-					RETURNING record_id, sha256
+					WITH requested AS (
+					    SELECT DISTINCT sha256 FROM unnest($1) AS input(sha256)
+					), existing AS (
+					    SELECT record_id, sha256 FROM records JOIN requested USING (sha256)
+					), saved AS (
+					    INSERT INTO records (sha256)
+					    SELECT sha256 FROM requested
+					    WHERE NOT EXISTS (SELECT 1 FROM existing WHERE existing.sha256 = requested.sha256)
+					    ORDER BY sha256
+					    ON CONFLICT (sha256) DO UPDATE SET record_id = records.record_id
+					    RETURNING record_id, sha256
+					)
+					SELECT record_id, sha256 FROM existing
+					UNION ALL
+					SELECT record_id, sha256 FROM saved
 				)SQL",
 				std::move( bindings ) )
 			.rows< RecordID, std::span< const std::byte > >()
@@ -111,149 +123,89 @@ static runtime::Task< std::vector< RecordID > > massCreateRecord(
 		record_ids.push_back( it->second );
 	}
 
+	caching::recordExistsCache().insertAll( record_ids );
 	co_return record_ids;
 }
 
-struct TagPair
-{
-	std::optional< TagID > tag_id {};
-	std::variant< NamespaceID, std::string > tag_namespace {};
-	std::string tag_subtag {};
-};
-
-[[nodiscard]] static std::expected< TagPair, http::Response > parseTagPair( const simdjson::dom::element item )
-{
-	if ( item.is_object() )
-	{
-		std::int64_t namespace_int {};
-		std::string_view namespace_string {}, subtag {};
-
-		if ( item[ "subtag" ].get( subtag ) != simdjson::SUCCESS )
-			return std::unexpected( http::Response::error( 400, "Invalid tag subtag: Subtag was not a string" ) );
-
-		TagPair pair {};
-		pair.tag_subtag = subtag;
-
-		if ( item[ "namespace" ].get( namespace_int ) == simdjson::SUCCESS )
-		{
-			auto id { positiveId< NamespaceID >( namespace_int, "namespace" ) };
-			if ( !id ) return std::unexpected( std::move( id.error() ) );
-
-			pair.tag_namespace = *id;
-		}
-		else if ( item[ "namespace" ].get( namespace_string ) == simdjson::SUCCESS )
-			pair.tag_namespace = std::string { namespace_string };
-		else
-			return std::unexpected(
-				http::Response::error( 400, "Invalid tag namespace: Namespace was neither numeric nor string" ) );
-
-		return pair;
-	}
-
-	std::int64_t tag_id {};
-	if ( item.get_int64().get( tag_id ) == simdjson::SUCCESS )
-	{
-		if ( tag_id <= 0 || tag_id > std::numeric_limits< TagID >::max() )
-			return std::unexpected(
-				http::Response::error( 400, std::format( "Invalid tag id {}: out of range", tag_id ) ) );
-
-		TagPair pair {};
-		pair.tag_id = static_cast< TagID >( tag_id );
-		return pair;
-	}
-
-	std::string_view text {};
-	if ( item.get_string().get( text ) == simdjson::SUCCESS )
-	{
-		const auto [ tag_namespace, tag_subtag ] { splitTag( std::string { text } ) };
-		TagPair pair {};
-		pair.tag_namespace = tag_namespace;
-		pair.tag_subtag = tag_subtag;
-		return pair;
-	}
-
-	return std::unexpected( http::Response::error( 400, "Invalid type format for json" ) );
-}
-
-[[nodiscard]] static std::expected< std::vector< TagPair >, http::Response > parseTagPairs(
-	const simdjson::dom::array array )
-{
-	std::vector< TagPair > tags {};
-	tags.reserve( array.size() );
-
-	for ( const simdjson::dom::element item : array )
-	{
-		auto pair { parseTagPair( item ) };
-		if ( !pair ) return std::unexpected( std::move( pair.error() ) );
-		tags.push_back( std::move( *pair ) );
-	}
-
-	return tags;
-}
-
-static runtime::Task< std::expected< std::vector< TagID >, http::Response > > resolveTagPairIds(
-	const std::vector< TagPair >& pairs,
+// Keep one ID per input until the caller has separated the records.
+static runtime::Task< std::expected< std::vector< TagID >, http::Response > > resolveRecordTags(
+	std::span< std::vector< RecordTagInput > > sets,
 	db::DBContext& db )
 {
-	std::vector< TagID > ids( pairs.size(), INVALID_TAG_ID );
+	std::size_t count {};
+	for ( const auto& set : sets ) count += set.size();
 
-	std::vector< std::pair< std::string, std::string > > string_pairs {};
-	std::vector< std::size_t > string_indices {};
-	std::vector< std::size_t > namespace_id_indices {};
+	std::vector< TagID > ids;
+	ids.reserve( count );
 
-	for ( std::size_t i = 0; i < pairs.size(); ++i )
+	std::vector< std::pair< std::string, std::string > > string_pairs;
+	std::vector< std::size_t > string_indices;
+
+	std::vector< runtime::Task< std::expected< TagID, http::Response > > > tasks;
+	std::unordered_map< std::string, std::size_t > task_indices;
+	std::vector< std::pair< std::size_t, std::size_t > > task_positions;
+
+	for ( auto& tag : sets | std::views::join )
 	{
-		const auto& pair { pairs[ i ] };
-
-		if ( pair.tag_id )
-			ids[ i ] = *pair.tag_id;
-		else if ( std::holds_alternative< std::string >( pair.tag_namespace ) )
+		if ( const auto* id = std::get_if< TagID >( &tag ) )
 		{
-			string_indices.push_back( i );
-			string_pairs.emplace_back( std::get< std::string >( pair.tag_namespace ), pair.tag_subtag );
+			if ( *id <= 0 ) co_return std::unexpected( http::Response::error( 400, "Tag IDs must be positive" ) );
+
+			ids.push_back( *id );
+			continue;
 		}
-		else
-			namespace_id_indices.push_back( i );
+
+		const auto index { ids.size() };
+		ids.push_back( INVALID_TAG_ID );
+
+		if ( const auto* text = std::get_if< std::string >( &tag ) )
+		{
+			string_indices.push_back( index );
+			string_pairs.push_back( splitTag( *text ) );
+			continue;
+		}
+
+		auto& [ tag_namespace, subtag ] = std::get< RecordTagObject >( tag );
+		if ( auto* name = std::get_if< std::string >( &tag_namespace ) )
+		{
+			string_indices.push_back( index );
+			string_pairs.emplace_back( std::move( *name ), std::move( subtag ) );
+			continue;
+		}
+
+		const auto ns { std::get< NamespaceID >( tag_namespace ) };
+		if ( ns <= 0 ) co_return std::unexpected( http::Response::error( 400, "Namespace IDs must be positive" ) );
+
+		const auto [ task, inserted ] { task_indices.try_emplace( tag_cache::key( ns, subtag ), tasks.size() ) };
+		if ( inserted ) tasks.push_back( createTag( ns, std::move( subtag ), db ) );
+		task_positions.emplace_back( index, task->second );
 	}
 
 	if ( !string_pairs.empty() )
 	{
-		auto batch_ids { co_await createTagsFromPairs( string_pairs, db ) };
+		auto batch_ids { co_await createTagsFromPairs( std::move( string_pairs ), db ) };
 		if ( !batch_ids ) co_return std::unexpected( std::move( batch_ids.error() ) );
 
 		for ( std::size_t k = 0; k < string_indices.size(); ++k ) ids[ string_indices[ k ] ] = ( *batch_ids )[ k ];
 	}
 
-	if ( !namespace_id_indices.empty() )
+	if ( !tasks.empty() )
 	{
-		std::vector< runtime::Task< std::expected< TagID, http::Response > > > tasks {};
-		tasks.reserve( namespace_id_indices.size() );
-		for ( const auto index : namespace_id_indices )
-			tasks.push_back(
-				createTag( std::get< NamespaceID >( pairs[ index ].tag_namespace ), pairs[ index ].tag_subtag, db ) );
-
 		auto results { co_await folly::coro::collectAllRange( std::move( tasks ) ) };
-
-		for ( std::size_t k = 0; k < namespace_id_indices.size(); ++k )
+		for ( const auto& [ index, task ] : task_positions )
 		{
-			if ( !results[ k ] ) co_return std::unexpected( std::move( results[ k ].error() ) );
-			ids[ namespace_id_indices[ k ] ] = *results[ k ];
+			auto& result { results[ task ] };
+			if ( !result ) co_return std::unexpected( std::move( result.error() ) );
+			if ( *result <= 0 )
+				co_return std::unexpected(
+					http::Response::error(
+						400, std::format( "Tag ID was not valid. Must be tag_id > 0; Was {}", *result ) ) );
+
+			ids[ index ] = *result;
 		}
 	}
 
-	for ( const auto id : ids )
-		if ( id <= 0 )
-			co_return std::unexpected(
-				http::Response::error( 400, std::format( "Tag ID was not valid. Must be tag_id > 0; Was {}", id ) ) );
-
 	co_return ids;
-}
-
-static runtime::Task< std::expected< std::vector< TagID >, http::Response > > resolveOwnedTagPairIds(
-	std::vector< TagPair > pairs,
-	db::DBContext& db )
-{
-	co_return co_await resolveTagPairIds( pairs, db );
 }
 
 static runtime::Task<> removeTagMappings(
@@ -269,17 +221,16 @@ static runtime::Task<> removeTagMappings(
 	bindings.bind( tag_ids );
 	bindings.bind( tag_domain_id );
 
-	co_await db
-		.query(
-			//language=postgresql
-			R"SQL(
+	co_await db::writeTagMappings(
+		db,
+		//language=postgresql
+		R"SQL(
 				DELETE FROM tag_mappings
 				WHERE record_id = $1
 				    AND tag_id = ANY ($2)
 				    AND tag_domain_id = $3
 			)SQL",
-			std::move( bindings ) )
-		.result();
+		std::move( bindings ) );
 }
 
 static runtime::Task< std::expected< void, http::Response > > addTagsToRecord(
@@ -301,75 +252,108 @@ static runtime::Task< std::expected< void, http::Response > > addTagsToRecord(
 }
 
 static runtime::Task< std::expected< void, http::Response > > addTagsToRecords(
-	std::vector< RecordID > record_ids,
-	std::vector< TagID > tag_ids,
+	AddRecordTagsBody& request,
+	const std::vector< TagID >& shared_tags,
 	const TagDomainID tag_domain_id,
 	db::DBContext& db )
 {
-	if ( record_ids.empty() || tag_ids.empty() ) co_return {};
-
-	try
+	std::vector< TagID > resolved;
+	std::vector< std::span< const TagID > > per_record;
+	if ( request.sets )
 	{
-		db::DBBindings bindings {};
-		bindings.bind( record_ids );
-		bindings.bind( tag_ids );
-		bindings.bind( tag_domain_id );
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
-					SELECT record_id, tag_id, $3
-					FROM UNNEST($1) AS records (record_id)
-					CROSS JOIN UNNEST($2) AS tags (tag_id)
-					ON CONFLICT DO NOTHING
-				)SQL",
-				std::move( bindings ) )
-			.result();
-	}
-	catch ( const std::exception& e )
-	{
-		co_return std::unexpected( http::Response::error( 500, std::format( "Error adding tags: {}", e.what() ) ) );
-	}
-
-	co_return {};
-}
-
-static runtime::Task< std::expected< void, http::Response > > addTagSetsToRecords(
-	const std::vector< RecordID >& record_ids,
-	const std::vector< std::vector< TagID > >& tag_sets,
-	const TagDomainID tag_domain_id,
-	db::DBContext& db )
-{
-	std::vector< RecordID > flat_record_ids {};
-	std::vector< TagID > flat_tag_ids {};
-
-	for ( std::size_t i = 0; i < record_ids.size(); ++i )
-		for ( const auto tag_id : tag_sets[ i ] )
+		per_record.reserve( request.records.size() );
+		if ( const auto* sets = std::get_if< NumericTagSets >( &*request.sets ) )
 		{
-			flat_record_ids.push_back( record_ids[ i ] );
-			flat_tag_ids.push_back( tag_id );
+			for ( const auto& ids : *sets ) per_record.emplace_back( ids );
 		}
+		else
+		{
+			auto& mixed { std::get< MixedTagSets >( *request.sets ) };
+			auto ids { co_await resolveRecordTags( mixed, db ) };
+			if ( !ids ) co_return std::unexpected( std::move( ids.error() ) );
 
-	if ( flat_record_ids.empty() ) co_return {};
+			resolved = std::move( *ids );
+			std::span< const TagID > remaining { resolved };
+			for ( const auto& set : mixed )
+			{
+				per_record.push_back( remaining.first( set.size() ) );
+				remaining = remaining.subspan( set.size() );
+			}
+		}
+	}
+
+	std::vector< RecordID > record_ids;
+	if ( !shared_tags.empty() )
+		record_ids = request.records;
+	else
+	{
+		for ( const auto& [ record_id, tags ] : std::views::zip( request.records, per_record ) )
+		{
+			if ( !tags.empty() ) record_ids.push_back( record_id );
+		}
+	}
+
+	if ( record_ids.empty() ) co_return {};
+	deduplicateIds( record_ids );
 
 	try
 	{
+		db::DBBindings lookup {};
+		lookup.bind( record_ids );
+		lookup.bind( tag_domain_id );
+		const auto existing {
+			co_await db
+				.query(
+					//language=postgresql
+					R"SQL(
+						SELECT tag_id, record_id
+						FROM tag_mappings
+						WHERE record_id = ANY($1) AND tag_domain_id = $2
+					)SQL",
+					std::move( lookup ) )
+				.rows< TagID, RecordID >()
+		};
+
+		std::unordered_map< RecordID, std::unordered_set< TagID > > known_tags;
+		for ( const auto& [ tag_id, record_id ] : existing ) known_tags[ record_id ].insert( tag_id );
+
+		std::vector< RecordID > flat_record_ids;
+		std::vector< TagID > flat_tag_ids;
+		const auto append_missing = [ & ]( const RecordID record_id, std::span< const TagID > tags )
+		{
+			if ( tags.empty() ) return;
+
+			auto& known { known_tags[ record_id ] };
+			for ( const auto tag_id : tags )
+			{
+				// Include queued mappings so repeated records and overlapping sets are filtered too.
+				if ( !known.insert( tag_id ).second ) continue;
+
+				flat_record_ids.push_back( record_id );
+				flat_tag_ids.push_back( tag_id );
+			}
+		};
+
+		for ( const auto record_id : record_ids ) append_missing( record_id, shared_tags );
+		for ( const auto& [ record_id, tags ] : std::views::zip( request.records, per_record ) )
+			append_missing( record_id, tags );
+
+		if ( flat_tag_ids.empty() ) co_return {};
+
 		db::DBBindings bindings {};
 		bindings.bind( flat_record_ids );
 		bindings.bind( flat_tag_ids );
 		bindings.bind( tag_domain_id );
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
+		co_await db::writeTagMappings(
+			db,
+			//language=postgresql
+			R"SQL(
 					INSERT INTO tag_mappings (record_id, tag_id, tag_domain_id)
 					SELECT record_id, tag_id, $3
 					FROM UNNEST($1, $2) AS pairs (record_id, tag_id)
 					ON CONFLICT DO NOTHING
 				)SQL",
-				std::move( bindings ) )
-			.result();
+			std::move( bindings ) );
 	}
 	catch ( const std::exception& e )
 	{
@@ -388,11 +372,17 @@ static runtime::Task< std::expected< NoteID, http::Response > > findOrCreateNote
 			.query(
 				//language=postgresql
 				R"SQL(
-					INSERT INTO notes (note)
-					    VALUES ($1)
-					ON CONFLICT (note)
-					    DO SELECT
-					RETURNING note_id
+					WITH existing AS (
+					    SELECT note_id FROM notes WHERE note = $1
+					), saved AS (
+					    INSERT INTO notes (note)
+					    SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM existing)
+					    ON CONFLICT (note) DO UPDATE SET note_id = notes.note_id
+					    RETURNING note_id
+					)
+					SELECT note_id FROM existing
+					UNION ALL
+					SELECT note_id FROM saved
 				)SQL",
 				std::move( bindings ) )
 			.rows< NoteID >()
@@ -499,6 +489,44 @@ http::HTTPTask< http::JsonResult< std::vector< RecordNoteResponse > > > removeNo
 	co_return co_await recordNotesResponse( record_id, db );
 }
 
+http::HTTPTask< http::JsonResult< std::vector< RecordAnnotationResponse > > > getAnnotations(
+	db::DBContext& db,
+	http::RequestContext context )
+{
+	const auto record_id { *context.parameters().scalar< RecordID >( "record_id" ) };
+
+	db::DBBindings bindings {};
+	bindings.bind( record_id );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					SELECT
+					    url,
+					    top_left_x,
+					    top_left_y,
+					    width,
+					    height,
+					    text
+					FROM file_annotations
+					    LEFT JOIN urls USING (url_id)
+					WHERE record_id = $1
+					ORDER BY
+					    url_id, top_left_y, top_left_x
+				)SQL",
+				std::move( bindings ) )
+			.rows< std::optional< std::string >, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::string >()
+	};
+
+	std::vector< RecordAnnotationResponse > response;
+	response.reserve( rows.size() );
+	for ( const auto& [ post_url, x, y, width, height, text ] : rows )
+		response.push_back( { post_url, x, y, width, height, text } );
+
+	co_return http::JsonResponse< std::vector< RecordAnnotationResponse > > { std::move( response ) };
+}
+
 http::HTTPTask< http::JsonResult< std::vector< std::string > > > fetchUrls(
 	db::DBContext& db,
 	http::RequestContext context )
@@ -536,6 +564,15 @@ runtime::Task<> mapRecordUrls(
 	const RecordID record_id,
 	const std::vector< helpers::CanonicalUrl >& identified )
 {
+	const std::vector< RecordID > record_ids { record_id };
+	co_await mapRecordUrls( db, record_ids, identified );
+}
+
+runtime::Task<> mapRecordUrls(
+	db::DBContext& db,
+	const std::vector< RecordID >& record_ids,
+	const std::vector< helpers::CanonicalUrl >& identified )
+{
 	if ( identified.empty() ) co_return;
 
 	std::vector< std::string > urls {};
@@ -548,17 +585,62 @@ runtime::Task<> mapRecordUrls(
 		domains.push_back( idhan::helpers::extractDomain( url ) );
 	}
 
-	static constexpr char query[] {
-#embed "sql/insert_record_urls.sql" suffix(, )
-
-		'\0'
-	};
-
 	db::DBBindings bindings {};
 	bindings.bind( urls );
 	bindings.bind( domains );
-	bindings.bind( record_id );
-	co_await db.query( query, std::move( bindings ) ).result();
+	bindings.bind( record_ids );
+	co_await db
+		.query(
+			//language=postgresql
+			R"SQL(
+				-- $1: URLs; $2: matching domains; $3: records to map the URLs to.
+				-- Filter existing keys before each insert so repeated imports do not consume serial IDs.
+				WITH submitted AS (SELECT DISTINCT url, domain
+				                   FROM unnest($1, $2) AS pairs(url, domain)),
+				     requested_domains AS (SELECT DISTINCT domain AS url_domain
+				                           FROM submitted),
+				     existing_domains AS (SELECT url_domain_id, url_domain
+				                          FROM url_domains
+				                                   JOIN requested_domains USING (url_domain)),
+				     saved_domains AS (
+				         INSERT INTO url_domains (url_domain)
+				             SELECT url_domain
+				             FROM requested_domains
+				             WHERE NOT EXISTS (SELECT 1 FROM existing_domains e WHERE e.url_domain = requested_domains.url_domain)
+				             ORDER BY url_domain
+				             ON CONFLICT (url_domain) DO UPDATE SET url_domain_id = url_domains.url_domain_id
+				             RETURNING url_domain_id, url_domain),
+				     domains AS (SELECT url_domain_id, url_domain
+				                 FROM existing_domains
+				                 UNION ALL
+				                 SELECT url_domain_id, url_domain
+				                 FROM saved_domains),
+				     existing_urls AS (SELECT url_id, url
+				                       FROM urls
+				                                JOIN submitted USING (url)),
+				     saved_urls AS (
+				         INSERT INTO urls (url, url_domain_id)
+				             SELECT s.url, d.url_domain_id
+				             FROM submitted s
+				                      JOIN domains d ON d.url_domain = s.domain
+				             WHERE NOT EXISTS (SELECT 1 FROM existing_urls e WHERE e.url = s.url)
+				             ORDER BY s.url
+				             ON CONFLICT (url) DO UPDATE SET url_id = urls.url_id
+				             RETURNING url_id),
+				     resolved AS (SELECT url_id
+				                  FROM existing_urls
+				                  UNION ALL
+				                  SELECT url_id
+				                  FROM saved_urls)
+				INSERT
+				INTO url_mappings (url_id, record_id)
+				SELECT url_id, records.record_id
+				FROM resolved
+				         CROSS JOIN unnest($3::bigint[]) AS records(record_id)
+				ON CONFLICT DO NOTHING;
+			)SQL",
+			std::move( bindings ) )
+		.result();
 
 	co_await db::applyUrlTypes( db, identified );
 }
@@ -669,14 +751,23 @@ http::HTTPTask< std::variant< http::EmptyResponse< 200 >, http::Response > > rem
 	co_return http::EmptyResponse< 200 > {};
 }
 
-[[nodiscard]] static std::vector< RecordDomainTagsResponse > recordDomainTagGroups(
-	std::unordered_map< TagDomainID, std::vector< TagID > > domain_map )
+static http::HTTPTask< http::JsonResult< std::vector< RecordDomainTagsResponse > > > recordDomainTagGroups(
+	db::DBContext& db,
+	const RecordID record_id,
+	std::string sql )
 {
+	db::DBBindings bindings {};
+	bindings.bind( record_id );
+	const auto rows { co_await db.query( std::move( sql ), std::move( bindings ) ).rows< TagDomainID, TagID >() };
+
+	std::unordered_map< TagDomainID, std::vector< TagID > > domain_map;
+	for ( const auto& [ domain_id, tag_id ] : rows ) domain_map[ domain_id ].push_back( tag_id );
+
 	std::vector< RecordDomainTagsResponse > groups;
 	groups.reserve( domain_map.size() );
 	for ( auto& [ domain_id, tag_ids ] : domain_map ) groups.push_back( { domain_id, std::move( tag_ids ) } );
 
-	return groups;
+	co_return http::JsonResponse< std::vector< RecordDomainTagsResponse > > { std::move( groups ) };
 }
 
 http::HTTPTask< http::JsonResult< std::vector< RecordDomainTagsResponse > > > listTags(
@@ -684,30 +775,15 @@ http::HTTPTask< http::JsonResult< std::vector< RecordDomainTagsResponse > > > li
 	http::RequestContext context )
 {
 	const auto record_id { *context.parameters().scalar< RecordID >( "record_id" ) };
-
-	db::DBBindings bindings {};
-	bindings.bind( record_id );
-	const auto rows {
-		co_await db
-				 .query(
-					 //language=postgresql
-					 R"SQL(
-					SELECT
-					    tag_domain_id,
-					    tag_id
-					FROM tag_mappings
-					WHERE record_id = $1
-				)SQL",
-					 std::move( bindings ) )
-				 .rows< TagDomainID, TagID >()
-	};
-
-	std::unordered_map< TagDomainID, std::vector< TagID > > domain_map {};
-	for ( const auto& [ tag_domain_id, tag_id ] : rows ) domain_map[ tag_domain_id ].push_back( tag_id );
-
-	co_return http::JsonResponse< std::vector< RecordDomainTagsResponse > > {
-		recordDomainTagGroups( std::move( domain_map ) )
-	};
+	co_return co_await recordDomainTagGroups(
+		db,
+		record_id,
+		//language=postgresql
+		R"SQL(
+			SELECT tag_domain_id, tag_id
+			FROM tag_mappings
+			WHERE record_id = $1
+		)SQL" );
 }
 
 http::HTTPTask< http::JsonResult< std::vector< RecordDomainTagsResponse > > > listActiveTags(
@@ -715,30 +791,15 @@ http::HTTPTask< http::JsonResult< std::vector< RecordDomainTagsResponse > > > li
 	http::RequestContext context )
 {
 	const auto record_id { *context.parameters().scalar< RecordID >( "record_id" ) };
-
-	db::DBBindings bindings {};
-	bindings.bind( record_id );
-	const auto rows {
-		co_await db
-			.query(
-				//language=postgresql
-				R"SQL(
-					SELECT DISTINCT
-					    tag_id,
-					    tag_domain_id
-					FROM active_tag_mappings_final
-					WHERE record_id = $1
-				)SQL",
-				std::move( bindings ) )
-			.rows< TagID, TagDomainID >()
-	};
-
-	std::unordered_map< TagDomainID, std::vector< TagID > > domain_map {};
-	for ( const auto& [ tag_id, tag_domain_id ] : rows ) domain_map[ tag_domain_id ].push_back( tag_id );
-
-	co_return http::JsonResponse< std::vector< RecordDomainTagsResponse > > {
-		recordDomainTagGroups( std::move( domain_map ) )
-	};
+	co_return co_await recordDomainTagGroups(
+		db,
+		record_id,
+		//language=postgresql
+		R"SQL(
+			SELECT DISTINCT tag_domain_id, tag_id
+			FROM active_tag_mappings_final
+			WHERE record_id = $1
+		)SQL" );
 }
 
 http::HTTPTask< http::JsonResult< std::vector< RecordTagProvenanceResponse > > > listActiveTagsVerbose(
@@ -750,14 +811,16 @@ http::HTTPTask< http::JsonResult< std::vector< RecordTagProvenanceResponse > > >
 	db::DBBindings bindings {};
 	bindings.bind( record_id );
 
-	static constexpr char query[] {
-#embed "sql/active_record_tag_provenance.sql" suffix(, )
-
-		'\0'
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					SELECT * FROM tag_provenance($1)
+				)SQL",
+				std::move( bindings ) )
+			.rows< TagID, TagDomainID, std::optional< TagID >, std::optional< TagID > >()
 	};
-
-	const auto rows { co_await db.query( query, std::move( bindings ) )
-	                      .rows< TagID, TagDomainID, std::optional< TagID >, std::optional< TagID > >() };
 
 	struct TagProvenance
 	{
@@ -801,31 +864,15 @@ http::HTTPTask< http::JsonResult< std::vector< RecordTagProvenanceResponse > > >
 http::HTTPTask< http::JsonResult< TagUpdateResponse > > addTags(
 	db::DBContext& db,
 	http::RequestContext context,
-	http::Query< AddTagsQuery > query )
+	http::Query< AddTagsQuery > query,
+	http::JsonBody< std::vector< RecordTagInput > > body )
 {
 	const auto record_id { *context.parameters().scalar< RecordID >( "record_id" ) };
 
-	auto body_e { readValidatedJsonBody( context ) };
-	if ( !body_e ) co_return std::move( body_e.error() );
-
-	simdjson::dom::parser parser;
-	simdjson::dom::array array {};
-	try
-	{
-		if ( parser.parse( body_e->data(), body_e->size() ).get( array ) != simdjson::SUCCESS )
-			co_return http::Response::error( 400, "Invalid json tag array: Was not array" );
-	}
-	catch ( const simdjson::simdjson_error& e )
-	{
-		co_return http::Response::error( 400, e.what() );
-	}
-
-	auto pairs { parseTagPairs( array ) };
-	if ( !pairs ) co_return std::move( pairs.error() );
-
-	auto tag_ids { co_await resolveTagPairIds( *pairs, db ) };
+	auto tag_ids { co_await resolveRecordTags( std::span { &body.value, 1 }, db ) };
 	if ( !tag_ids ) co_return std::move( tag_ids.error() );
 
+	deduplicateIds( *tag_ids );
 	auto result { co_await addTagsToRecord( record_id, std::move( *tag_ids ), query.value.tag_domain_id, db ) };
 	if ( !result ) co_return std::move( result.error() );
 
@@ -883,42 +930,6 @@ http::HTTPTask< http::JsonResult< std::variant< TagUpdateResponse, TagUpdateStat
 	};
 }
 
-static std::expected< std::vector< TagPair >, http::Response > ownedTagPairs(
-	const std::vector< RecordTagInput >& tags )
-{
-	std::vector< TagPair > pairs;
-	for ( const auto& tag : tags )
-	{
-		TagPair pair;
-		if ( std::holds_alternative< TagID >( tag ) )
-		{
-			const auto tag_id { std::get< TagID >( tag ) };
-			if ( tag_id <= 0 ) return std::unexpected( http::Response::error( 400, "Tag IDs must be positive" ) );
-
-			pair.tag_id = tag_id;
-		}
-		else if ( std::holds_alternative< std::string >( tag ) )
-		{
-			auto split { splitTag( std::get< std::string >( tag ) ) };
-			pair.tag_namespace = std::move( split.first );
-			pair.tag_subtag = std::move( split.second );
-		}
-		else
-		{
-			const auto& object { std::get< RecordTagObject >( tag ) };
-			if ( std::holds_alternative< NamespaceID >( object.tag_namespace ) )
-			{
-				if ( std::get< NamespaceID >( object.tag_namespace ) <= 0 )
-					return std::unexpected( http::Response::error( 400, "Namespace IDs must be positive" ) );
-			}
-			pair.tag_namespace = object.tag_namespace;
-			pair.tag_subtag = object.subtag;
-		}
-		pairs.push_back( std::move( pair ) );
-	}
-	return pairs;
-}
-
 http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 	db::DBContext& db,
 	http::Query< RecordTagDomainQuery > query,
@@ -935,8 +946,15 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 
 	if ( request.sets.has_value() )
 	{
-		if ( request.sets.value().size() != request.records.size() )
+		if ( std::visit( std::ranges::size, *request.sets ) != request.records.size() )
 			co_return http::Response::error( 400, "Number of sets must match number of records" );
+
+		// Reject invalid numeric sets before applying any shared tags.
+		if ( const auto* sets = std::get_if< NumericTagSets >( &*request.sets ) )
+		{
+			if ( std::ranges::any_of( *sets | std::views::join, []( TagID id ) { return id <= 0; } ) )
+				co_return http::Response::error( 400, "Tag IDs must be positive" );
+		}
 	}
 
 	const auto domain { co_await findTagDomain( tag_domain_id, db ) };
@@ -945,39 +963,26 @@ http::HTTPTask< http::JsonResult< TagUpdateResponse > > addMultipleTags(
 	auto validation_e { co_await validateRecordIds( request.records, db ) };
 	if ( !validation_e.has_value() ) co_return std::move( validation_e.error() );
 
+	std::vector< TagID > shared_tags;
 	if ( request.tags.has_value() )
 	{
-		auto pairs_e { ownedTagPairs( request.tags.value() ) };
-		if ( !pairs_e.has_value() ) co_return std::move( pairs_e.error() );
+		if ( auto* numeric = std::get_if< std::vector< TagID > >( &*request.tags ) )
+			shared_tags = std::move( *numeric );
+		else
+		{
+			auto& tags { std::get< std::vector< RecordTagInput > >( *request.tags ) };
+			auto resolved { co_await resolveRecordTags( std::span { &tags, 1 }, db ) };
+			if ( !resolved ) co_return std::move( resolved.error() );
+			shared_tags = std::move( *resolved );
+		}
 
-		auto tags_e { co_await resolveTagPairIds( *pairs_e, db ) };
-		if ( !tags_e.has_value() ) co_return std::move( tags_e.error() );
-
-		auto result_e { co_await addTagsToRecords( request.records, std::move( *tags_e ), tag_domain_id, db ) };
-		if ( !result_e.has_value() ) co_return std::move( result_e.error() );
+		if ( std::ranges::any_of( shared_tags, []( TagID id ) { return id <= 0; } ) )
+			co_return http::Response::error( 400, "Tag IDs must be positive" );
 	}
 
-	if ( request.sets.has_value() )
-	{
-		std::vector< runtime::Task< std::expected< std::vector< TagID >, http::Response > > > tasks;
-		for ( const auto& set : request.sets.value() )
-		{
-			auto pairs_e { ownedTagPairs( set ) };
-			if ( !pairs_e.has_value() ) co_return std::move( pairs_e.error() );
+	auto result { co_await addTagsToRecords( request, shared_tags, tag_domain_id, db ) };
+	if ( !result ) co_return std::move( result.error() );
 
-			tasks.push_back( resolveOwnedTagPairIds( std::move( *pairs_e ), db ) );
-		}
-		auto results { co_await folly::coro::collectAllRange( std::move( tasks ) ) };
-		std::vector< std::vector< TagID > > sets;
-		for ( auto& result_e : results )
-		{
-			if ( !result_e.has_value() ) co_return std::move( result_e.error() );
-
-			sets.push_back( std::move( *result_e ) );
-		}
-		auto result_e { co_await addTagSetsToRecords( request.records, sets, tag_domain_id, db ) };
-		if ( !result_e.has_value() ) co_return std::move( result_e.error() );
-	}
 	co_return http::JsonResponse< TagUpdateResponse > {};
 }
 
@@ -1028,36 +1033,45 @@ http::HTTPTask< http::JsonResult< TagUpdateStatusResponse > > removeMultipleTags
 		record_ids.push_back( *id );
 	}
 
-	std::vector< std::vector< TagID > > tag_sets {};
-	tag_sets.reserve( sets_array.size() );
+	std::vector< RecordID > flat_record_ids {};
+	std::vector< TagID > flat_tag_ids {};
+	std::size_t record_index {};
 	for ( const simdjson::dom::element set_item : sets_array )
 	{
 		simdjson::dom::array set_array {};
 		if ( set_item.get_array().get( set_array ) != simdjson::SUCCESS )
 			co_return http::Response::error( 400, "Invalid json: Each set must be an array of tag_ids" );
 
-		std::vector< TagID > tag_ids {};
-		tag_ids.reserve( set_array.size() );
+		const auto record_id { record_ids[ record_index++ ] };
 		for ( const simdjson::dom::element item : set_array )
 		{
 			auto id { parsePositiveId< TagID >( item, "tag_id" ) };
 			if ( !id ) co_return std::move( id.error() );
 
-			tag_ids.push_back( *id );
+			flat_record_ids.push_back( record_id );
+			flat_tag_ids.push_back( *id );
 		}
-		tag_sets.push_back( std::move( tag_ids ) );
 	}
+
+	if ( flat_record_ids.empty() ) co_return http::JsonResponse< TagUpdateStatusResponse > {};
 
 	try
 	{
-		std::vector< runtime::Task<> > tasks {};
-		tasks.reserve( record_ids.size() );
-		for ( std::size_t i = 0; i < record_ids.size(); ++i )
-		{
-			if ( tag_sets[ i ].empty() ) continue;
-			tasks.push_back( removeTagMappings( record_ids[ i ], std::move( tag_sets[ i ] ), tag_domain_id, db ) );
-		}
-		co_await folly::coro::collectAllRange( std::move( tasks ) );
+		db::DBBindings bindings {};
+		bindings.bind( flat_record_ids );
+		bindings.bind( flat_tag_ids );
+		bindings.bind( tag_domain_id );
+		co_await db::writeTagMappings(
+			db,
+			//language=postgresql
+			R"SQL(
+					DELETE FROM tag_mappings AS m
+					USING UNNEST($1, $2) AS pairs (record_id, tag_id)
+					WHERE m.tag_domain_id = $3
+					    AND m.record_id = pairs.record_id
+					    AND m.tag_id = pairs.tag_id
+				)SQL",
+			std::move( bindings ) );
 	}
 	catch ( const std::exception& e )
 	{
@@ -1138,6 +1152,90 @@ http::HTTPTask< http::JsonResult< CreatedRecordResponse > > createRecord(
 	}
 
 	co_return http::Response::error( 400, "Invalid json: 'sha256' must be a hex string or an array of hex strings" );
+}
+
+static std::expected< std::vector< std::vector< std::byte > >, http::Response > parseRecordHashes(
+	const StoredRecordsBody& body )
+{
+	std::vector< std::vector< std::byte > > hashes;
+	hashes.reserve( body.sha256.size() );
+	for ( const auto& text : body.sha256 )
+	{
+		auto hash = parseSha256Hex( text );
+		if ( !hash ) return std::unexpected( std::move( hash.error() ) );
+		const auto& bytes = hash->data();
+		hashes.emplace_back( bytes.begin(), bytes.end() );
+	}
+
+	return hashes;
+}
+
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > lookupRecords(
+	db::DBContext& db,
+	http::JsonBody< StoredRecordsBody > body )
+{
+	auto parsed = parseRecordHashes( body.value );
+	if ( !parsed ) co_return std::move( parsed.error() );
+	const auto& hashes = *parsed;
+	std::vector< RecordID > ids( hashes.size(), 0 );
+	if ( hashes.empty() ) co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
+
+	db::DBBindings bindings;
+	bindings.bind( hashes );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+				SELECT r.record_id, input.ord
+				FROM unnest($1::bytea[]) WITH ORDINALITY AS input(sha256, ord)
+				JOIN records r USING (sha256)
+			)SQL",
+				std::move( bindings ) )
+			.rows< RecordID, std::int64_t >()
+	};
+	for ( const auto& [ id, ord ] : rows ) ids[ static_cast< std::size_t >( ord ) - 1 ] = id;
+	co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
+}
+
+http::HTTPTask< http::JsonResult< std::vector< RecordID > > > storedRecords(
+	db::DBContext& db,
+	http::JsonBody< StoredRecordsBody > body )
+{
+	auto parsed = parseRecordHashes( body.value );
+	if ( !parsed ) co_return std::move( parsed.error() );
+	const auto& hashes = *parsed;
+	std::vector< RecordID > ids( hashes.size(), 0 );
+	if ( hashes.empty() ) co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
+
+	// Avoid filesystem lookups for unknown hashes and metadata-only records.
+	db::DBBindings bindings;
+	bindings.bind( hashes );
+	const auto rows {
+		co_await db
+			.query(
+				//language=postgresql
+				R"SQL(
+					SELECT r.record_id, input.ord
+					FROM unnest($1::bytea[]) WITH ORDINALITY AS input(sha256, ord)
+					JOIN records r USING (sha256)
+					JOIN file_info fi ON fi.record_id = r.record_id
+					WHERE fi.cluster_id IS NOT NULL
+				)SQL",
+				std::move( bindings ) )
+			.rows< RecordID, std::int64_t >()
+	};
+
+	for ( const auto& [ id, ord ] : rows )
+	{
+		auto file = co_await filesystem::findPresentRecordFilePath( db, id, filesystem::MissingRecordPolicy::keep );
+		if ( !file ) co_return http::Response::error( 503, file.error() );
+		if ( !*file ) continue;
+
+		(void)co_await ( **file ).close();
+		ids[ static_cast< std::size_t >( ord ) - 1 ] = id;
+	}
+	co_return http::JsonResponse< std::vector< RecordID > > { std::move( ids ) };
 }
 
 http::HTTPTask< http::JsonResult< RecordHashSearchResponse > > searchHash(

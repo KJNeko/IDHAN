@@ -72,6 +72,22 @@ inline void checkLength( std::size_t length )
 	if ( length > INT_MAX ) throw std::length_error( "PostgreSQL parameter exceeds libpq length limit" );
 }
 
+template < typename T >
+constexpr auto scalarBytes( T value )
+{
+	if constexpr ( std::is_same_v< T, bool > )
+		return std::array { value ? std::byte { 1 } : std::byte { 0 } };
+	else
+	{
+		if constexpr ( std::is_unsigned_v< T > )
+		{
+			if ( value > static_cast< T >( std::numeric_limits< std::make_signed_t< T > >::max() ) )
+				throw std::out_of_range( "Unsigned parameter exceeds PostgreSQL signed range" );
+		}
+		return networkBytes( value );
+	}
+}
+
 inline void appendBytes( std::vector< std::byte >& output, std::span< const std::byte > bytes )
 {
 	if ( bytes.size() > static_cast< std::size_t >( INT_MAX ) - output.size() )
@@ -149,16 +165,10 @@ template < typename T >
 DBParameter DBCodec< T >::encode( const T& value )
 {
 	DBParameter result { .oid = oid() };
-	if constexpr ( std::is_same_v< T, bool > )
-		result.binary = std::vector { value ? std::byte { 1 } : std::byte { 0 } };
-	else if constexpr ( std::is_integral_v< T > || std::is_floating_point_v< T > )
+	if constexpr ( std::is_arithmetic_v< T > )
 	{
-		if constexpr ( std::is_unsigned_v< T > )
-		{
-			if ( value > static_cast< T >( std::numeric_limits< std::make_signed_t< T > >::max() ) )
-				throw std::out_of_range( "Unsigned parameter exceeds PostgreSQL signed range" );
-		}
-		result.binary = encodeNetwork( value );
+		const auto bytes = detail::scalarBytes( value );
+		result.binary.emplace( bytes.begin(), bytes.end() );
 	}
 	else if constexpr ( detail::byte_span< T > )
 	{
@@ -251,8 +261,9 @@ struct DBCodec< std::bitset< 64 > >
 	static DBParameter encode( const std::bitset< 64 >& value )
 	{
 		std::vector< std::byte > bytes;
-		detail::appendBytes( bytes, encodeNetwork( std::int32_t { 64 } ) );
-		detail::appendBytes( bytes, encodeNetwork( static_cast< std::uint64_t >( value.to_ullong() ) ) );
+		bytes.reserve( 12 );
+		detail::appendBytes( bytes, networkBytes( std::int32_t { 64 } ) );
+		detail::appendBytes( bytes, networkBytes( static_cast< std::uint64_t >( value.to_ullong() ) ) );
 		DBParameter result { .oid = oid() };
 		result.binary = std::move( bytes );
 		return result;
@@ -296,43 +307,71 @@ struct DBCodec< std::vector< T, Allocator > >
 			return DBParameter { .oid = array_oid, .binary = std::vector< std::byte >( values.begin(), values.end() ) };
 		else
 		{
+			// The array header omits the dimension length and lower bound for empty arrays.
+			const std::size_t header_size = values.empty() ? 12 : 20;
+			constexpr std::size_t element_size = []()
+			{
+				if constexpr ( std::is_arithmetic_v< T > )
+					return detail::scalarBytes( T {} ).size();
+				else
+					return std::size_t { 0 };
+			}();
+
+			// For variable-width values only the length prefixes are known up front.
+			constexpr auto stride = sizeof( std::int32_t ) + element_size;
+			if ( values.size() > ( INT_MAX - header_size ) / stride ) throw std::length_error( "Array too large" );
+
 			std::vector< std::byte > bytes;
-			if ( values.size() > ( INT_MAX - 20U ) / 4U ) throw std::length_error( "Array too large" );
-			detail::appendBytes( bytes, encodeNetwork( std::int32_t { values.empty() ? 0 : 1 } ) );
+			bytes.reserve( header_size + values.size() * stride );
+			detail::appendBytes( bytes, networkBytes( std::int32_t { values.empty() ? 0 : 1 } ) );
 			bool has_null { false };
 			if constexpr ( detail::OptionalValue< T >::optional )
-				for ( const auto& value : values ) has_null |= !value.has_value();
-			detail::appendBytes( bytes, encodeNetwork( std::int32_t { has_null ? 1 : 0 } ) );
-			detail::appendBytes( bytes, encodeNetwork( static_cast< std::uint32_t >( DBCodec< Element >::oid() ) ) );
+				has_null = std::ranges::any_of( values, []( const auto& value ) { return !value.has_value(); } );
+			detail::appendBytes( bytes, networkBytes( std::int32_t { has_null ? 1 : 0 } ) );
+			detail::appendBytes( bytes, networkBytes( static_cast< std::uint32_t >( DBCodec< Element >::oid() ) ) );
 			if ( !values.empty() )
 			{
-				detail::appendBytes( bytes, encodeNetwork( static_cast< std::int32_t >( values.size() ) ) );
-				detail::appendBytes( bytes, encodeNetwork( std::int32_t { 1 } ) );
+				detail::appendBytes( bytes, networkBytes( static_cast< std::int32_t >( values.size() ) ) );
+				detail::appendBytes( bytes, networkBytes( std::int32_t { 1 } ) );
 			}
-			for ( const auto& stored : values )
+
+			if constexpr ( std::is_arithmetic_v< T > )
 			{
-				const auto encoded { DBCodec< T >::encode( stored ) };
-				if ( encoded.binary && encoded.text )
-					throw std::invalid_argument( "Array element has conflicting storage" );
+				constexpr auto length = networkBytes( static_cast< std::int32_t >( element_size ) );
+				for ( const T value : values )
+				{
+					bytes.append_range( length );
+					bytes.append_range( detail::scalarBytes( value ) );
+				}
+			}
+			else
+			{
+				for ( const auto& stored : values )
+				{
+					const auto encoded { DBCodec< T >::encode( stored ) };
+					if ( encoded.binary && encoded.text )
+						throw std::invalid_argument( "Array element has conflicting storage" );
 
-				if ( encoded.binary && encoded.format != ResultFormat::binary )
-					throw std::invalid_argument( "Array element binary format mismatch" );
+					if ( encoded.binary && encoded.format != ResultFormat::binary )
+						throw std::invalid_argument( "Array element binary format mismatch" );
 
-				if ( encoded.text && ( encoded.format != ResultFormat::text || encoded.oid != 25 ) )
-					throw std::invalid_argument( "Array element requires a binary encoding" );
+					if ( encoded.text && ( encoded.format != ResultFormat::text || encoded.oid != 25 ) )
+						throw std::invalid_argument( "Array element requires a binary encoding" );
 
-				if ( encoded.text && encoded.text->contains( '\0' ) )
-					throw std::invalid_argument( "Array text element contains NUL" );
+					if ( encoded.text && encoded.text->contains( '\0' ) )
+						throw std::invalid_argument( "Array text element contains NUL" );
 
-				const bool null { !encoded.text && !encoded.binary };
-				if ( null && !has_null ) throw std::invalid_argument( "Array codec returned unexpected NULL" );
-				const auto data { detail::parameterBytes( encoded ) };
-				detail::checkLength( data.size() );
-				if ( encoded.oid != DBCodec< Element >::oid() )
-					throw std::invalid_argument( "Array element codec OID mismatch" );
-				detail::appendBytes(
-					bytes, encodeNetwork( null ? std::int32_t { -1 } : static_cast< std::int32_t >( data.size() ) ) );
-				detail::appendBytes( bytes, data );
+					const bool null { !encoded.text && !encoded.binary };
+					if ( null && !has_null ) throw std::invalid_argument( "Array codec returned unexpected NULL" );
+					const auto data { detail::parameterBytes( encoded ) };
+					detail::checkLength( data.size() );
+					if ( encoded.oid != DBCodec< Element >::oid() )
+						throw std::invalid_argument( "Array element codec OID mismatch" );
+					detail::appendBytes(
+						bytes,
+						networkBytes( null ? std::int32_t { -1 } : static_cast< std::int32_t >( data.size() ) ) );
+					detail::appendBytes( bytes, data );
+				}
 			}
 			return DBParameter { .oid = array_oid, .binary = std::move( bytes ) };
 		}

@@ -6,7 +6,7 @@
 namespace idhan::hydrus::ptr
 {
 
-//! Worker threads a stage uses when it is asked for 0: every reported hardware thread, at least one.
+//! Automatic uses the reported logical CPU count, falling back to one if unknown.
 unsigned defaultWorkerCount();
 
 //! Runs \p body( index ) once for every index in [0, \p count), across at most \p threads workers

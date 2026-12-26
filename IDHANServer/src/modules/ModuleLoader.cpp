@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <paths.hpp>
@@ -18,8 +19,8 @@
 
 #include "Config.hpp"
 #include "MimeIDs.hpp"
-#include "idhan/SHA256.hpp"
 #include "fgl/defines.hpp"
+#include "idhan/SHA256.hpp"
 #include "idhan/runtime/Task.hpp"
 #include "logging/log.hpp"
 #include "mime/prescan.hpp"
@@ -90,6 +91,11 @@ template < typename T >
 
 	settings.library = library;
 	settings.runner = getModuleRunnerPath();
+	settings.generation_directory = moduleSetting< std::string >( name, "generation_directory", "/var/tmp" );
+	constexpr std::int64_t mib { 1024 * 1024 };
+	const auto limit { moduleSetting< std::int64_t >( name, "generation_limit_mb", 8192 ) };
+	if ( limit > 0 && limit <= std::numeric_limits< std::int64_t >::max() / mib )
+		settings.generation_limit = static_cast< std::size_t >( limit ) * mib;
 	settings.pool_threads = threadSetting( name, "pool_threads" ).value_or( DEFAULT_POOL_THREADS );
 
 	// Unset, the render budget is whatever is left of the library's share once the pool has been
@@ -105,6 +111,11 @@ template < typename T >
 	settings.liveness_grace = std::chrono::milliseconds {
 		moduleSetting< std::size_t >( name, "liveness_grace_ms", 5000 )
 	};
+
+	settings.startup_timeout = std::chrono::seconds {
+		moduleSetting< std::size_t >( name, "startup_timeout_sec", 120 )
+	};
+	settings.call_timeout = std::chrono::seconds { moduleSetting< std::size_t >( name, "call_timeout_sec", 300 ) };
 
 	// The server logger accepts trace for its file sinks; workers write directly to the console.
 	settings.log_level = config::getSilentDefault< std::string >( "logging", "level", "info" );
@@ -442,6 +453,7 @@ using ExpectedInput = std::expected< std::shared_ptr< const CallInput >, std::st
 runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc::Frame frame )
 {
 	const std::uint64_t callback_id { frame.body[ ipc::field::CALLBACK_ID ].asUInt64() };
+	const auto call_id { frame.body[ ipc::field::CALL_ID ].asUInt64() };
 	const auto kind { ipc::fromWire< ipc::CallbackKind >( frame.body[ ipc::field::KIND ] ) };
 	const std::uint32_t depth { frame.body[ ipc::field::DEPTH ].asUInt() };
 
@@ -455,6 +467,7 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 	//! Kept alive until the reply has been queued: FrameWriter dups the descriptor when it takes the
 	//! frame, but not before.
 	ipc::Blob produced {};
+	std::shared_ptr< const CallInput > generated_reply {};
 
 	const InFlightInput referenced {
 		frame.body[ ipc::field::INPUT_REF ].isIntegral() ?
@@ -463,16 +476,28 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 	};
 
 	const bool by_reference { referenced.input != nullptr };
+	const auto& ref { frame.body[ ipc::field::GENERATED_REF ] };
+	const auto generated_input { ref.isUInt64() ? worker->generatedInput( call_id, ref.asUInt64() ) : nullptr };
 
 	if ( !kind )
 	{
 		reply[ ipc::field::ERROR ] = "unknown callback kind";
 	}
+	else if ( *kind == ipc::CallbackKind::APPEND_GENERATED )
+	{
+		// Transport for an existing generator, independent of nested module calls.
+		const auto appended { worker->appendGenerated(
+			call_id, frame.body[ ipc::field::CHUNK_OFFSET ].asUInt64(), std::move( frame.fds.front() ) ) };
+		if ( appended )
+			reply[ ipc::field::OK ] = true;
+		else
+			reply[ ipc::field::ERROR ] = appended.error();
+	}
 	else if ( *kind == ipc::CallbackKind::GENERATE && !frame.body[ ipc::field::HASH ].isString() )
 	{
 		reply[ ipc::field::ERROR ] = "generate callback did not carry a sha256 hash string";
 	}
-	else if ( !by_reference && frame.fds.empty() )
+	else if ( !by_reference && !generated_input && frame.fds.empty() )
 	{
 		reply[ ipc::field::ERROR ] = "callback arrived without its payload";
 	}
@@ -480,16 +505,19 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 	{
 		reply[ ipc::field::ERROR ] = std::format( "module call nesting exceeded the limit of {}", maxCallDepth() );
 	}
-	else if ( auto input { by_reference ? ExpectedInput { referenced.input } :
-	                                      makeCallbackInput( std::move( frame.fds.front() ) ) };
-	          !input )
+	else if (
+		auto input { by_reference    ? ExpectedInput { referenced.input } :
+		             generated_input ? ExpectedInput { generated_input } :
+		                               makeCallbackInput( std::move( frame.fds.front() ) ) };
+		!input )
 	{
 		reply[ ipc::field::ERROR ] = input.error();
 	}
-	else if ( const auto detected {
-				  by_reference ? referenced.mime_id :
-								 co_await mime::prescanMime( mime::MimeReader { ( *input )->blob().view() } ) };
-	          detected == mime_ids::UNKNOWN )
+	else if (
+		const auto detected {
+			by_reference ? referenced.mime_id :
+						   co_await mime::prescanMime( mime::MimeReader { ( *input )->blob().view() } ) };
+		detected == mime_ids::UNKNOWN )
 	{
 		reply[ ipc::field::ERROR ] = "could not determine the mime type of the callback payload";
 	}
@@ -503,6 +531,8 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 
 		switch ( *kind )
 		{
+			case ipc::CallbackKind::APPEND_GENERATED:
+				break; // Handled before MIME detection.
 			case ipc::CallbackKind::PROBE:
 				{
 					ModuleCapability capability {};
@@ -582,8 +612,29 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 						break;
 					}
 
-					produced = std::move( *generated );
-					reply_fds.emplace_back( produced.fd() );
+					if ( generated->size() > ipc::GENERATION_CHUNK_BYTES )
+					{
+						auto file { CallInput::forBlob( std::move( *generated ) ) };
+						if ( !file )
+						{
+							reply[ ipc::field::ERROR ] = file.error();
+							break;
+						}
+						auto shared { std::make_shared< const CallInput >( std::move( *file ) ) };
+						if ( !worker->rememberGenerated( call_id, callback_id, shared ) )
+						{
+							reply[ ipc::field::ERROR ] = "Cannot register generated file for this call";
+							break;
+						}
+						reply[ ipc::field::GENERATED_REF ] = Json::UInt64 { callback_id };
+						generated_reply = std::move( shared );
+						reply_fds.emplace_back( generated_reply->fd() );
+					}
+					else
+					{
+						produced = std::move( *generated );
+						reply_fds.emplace_back( produced.fd() );
+					}
 					reply[ ipc::field::OK ] = true;
 					break;
 				}
@@ -591,7 +642,15 @@ runtime::Task< void > runCallback( std::shared_ptr< WorkerProcess > worker, ipc:
 	}
 
 	if ( const auto posted { worker->post( reply, reply_fds ) }; !posted )
-		log::warn( "Could not answer module callback {}: {}", callback_id, posted.error() );
+	{
+		Json::Value failure {};
+		failure[ ipc::field::TYPE ] = ipc::toWire( ipc::MessageType::CALLBACK_RESULT );
+		failure[ ipc::field::CALLBACK_ID ] = Json::UInt64 { callback_id };
+		failure[ ipc::field::OK ] = false;
+		failure[ ipc::field::ERROR ] = std::format( "Cannot transmit callback response: {}", posted.error() );
+		if ( const auto fallback { worker->post( failure ) }; !fallback )
+			worker->terminate( std::format( "Cannot answer module callback {}: {}", callback_id, fallback.error() ) );
+	}
 
 	co_return;
 }

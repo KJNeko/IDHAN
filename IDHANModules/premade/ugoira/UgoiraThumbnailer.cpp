@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -129,7 +130,8 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > UgoiraThumbnailer::cre
 		const auto hash { idhan::SHA256::fromHex( manifest_hash ) };
 		if ( !hash ) return std::unexpected( idhan::ModuleError { hash.error() } );
 
-		const auto manifest_file { this->m_callbacks.generate( data.file, hash->data(), extra, std::string { MANIFEST_NAME } )
+		const auto manifest_file {
+			this->m_callbacks.generate( data.file, hash->data(), extra, std::string { MANIFEST_NAME } )
 		};
 		if ( !manifest_file ) return std::unexpected( manifest_file.error() );
 
@@ -171,43 +173,19 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > UgoiraThumbnailer::cre
 		VipsModuleSource source { **frame_file };
 		if ( !source.valid() ) return std::unexpected( idhan::ModuleError { "Failed to open a vips source" } );
 
-		VipsImage* loaded_raw { vips_image_new_from_source( source.get(), "", nullptr ) };
-		if ( !loaded_raw )
+		auto scaled { source.thumbnail( width, height ) };
+		if ( !scaled )
 		{
-			spdlog::warn( "Ugoira frame \'{}\' could not be decoded: {}", frame.m_file, vips_error_buffer() );
+			spdlog::warn( "Ugoira frame '{}' could not be decoded: {}", frame.m_file, scaled.error() );
 			vips_error_clear();
 			continue;
 		}
-		idhan::VipsImagePtr loaded { loaded_raw };
-
-		VipsImage* scaled_raw { nullptr };
-		if ( vips_thumbnail_image(
-				 loaded.get(),
-				 &scaled_raw,
-				 static_cast< int >( width ),
-				 "height",
-				 static_cast< int >( height ),
-				 nullptr )
-		     != 0 )
-			return std::unexpected( idhan::ModuleError { "Failed to scale a Ugoira frame" } );
-		idhan::VipsImagePtr scaled { scaled_raw };
-
-		// Every page of the join has to agree on band count, and an animation needs no alpha.
-		if ( vips_image_get_bands( scaled.get() ) > 3 )
-		{
-			VipsImage* flat_raw { nullptr };
-			if ( vips_flatten( scaled.get(), &flat_raw, nullptr ) != 0 )
-				return std::unexpected( idhan::ModuleError { "Failed to flatten a Ugoira frame" } );
-			scaled.reset( flat_raw );
-		}
 
 		// Materialize before the frame source dies; libvips loads pixels lazily.
-		VipsImage* materialised_raw { vips_image_copy_memory( scaled.get() ) };
-		if ( !materialised_raw )
-			return std::unexpected( idhan::ModuleError { "Failed to materialise a Ugoira frame" } );
-		scaled.reset( materialised_raw );
+		idhan::VipsImagePtr page { vips_image_copy_memory( scaled->get() ) };
+		if ( !page ) return std::unexpected( idhan::ModuleError { "Failed to materialise a Ugoira frame" } );
 
-		pages.emplace_back( std::move( scaled ) );
+		pages.emplace_back( std::move( page ) );
 		delays.emplace_back( frame.m_delay_ms );
 	}
 
@@ -237,11 +215,9 @@ std::expected< idhan::ThumbnailInfo, idhan::ModuleError > UgoiraThumbnailer::cre
 			idhan::ModuleError {
 				format_ns::format( "Failed to encode the Ugoira animation: {}", vips_error_buffer() ) } );
 
+	const std::unique_ptr< std::byte, decltype( &g_free ) > encoded { static_cast< std::byte* >( buffer ), &g_free };
 	idhan::ThumbnailInfo info {};
-	info.m_pixel_data = std::vector< std::byte > {
-		static_cast< std::byte* >( buffer ), static_cast< std::byte* >( buffer ) + buffer_size
-	};
-	g_free( buffer );
+	info.m_pixel_data.assign( encoded.get(), encoded.get() + buffer_size );
 
 	info.width = static_cast< std::size_t >( page_width );
 	info.height = static_cast< std::size_t >( page_height );

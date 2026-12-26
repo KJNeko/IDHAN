@@ -1,34 +1,50 @@
 services:
-  idhan-postgres-upgrade:
+  idhan-postgres:
     build:
       context: .
+      dockerfile: Dockerfile.age
       args:
-        POSTGRES_MAJOR: ${IDHAN_POSTGRES_MAJOR:-19}
-        SOURCE_POSTGRES_MAJOR: ${IDHAN_SOURCE_POSTGRES_MAJOR:-18}
-    environment:
-      POSTGRES_USER: idhan
-      POSTGRES_PASSWORD: idhan
-      POSTGRES_DB: idhan-db
-    network_mode: none
-    restart: "no"
-    shm_size: 1gb
-    volumes:
-      - idhan_pg19:/var/lib/postgresql
-      - idhan_pg18:/mnt/idhan-postgres-source:ro
-
-  idhan-postgres:
-    image: pgvector/pgvector:pg${IDHAN_POSTGRES_MAJOR:-19}-trixie
+        POSTGRES_MAJOR: ${IDHAN_POSTGRES_MAJOR:-18}
     container_name: idhan-postgres
+    # 8 GB total guest RAM, including roughly 2 GB for IDHAN. See README.md.
+    shm_size: 1gb
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - session_preload_libraries=age
+      - -c
+      - shared_buffers=${IDHAN_PG_SHARED_BUFFERS:-1536MB}
+      - -c
+      - effective_cache_size=${IDHAN_PG_EFFECTIVE_CACHE_SIZE:-4GB}
+      - -c
+      - work_mem=${IDHAN_PG_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${IDHAN_PG_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - min_wal_size=1GB
+      - -c
+      - random_page_cost=${IDHAN_PG_RANDOM_PAGE_COST:-1.1}
+      - -c
+      - seq_page_cost=1.0
+      - -c
+      - effective_io_concurrency=${IDHAN_PG_EFFECTIVE_IO_CONCURRENCY:-200}
+      - -c
+      - maintenance_io_concurrency=${IDHAN_PG_MAINTENANCE_IO_CONCURRENCY:-200}
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - checkpoint_timeout=15min
     environment:
       POSTGRES_USER: idhan
       POSTGRES_PASSWORD: idhan
       POSTGRES_DB: idhan-db
       POSTGRES_INITDB_ARGS: --locale=C.UTF-8
     volumes:
-      - idhan_pg19:/var/lib/postgresql
-    depends_on:
-      idhan-postgres-upgrade:
-        condition: service_completed_successfully
+      - ${IDHAN_POSTGRES_STORAGE:-idhan_postgres}:/var/lib/postgresql
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U idhan -d idhan-db" ]
       interval: 10s

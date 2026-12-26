@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "IDHANTypes.hpp"
@@ -23,6 +24,7 @@ struct RecordInfoEntry
 	RecordID record_id {};
 	std::string sha256_hex {};
 	std::vector< ArchiveID > archive_ids {};
+	std::vector< SubscriptionID > subscription_ids {};
 
 	//! Applied rather than stored: aliases, siblings and parents are already resolved.
 	std::vector< RecordTag > tags {};
@@ -33,6 +35,7 @@ struct RecordInfoEntry
 	std::optional< std::string > extension {};
 	std::optional< std::int64_t > file_mtime {};
 	std::optional< std::int64_t > file_ctime {};
+	std::optional< std::int64_t > imported_at {};
 
 	std::optional< bool > parsed {};
 
@@ -70,16 +73,17 @@ struct RecordInfoEntry
 	std::optional< std::int64_t > file_count {};
 };
 
-struct RecordInfoBatch
-{
-	std::vector< RecordInfoEntry > records {};
-	std::vector< RecordID > missing {};
-};
+//! Batch callers resolve tags concurrently with the other fields.
+[[nodiscard]] runtime::Task< std::optional< RecordInfoEntry > > collectRecordFields(
+	RecordID record_id,
+	db::DBContext& db );
 
-//! batch.records follows record_ids' order, repeats included, skipping ids that were not found.
-//! Those go into batch.missing, in the same relative order.
-[[nodiscard]] runtime::Task< RecordInfoBatch > collectRecordInfo(
-	std::vector< RecordID > record_ids,
+using RecordTags = std::unordered_map< RecordID, std::vector< RecordTag > >;
+[[nodiscard]] runtime::Task< RecordTags > collectBatchTags( db::DBContext& db, const std::vector< RecordID >& ids );
+
+//! Returns no value when the record does not exist.
+[[nodiscard]] runtime::Task< std::optional< RecordInfoEntry > > collectRecordInfo(
+	RecordID record_id,
 	db::DBContext& db );
 
 } // namespace idhan::httpapi::metadata

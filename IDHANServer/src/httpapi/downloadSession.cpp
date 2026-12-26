@@ -20,9 +20,23 @@ namespace idhan::httpapi
 
 static std::atomic< downloader::ServerDownloadSessions* > download_service {};
 
+bool downloadServiceAvailable() noexcept
+{
+	return download_service.load() != nullptr;
+}
+
 void setDownloadSessionService( downloader::ServerDownloadSessions* service ) noexcept
 {
 	download_service = service;
+}
+
+static runtime::Task< std::vector< DownloadSessionID > > activeSessionIds()
+{
+	const auto* service { download_service.load() };
+	if ( !service ) co_return std::vector< DownloadSessionID > {};
+
+
+	co_return co_await service->activeSessions();
 }
 
 static runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionGroups(
@@ -55,7 +69,13 @@ static runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionGro
 				  .pending = item.ready && !active_now,
 				  .last_finished_at = item.last_finished_at,
 				  .last_error = std::move( item.last_error ),
+				  .seconds_per_post = item.seconds_per_post,
+				  .rate_post_count = item.rate_post_count,
+				  .rate_window_seconds = item.rate_window_seconds,
+				  .last_imported_count = item.last_imported_count,
+				  .latest_post_at = item.latest_post_at,
 				  .record_count = item.record_count,
+				  .record_size_bytes = item.record_size_bytes,
 				  .record_ids = std::move( item.record_ids ) } );
 		}
 
@@ -65,9 +85,13 @@ static runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionGro
 			  .generator = std::move( group.generator ),
 			  .site_id = group.origin.empty() ? std::nullopt : std::optional { std::move( group.origin ) },
 			  .interval_seconds = group.interval_seconds,
+			  .min_interval_seconds = group.min_interval_seconds,
+			  .max_interval_seconds = group.max_interval_seconds,
 			  .target_files_per_check = group.target_files_per_check,
 			  .max_running = group.max_running,
 			  .idle_seconds = group.idle_seconds,
+			  .death_post_count = group.death_post_count,
+			  .death_period_seconds = group.death_period_seconds,
 			  .idle_until = group.idle_until,
 			  .enabled = group.enabled,
 			  .items = std::move( items ) } );
@@ -80,20 +104,38 @@ http::HTTPTask< http::JsonResult< std::vector< SubscriptionGroupResponse > > > l
 	db::DBContext& db,
 	const http::Query< ListSubscriptionsQuery > query )
 {
-	std::vector< DownloadSessionID > active;
-	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+	const auto active { co_await activeSessionIds() };
 
-	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > {
-		co_await subscriptionGroups( db, query.value.include_records, active )
-	};
+
+	auto groups { co_await subscriptionGroups( db, query.value.include_records, active ) };
+	if ( const auto limit { query.value.record_limit } )
+	{
+		for ( auto& group : groups )
+			for ( auto& item : group.items )
+			{
+				auto& ids { item.record_ids };
+				if ( std::ssize( ids ) > *limit ) ids.erase( ids.begin(), ids.end() - *limit );
+			}
+	}
+
+	co_return http::JsonResponse< std::vector< SubscriptionGroupResponse > > { std::move( groups ) };
+}
+
+runtime::Task< std::vector< SubscriptionGroupResponse > > subscriptionSnapshot( db::DBContext& db )
+{
+	const auto active { co_await activeSessionIds() };
+
+
+	co_return co_await subscriptionGroups( db, false, active );
 }
 
 http::HTTPTask< http::JsonResult< std::vector< RecordID > > > listSubscriptionRecords(
 	db::DBContext& db,
-	http::RequestContext context )
+	http::RequestContext context,
+	http::Query< ListSubscriptionRecordsQuery > query )
 {
 	const auto id { *context.parameters().scalar< SubscriptionID >( "subscription_id" ) };
-	auto records { co_await db::subscriptionRecords( db, id ) };
+	auto records { co_await db::subscriptionRecords( db, id, query.value.limit.value_or( 0 ) ) };
 	if ( !records ) co_return http::Response::error( 404, "Subscription not found" );
 
 	co_return http::JsonResponse< std::vector< RecordID > > { std::move( *records ) };
@@ -241,9 +283,13 @@ http::HTTPTask< http::JsonResult< CreatedSubscriptionGroupResponse, 201 > > crea
 		.generator = generatorKey( request.parser, request.generator ),
 		.origin = std::move( request.site_id ).value_or( "" ),
 		.interval_seconds = request.interval_seconds,
+		.min_interval_seconds = request.min_interval_seconds,
+		.max_interval_seconds = request.max_interval_seconds,
 		.target_files_per_check = request.target_files_per_check,
 		.max_running = request.max_running,
 		.idle_seconds = request.idle_seconds,
+		.death_post_count = request.death_post_count,
+		.death_period_seconds = request.death_period_seconds,
 		.enabled = request.enabled
 	};
 	try
@@ -257,6 +303,8 @@ http::HTTPTask< http::JsonResult< CreatedSubscriptionGroupResponse, 201 > > crea
 	}
 	catch ( const db::DBConstraintError& error )
 	{
+		if ( isConstraint( error, "subscription_groups_interval_bounds_check" ) )
+			co_return http::Response::error( 400, "min_interval_seconds must not exceed max_interval_seconds" );
 		if ( !isConstraint( error, "subscription_groups_name_check" ) ) throw;
 
 		co_return http::Response::error( 400, "A subscription group name must be 1 to 200 characters" );
@@ -276,9 +324,13 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > upd
 		.name = std::move( request.name ),
 		.origin = std::move( request.site_id ),
 		.interval_seconds = request.interval_seconds,
+		.min_interval_seconds = request.min_interval_seconds,
+		.max_interval_seconds = request.max_interval_seconds,
 		.target_files_per_check = request.target_files_per_check,
 		.max_running = request.max_running,
 		.idle_seconds = request.idle_seconds,
+		.death_post_count = request.death_post_count,
+		.death_period_seconds = request.death_period_seconds,
 		.enabled = request.enabled
 	};
 	try
@@ -294,6 +346,8 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > upd
 	}
 	catch ( const db::DBConstraintError& error )
 	{
+		if ( isConstraint( error, "subscription_groups_interval_bounds_check" ) )
+			co_return http::Response::error( 400, "min_interval_seconds must not exceed max_interval_seconds" );
 		if ( !isConstraint( error, "subscription_groups_name_check" ) ) throw;
 
 		co_return http::Response::error( 400, "A subscription group name must be 1 to 200 characters" );
@@ -399,7 +453,7 @@ http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > ren
 		if ( !co_await db::renameDownloadSession( db, id, std::move( name ) ) )
 			co_return http::Response::error( 404, "Download session not found" );
 
-		if ( auto* service = download_service.load() ) co_await service->downloadSessionRenamed( id );
+		if ( auto* service = download_service.load() ) co_await service->notifySessionChanged( id );
 		co_return http::EmptyResponse< 204 > {};
 	}
 	catch ( const db::DBConstraintError& error )
@@ -473,6 +527,20 @@ http::HTTPTask< std::variant< http::EmptyResponse< 202 >, http::Response > > ret
 	co_return http::Response::error( 503, "Downloader is shutting down" );
 }
 
+http::HTTPTask< std::variant< http::EmptyResponse< 204 >, http::Response > > silenceDownloadError(
+	db::DBContext& db,
+	http::RequestContext context,
+	http::JsonBody< SilenceDownloadErrorRequest > body )
+{
+	const auto session { *context.parameters().scalar< DownloadSessionID >( "id" ) };
+	const auto item { *context.parameters().scalar< SessionUrlID >( "url_id" ) };
+	if ( !co_await db::setDownloadErrorSilenced( db, session, item, body.value.silenced ) )
+		co_return http::Response::error( 404, "Failed download item not found" );
+
+	if ( auto* service = download_service.load() ) co_await service->notifySessionChanged( session, item );
+	co_return http::EmptyResponse< 204 > {};
+}
+
 http::HTTPTask< http::JsonResult< RetryFailedSessionResponse, 202 > > retryFailedDownloaderSession(
 	http::RequestContext context )
 {
@@ -501,8 +569,28 @@ static DownloaderSessionStatusResponse sessionStatus( db::DownloadSessionStatus 
 		.completed = session.completed,
 		.failed = session.failed,
 		.canceled = session.canceled,
-		.skipped = session.skipped
+		.skipped = session.skipped,
+		.unavailable = session.unavailable,
+		.unresolved = session.unresolved
 	};
+}
+
+static std::vector< DownloaderSessionStatusResponse > sessionStatuses(
+	std::vector< db::DownloadSessionStatus > rows,
+	const std::vector< DownloadSessionID >& active )
+{
+	std::vector< DownloaderSessionStatusResponse > sessions;
+	sessions.reserve( rows.size() );
+
+
+	for ( auto& row : rows )
+	{
+		const bool running { std::ranges::binary_search( active, row.id ) };
+		sessions.push_back( sessionStatus( std::move( row ), running ) );
+	}
+
+
+	return sessions;
 }
 
 struct DownloadListsUpdate
@@ -523,39 +611,63 @@ runtime::Task< http::SSEInitialEvent > downloadListsEvent(
 	std::vector< SubscriptionID > subscriptions )
 {
 	DownloadListsUpdate update { .replace_sessions = replace_sessions, .replace_groups = replace_groups };
-	std::vector< DownloadSessionID > active;
-	if ( auto* service = download_service.load() ) active = co_await service->activeSessions();
+	const auto active { co_await activeSessionIds() };
+
 
 	if ( replace_sessions || !sessions.empty() )
 	{
-		auto rows { replace_sessions ? co_await db::downloadSessionStatus( db, true ) :
-		                               co_await db::downloadSessionStatuses( db, sessions ) };
-		if ( !replace_sessions )
+		std::vector< db::DownloadSessionStatus > rows;
+		if ( replace_sessions )
 		{
+			rows = co_await db::downloadSessionStatus( db, true );
+		}
+		else
+		{
+			rows = co_await db::downloadSessionStatuses( db, sessions );
+
+
 			for ( const auto id : sessions )
+			{
 				if ( !std::ranges::binary_search( rows, id, {}, &db::DownloadSessionStatus::id ) )
 					update.removed_sessions.push_back( id );
+			}
 		}
 
-		update.sessions.reserve( rows.size() );
-		for ( auto& row : rows )
-		{
-			const bool running { std::ranges::binary_search( active, row.id ) };
-			update.sessions.push_back( sessionStatus( std::move( row ), running ) );
-		}
+
+		update.sessions = sessionStatuses( std::move( rows ), active );
 	}
+
 
 	if ( replace_groups )
 		update.groups = co_await subscriptionGroups( db, false, active );
 	else if ( !subscriptions.empty() )
 		update.groups = co_await subscriptionGroups( db, false, active, std::move( subscriptions ) );
 
+
 	auto json { http::serializeJson( update ) };
 	if ( !json ) throw std::runtime_error { "Could not serialize download list event" };
 	auto payload { http::ValidatedJson::parse( std::move( *json ) ) };
 	if ( !payload ) throw std::runtime_error { "Invalid download list event" };
 
+
 	co_return http::SSEInitialEvent { std::move( update.type ), {}, std::move( *payload ) };
+}
+
+runtime::Task< std::vector< DownloaderSessionStatusResponse > > sessionSnapshot(
+	db::DBContext& db,
+	std::optional< std::vector< DownloadSessionID > > ids )
+{
+	const auto active { co_await activeSessionIds() };
+
+
+	std::vector< db::DownloadSessionStatus > rows;
+	if ( ids )
+		rows = co_await db::downloadSessionStatuses( db, std::move( *ids ) );
+	else
+		rows = co_await db::downloadSessionStatus( db, true );
+
+
+	co_return sessionStatuses( std::move( rows ), active );
 }
 
 http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionStatusResponse > > > listDownloaderSessions(
@@ -565,17 +677,14 @@ http::HTTPTask< http::JsonResult< std::vector< DownloaderSessionStatusResponse >
 	const auto* service { download_service.load() };
 	if ( !service ) co_return http::Response::error( 503, "Downloader is unavailable" );
 
+
 	auto sessions { co_await db::downloadSessionStatus( db, query.value.show_subs.value_or( false ) ) };
 	const auto active { co_await service->activeSessions() };
-	std::vector< DownloaderSessionStatusResponse > result;
-	result.reserve( sessions.size() );
-	for ( auto& session : sessions )
-	{
-		const bool running { std::ranges::binary_search( active, session.id ) };
-		result.push_back( sessionStatus( std::move( session ), running ) );
-	}
 
-	co_return http::JsonResponse< std::vector< DownloaderSessionStatusResponse > > { std::move( result ) };
+
+	co_return http::JsonResponse< std::vector< DownloaderSessionStatusResponse > > {
+		sessionStatuses( std::move( sessions ), active )
+	};
 }
 
 static std::optional< http::JsonDocument > jsonDocument( std::optional< std::string > json )
@@ -594,6 +703,8 @@ static DownloaderSessionWorkResponse sessionWork( db::DownloadSessionWorkStatus 
 		.created_at = work.created_at,
 		.finished_at = work.finished_at,
 		.error_message = std::move( work.error_message ),
+		.unavailable_reason = std::move( work.unavailable_reason ),
+		.error_silenced = work.error_silenced,
 		.url = std::move( work.url ),
 		.tags = jsonDocument( std::move( work.tags_json ) ),
 		.generator_invocation = jsonDocument( std::move( work.generator_json ) ),
@@ -677,7 +788,7 @@ http::HTTPTask< http::JsonResult< DownloaderSessionWorkResponse > > getDownloade
 static DownloaderGeneratorParameter parameterSchema( const StringParameter& parameter )
 {
 	DownloaderGeneratorParameter schema { parameter.m_key, parameter.m_name, "string", parameter.optional };
-	if ( !parameter.m_default.empty() ) schema.default_value = parameter.m_default;
+	if ( parameter.m_default ) schema.default_value = *parameter.m_default;
 	if ( !parameter.m_pattern.empty() ) schema.pattern = parameter.m_pattern;
 
 	return schema;

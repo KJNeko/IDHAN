@@ -1,177 +1,45 @@
 import {applyOptions, generator, option, parser} from "../packages/sdk/decorators.js";
 import type {GeneratorInput, ParserMetadata} from "../packages/sdk/parser.js";
 import type {DomainContext, Session} from "../packages/sdk/session.js";
-import type {BoundURLClass, ParameterDefinitions, ParameterValues} from "../packages/sdk/url-class.js";
-import {collectHttpUrls} from "../packages/sdk/urls.js";
-import * as v from "../packages/sdk/validation.js";
+import {SearchParams, PreviewParams, PostParams} from "./routes.js";
+import {collectHttpUrls, filename} from "../packages/sdk/urls.js";
+import type {ExtendedPost} from "./generated/api/index.js";
+import {fetchPost, lookupPost, PAGE_SIZE, searchIds} from "./api.js";
 
-const PAGE_SIZE = 200;
-const NEWEST_POST_KEY = "newestPostId";
+export {urlClasses} from "./routes.js";
 
-export const parameters = {
-	search: {
-		tags: {
-			name: "Tags",
-			type: "string",
-			optional: true,
-			default: ""
-		}
-	},
-	post: {
-		// Decimal ID in https://e621.net/posts/123.
-		id: {
-			name: "Post ID",
-			type: "string",
-			pattern: "^\\d+$"
-		},
-	},
-	preview: {
-		md5: {
-			name: "Post MD5",
-			type: "string",
-			pattern: "^[0-9a-fA-F]{32}$"
-		},
-	},
-} as const satisfies Record<string, ParameterDefinitions>;
-
-const parserId = "e621";
-
-export const urlClasses = [
-	{
-		id: "e621",
-		version: 1,
-		hosts: ["e621.net"],
-		sortQueryParameters: true,
-		requestRate: {requests: 1, seconds: 1, shareSubdomains: true},
-		parser: parserId,
-		url_patterns: [
-			{
-				name: "Post Hash",
-				type: "post",
-				patterns: [
-					{pathname: "/posts", query: {md5: ":md5"}},
-					{pathname: "/posts/", query: {md5: ":md5"}},
-				]
-			},
-			{
-				name: "Tag search",
-				type: "gallery",
-				generator: "search",
-				patterns: [
-					{
-						pathname: "/posts",
-						query: {
-							tags: ":tags"
-						}
-					}
-				]
-			},
-			{
-				name: "Post",
-				type: "post",
-				generator: "post",
-				patterns: [
-					{
-						pathname: "/posts/:id"
-					}
-				],
-				// The search a post was opened from, e.g. q=wolf in https://e621.net/posts/1?q=wolf.
-				removeQuery: ["q"]
-			},
-		],
-	},
-	{
-		id: "e621-files",
-		version: 1,
-		hosts: ["static1.e621.net"],
-		sortQueryParameters: true,
-		requestRate: {requests: 1, seconds: 1},
-		parser: parserId,
-		url_patterns: [
-			{
-				name: "Post Preview",
-				type: "file",
-				generator: "preview",
-				patterns: [
-					{pathname: "/data/preview/:first([0-9a-fA-F]{2})/:second([0-9a-fA-F]{2})/:md5([0-9a-fA-F]{32}).:ext(jpg|webp)"}
-				]
-			},
-			{
-				name: "File",
-				type: "file",
-				keepQuery: true,
-				patterns: [
-					{pathname: "/data/:path*"}
-				]
-			},
-		],
-	}
-] as const satisfies readonly BoundURLClass<typeof parameters>[];
-
-function decodeGallery(value: unknown, label: string): string[] {
-	return v.array(
-		value,
-		(entry, path) => v.decimalId(v.object(entry, path).id, `${path}.id`),
-		label
-	);
-}
-
-function decodePost(value: unknown, label: string) {
-	const post = v.object(value, label);
-	const files = v.object(post.files, `${label}.files`);
-	const meta = v.object(files.meta, `${label}.files.meta`);
-	const original = v.object(files.original, `${label}.files.original`);
-	const relationships = v.object(post.relationships, `${label}.relationships`);
-	const flags = post.flags == null ? null : v.object(post.flags, `${label}.flags`);
-	const stats = post.stats == null ? null : v.object(post.stats, `${label}.stats`);
-	const score = stats?.score == null ? null : v.object(stats.score, `${label}.stats.score`);
-
-	return {
-		id: v.id(post.id, `${label}.id`),
-		file: {
-			url: v.nullish(original.url, v.string, "files.original.url"),
-			md5: v.nullish(meta.md5, v.string, "files.meta.md5"),
-			ext: v.nullish(meta.ext, v.string, "files.meta.ext"),
-			width: v.nullish(original.width, v.number, "files.original.width"),
-			height: v.nullish(original.height, v.number, "files.original.height"),
-			size: v.nullish(meta.size, v.number, "files.meta.size"),
-		},
-		tags: v.stringMap(post.tags, `${label}.tags`),
-		parent: relationships.parent_id === null ? null : v.id(relationships.parent_id, "parent_id"),
-		children: v.array(relationships.children, v.id, "children"),
-		sources: post.sources == null ? [] : v.array(post.sources, v.string, "sources"),
-		rating: v.nullish(post.rating, v.string, "rating"),
-		created: v.nullish(post.created_at, v.string, "created_at"),
-		updated: v.nullish(post.updated_at, v.string, "updated_at"),
-		uploaderId: v.nullish(post.uploader_id, v.id, "uploader_id"),
-		uploaderName: v.nullish(post.uploader_name, v.string, "uploader_name"),
-		score: score === null ? null : v.number(score.total, "stats.score.total"),
-		favorites: v.nullish(stats?.fav_count, v.number, "stats.fav_count"),
-		deleted: flags?.deleted === true,
-	};
-}
-
-type Post = ReturnType<typeof decodePost>;
-
-function postUrl(site: URL, id: string): URL {
-	return new URL(`/posts/${id}`, site);
-}
-
-const tag_prefixes = new Map<string, string>([
+const tagPrefixes = new Map<string, string>([
 	["general", ""],
 	["artist", "creator:"],
+	["contributor", "contributor:"],
+	["copyright", "copyright:"],
+	["character", "character:"],
+	["species", "species:"],
+	["invalid", "invalid:"],
+	["meta", "meta:"],
+	["lore", "lore:"],
 ]);
 
-function tags(post: Post): string[] {
+function tags(post: ExtendedPost): string[] {
 	return Object.entries(post.tags).flatMap(([group, names]) => {
-		const prefix = tag_prefixes.get(group);
+		const prefix = tagPrefixes.get(group) ?? "";
 		return names.map(tag => `${prefix}${tag}`);
 	});
 }
 
+function validatePageOrder(ids: readonly number[], previousLastId?: number): void {
+	let before = previousLastId;
+	for (const id of ids) {
+		if (before !== undefined && id >= before) {
+			throw new Error("e621 search did not return strictly decreasing post IDs");
+		}
+		before = id;
+	}
+}
+
 @parser(
 	{
-		id: parserId,
+		id: "e621",
 		version: 1,
 	}
 )
@@ -181,11 +49,11 @@ export default class E621 {
 	@option(
 		{
 			type: "boolean",
-			default: false,
+			default: true,
 			description: "Follow the post's parent and children."
 		}
 	)
-	accessor followSiblings = false;
+	accessor followSiblings!: boolean;
 
 	constructor(private readonly site: DomainContext) {
 		applyOptions(this, site.options);
@@ -195,199 +63,166 @@ export default class E621 {
 		// Preview resolution uses the public hash lookup. The post itself runs on the authenticated site.
 		if (new URL(this.site.domain).hostname === "static1.e621.net") return;
 
-		v.requiredSecrets(this.site.secrets, ["username", "apiKey"]);
 
-		await this.site.setBasicAuth(
-			v.nonempty(this.site.secrets.username, "Secrets.username"),
-			v.nonempty(this.site.secrets.apiKey, "Secrets.apiKey")
-		);
+		const {username, apiKey} = this.site.secrets;
+		if (typeof username !== "string" || username === "" || typeof apiKey !== "string" || apiKey === "") {
+			// A thrown string reaches the user without a script stack trace.
+			throw "e621 requires the username and apiKey secrets. Configure this hostname via POST /downloader/secrets.";
+		}
+
+
+		await this.site.setBasicAuth(username, apiKey);
 	}
 
-	@generator("search", parameters.search)
+	@generator("search", SearchParams)
 	async search(
-		input: GeneratorInput<ParameterValues<typeof parameters.search>>,
+		input: GeneratorInput<SearchParams>,
 		session: Session
 	): Promise<void> {
 		const site = new URL(input.domain);
 		const postSite = site.hostname === "e621.net" ? new URL("https://e621.net") : site;
 		const tags = input.params.tags ?? "";
-		const url = new URL("/posts.json", site);
-		url.search = new URLSearchParams(
-			{
-				tags,
-				limit: String(PAGE_SIZE)
-			}
-		).toString();
-
 		const source = new URL("/posts", site);
 		source.searchParams.set("tags", tags);
+		const referer = input.url === undefined ? source : new URL(input.url);
+
+
+		console.log(`Searching "${tags}"`);
+
 
 		// A newest-ID cutoff is safe only for the default newest-first search.
 		const customOrder = /\border:/i.test(tags);
-		const store = customOrder ? undefined : session.subscriptionKv;
-		const stored = session.isSubscription ? await store?.get<string>(NEWEST_POST_KEY) : undefined;
-		const known = stored === undefined ? undefined : BigInt(v.decimalId(stored, NEWEST_POST_KEY));
+		const subscription = customOrder ? undefined : session.subscription;
+		const stored = subscription?.checkpoint.newestPostId;
+		const known = typeof stored === "string" ? Number(stored) : undefined;
 		let newest = known;
-		let previousLastId: string | null = null;
+		let previousLastId: number | undefined;
+
 
 		while (true) {
-			const ids = await v.requestJson(
-				session,
-				{
-					url: url.href,
-					responseType: "text",
-					referer: input.url ?? source.href,
-				},
-				decodeGallery,
-				"e621 gallery API"
-			);
+			const ids = await searchIds(site, referer, tags, previousLastId);
+			console.log(`Search "${tags}" page has ${ids.length} posts`);
 
-			if (store) {
-				let before = previousLastId === null ? undefined : BigInt(previousLastId);
-				for (const id of ids) {
-					const postId = BigInt(id);
-					if (before !== undefined && postId >= before) {
-						throw new Error("e621 search did not return strictly decreasing post IDs");
-					}
-					before = postId;
-					if (newest === undefined || postId > newest) newest = postId;
-				}
+
+			const last = ids.at(-1);
+			if (last === undefined) break;
+
+
+			if (subscription) {
+				validatePageOrder(ids, previousLastId);
+				// Strictly decreasing IDs make the first post the newest on the page.
+				const first = ids[0];
+				if (first !== undefined && (newest === undefined || first > newest)) newest = first;
 			}
+
 
 			let reachedKnown = false;
 			for (const id of ids) {
-				if (known !== undefined && BigInt(id) <= known) {
+				if (known !== undefined && id <= known) {
+					console.log(`Search "${tags}" reached known post ${known}`);
 					reachedKnown = true;
 					break;
 				}
 
-				const post = postUrl(postSite, id).href;
-				if (session.isSubscription && await session.seenUrl(post)) continue;
-				await session.queueFollow({url: post});
+
+				const post = new URL(`/posts/${id}`, postSite);
+				await session.queueFollow(post);
 			}
 
-			const last = ids.at(-1);
-			if (reachedKnown || ids.length < PAGE_SIZE || last === undefined) break;
 
+			if (reachedKnown || ids.length < PAGE_SIZE) break;
 			if (last === previousLastId) {
 				throw new Error(`e621 pagination repeated post ${last}`);
 			}
 
+
 			previousLastId = last;
-			url.searchParams.set("page", `b${last}`);
 		}
 
-		if (store && newest !== undefined) await store.set(NEWEST_POST_KEY, String(newest));
+
+		if (subscription && newest !== undefined) {
+			await subscription.setCheckpoint({newestPostId: String(newest)});
+		}
 	}
 
-	@generator("preview", parameters.preview, {urlOnly: true})
+	@generator("preview", PreviewParams, {urlOnly: true})
 	async preview(
-		input: GeneratorInput<ParameterValues<typeof parameters.preview>>,
+		input: GeneratorInput<PreviewParams>,
 		session: Session
 	): Promise<void> {
 		const site = new URL("https://e621.net");
-		const lookup = new URL("/posts.json", site);
-		lookup.searchParams.set("md5", input.params.md5.toLowerCase());
-
-		const id = await v.requestJson(
-			session,
-			{url: lookup.href, responseType: "text", referer: site.href},
-			(value, label) => v.decimalId(v.object(value, label).id, `${label}.id`),
-			"e621 preview post lookup"
-		);
-		await session.queueFollow({url: postUrl(site, id).href});
+		const id = await lookupPost(site, input.params.md5);
+		console.log(`Preview ${input.params.md5} belongs to post ${id}`);
+		await session.queueFollow(new URL(`/posts/${id}`, site));
 	}
 
-	@generator("post", parameters.post)
+	@generator("post", PostParams)
 	async post(
-		input: GeneratorInput<ParameterValues<typeof parameters.post>>,
+		input: GeneratorInput<PostParams>,
 		session: Session
 	): Promise<void> {
-		const id = v.decimalId(input.params.id, "Post ID");
+		const id = Number(input.params.id);
+		if (!Number.isSafeInteger(id)) throw new Error("e621 post ID exceeds the safe integer range");
 		const site = new URL(input.domain);
-		const source = postUrl(site, id);
-
-		// Extended mode keeps tags grouped by category.
-		const api = new URL(`/posts/${id}.json`, site);
-		api.searchParams.set("mode", "extended");
-
-		const found = await v.requestJson(
-			session,
-			{
-				url: api.href,
-				responseType: "text",
-				referer: source.href,
-			},
-			decodePost,
-			"e621 post API"
-		);
-
-		if (found.id !== id) {
-			throw new Error(`e621 returned post ${found.id} instead of ${id}`);
-		}
+		const source = new URL(`/posts/${id}`, site);
 
 
-		if (!found.file.url) {
-			if (found.deleted) {
+		const found = await fetchPost(source, id);
+		const {original} = found.files;
+		if (!original.url) {
+			if (found.flags.deleted) {
 				throw new Error(`e621 post ${id} was deleted`);
 			}
 
-			throw new Error(
-				`e621 withheld the file URL for post ${id}, which it only does for unauthenticated requests. ` +
-				`Check the username and apiKey secrets for e621.net.`
-			);
+
+			throw new Error(`No original file for e621 post ${id}. Check account permissions.`);
 		}
 
-		const file = new URL(found.file.url, site);
+
+		const file = new URL(original.url, site);
+
 
 		if (this.followSiblings) {
-			const siblings = new Set(found.children);
+			const siblings = new Set(found.relationships.children);
 
-			if (found.parent !== null) {
-				siblings.add(found.parent);
+
+			if (found.relationships.parent_id !== null) {
+				siblings.add(found.relationships.parent_id);
 			}
 
+
 			siblings.delete(id);
+			console.log(`Following ${siblings.size} related posts of post ${id}`);
+
 
 			for (const sibling of siblings) {
-				await session.queueFollow(
-					{
-						url: postUrl(site, sibling).href
-					}
-				);
+				await session.queueFollow(new URL(`/posts/${sibling}`, site));
 			}
 		}
 
+
+		const recommendedSubscriptions = found.tags.artist.map(name => ({
+			generator: "search",
+			params: {tags: name},
+		}));
+
+
+		console.log(`Importing post ${id}`);
+		const createdAt = Date.parse(found.created_at);
+		if (!Number.isFinite(createdAt)) throw new Error("Invalid publication date");
+
+
 		await session.import(
-			{url: file.href, referer: source.href},
+			{url: file, referer: source},
 			{
-				filename: v.filename(file),
-				urls: v.postFileUrls(source, file),
-				discoveredUrls: collectHttpUrls(found.sources),
+				filename: filename(file),
+				postUrl: source,
+				urls: collectHttpUrls(found.sources),
 				tags: {
 					e621: tags(found)
 				},
-				recommendedSubscriptions: (found.tags.artist ?? []).map(name => ({
-					generator: "search",
-					params: {tags: name}
-				})),
-				postedAt: v.postedAt(found.created, "created_at"),
-				metadata: {
-					site: "e621",
-					postId: id,
-					md5: found.file.md5,
-					extension: found.file.ext,
-					width: found.file.width,
-					height: found.file.height,
-					expectedSize: found.file.size,
-					rating: found.rating,
-					createdAt: found.created,
-					updatedAt: found.updated,
-					uploaderId: found.uploaderId,
-					uploaderName: found.uploaderName,
-					score: found.score,
-					favorites: found.favorites,
-				},
+				recommendedSubscriptions,
+				postedAt: Math.floor(createdAt / 1000),
 			}
 		);
 	}

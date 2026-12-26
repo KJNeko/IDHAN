@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IDHANTypes.hpp"
+#include "idhan/CacheStats.hpp"
 #include "idhan/http/routing/ReflectedRoutes.hpp"
 #include "idhan/http/routing/RouteSpec.hpp"
 #include "recordValidator.hpp"
@@ -12,6 +13,8 @@ class DBContext;
 
 namespace idhan::httpapi
 {
+
+[[nodiscard]] caching::CacheCounters thumbnailCacheCounters();
 
 struct FetchThumbnailQuery;
 
